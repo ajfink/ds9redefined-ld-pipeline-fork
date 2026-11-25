@@ -17,8 +17,8 @@ Every path is checked to sit inside the folder it is supposed to belong to befor
 """
 from __future__ import annotations
 
+import contextlib
 import os
-import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -205,11 +205,71 @@ def running_jobs(profile, episode: EpisodeId) -> list[str]:
     return out
 
 
-def _delete(path: Path) -> None:
-    if path.is_dir() and not path.is_symlink():
-        shutil.rmtree(path)
-    elif path.exists() or path.is_symlink():
-        path.unlink()
+def _delete(path: Path) -> list[tuple[Path, OSError]]:
+    """Delete ``path`` (a folder tree, file or link), carrying on past anything that cannot go. Returns the
+    (path, error) of each thing left behind, so one file held open elsewhere does not stop the rest."""
+    import stat
+
+    failed: list[tuple[Path, OSError]] = []
+
+    def unlink(p: Path) -> None:
+        try:
+            p.unlink()
+        except PermissionError:
+            try:                                       # a read-only file: clear the flag and try once more
+                os.chmod(p, stat.S_IWRITE)
+                p.unlink()
+            except OSError as exc:
+                failed.append((p, exc))
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            failed.append((p, exc))
+
+    if path.is_symlink() or not path.is_dir():
+        if path.exists() or path.is_symlink():
+            unlink(path)
+        return failed
+    for cur, dirs, files in os.walk(path, topdown=False, followlinks=False):
+        for name in files:
+            unlink(Path(cur) / name)
+        for name in dirs:
+            d = Path(cur) / name
+            if d.is_symlink():
+                unlink(d)
+            else:
+                with contextlib.suppress(OSError):      # not empty: its own leftovers are already listed
+                    d.rmdir()
+    with contextlib.suppress(OSError):
+        path.rmdir()
+    return failed
+
+
+def holders(path: Path) -> list[str]:
+    """Best effort: programs on THIS computer that have ``path`` open. A file on a network share can also be held by
+    a program on the computer that owns the share, which this cannot see."""
+    try:
+        import psutil
+    except ImportError:
+        return []
+    target = os.path.normcase(os.path.abspath(str(path)))
+    found: list[str] = []
+    for proc in psutil.process_iter(["pid", "name"]):
+        try:
+            if any(os.path.normcase(os.path.abspath(f.path)) == target for f in proc.open_files()):
+                found.append(f"{proc.info['name']} (pid {proc.info['pid']})")
+        except (psutil.Error, OSError):
+            continue
+    return found
+
+
+def _left_behind(failed: list[tuple[Path, OSError]]) -> str:
+    shown = []
+    for path, exc in failed[:5]:
+        who = holders(path)
+        shown.append(f"{path} ({exc.strerror or exc}" + (f"; open in {', '.join(who)}" if who else "") + ")")
+    more = f" and {len(failed) - 5} more" if len(failed) > 5 else ""
+    return "; ".join(shown) + more
 
 
 def remove_episode(profile, episode: EpisodeId, scope, manifest=None, *, actor: str = "ui") -> list[str]:
@@ -248,10 +308,20 @@ def remove_episode(profile, episode: EpisodeId, scope, manifest=None, *, actor: 
         allowed.append((item, base))
     removed: list[str] = []
     ordered = [a for a in allowed if a[0] not in plan.project] + [a for a in allowed if a[0] in plan.project]
+    failed: list[tuple[Path, OSError]] = []
     for item, _base in ordered:
         if item.exists:
-            _delete(item.path)
-            removed.append(str(item.path))
+            if item in plan.project and failed:
+                break                                  # keep the project so the removal can be retried
+            left = _delete(item.path)
+            failed += left
+            removed.append(str(item.path) + (f" ({len(left)} file(s) left)" if left else ""))
+    if failed:
+        raise FstkError(
+            f"Removed what could be removed from {episode}, but {len(failed)} file(s) could not be deleted, usually "
+            f"because another program has them open: {_left_behind(failed)}.\n\nClose whatever is using them (if the files are "
+            "on another computer's share, that computer too: a media player, a capture or decode tool, a preview "
+            "pane, or a backup), then use Remove again. The project was kept so you can retry.")
     if "entry" in parts and "project" not in parts and profile.episode_state_dir(episode).is_dir():
         from fstk.workspace.episodes import hide
 

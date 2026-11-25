@@ -1688,3 +1688,10 @@ Owner decision: the Remove dialog may delete a capture folder the person pointed
 - `workspace/removal.py`: `Item.chosen`; `unsafe_chosen_folder()` refuses links, files, drive/share roots, the home folder, and any folder that is or contains fstk's own roots (data, media, artifact roots, downloads, DVD, shared). A chosen folder that passes becomes a tickable `captures` item; `captures_kept` is gone. `remove_episode` applies the same check again before deleting.
 - `ui/remove.py`: captures box enabled for a chosen folder, note in red ("fstk did NOT download these…"), and an extra confirmation: type the folder name (`confirm_chosen_folder`); a wrong name deletes nothing. "Everything" includes it, behind the same confirmation.
 - Tests: chosen folder deleted alone; fstk's own folders refused (3 cases); dialog typed-name flow. Suite 696 passed, 1 skipped.
+
+## CP78 — a file held open no longer stops a removal (2026-11-25)
+
+Removing S01E20's captures failed with WinError 32 on `…-In the Hands of the Prophets-L1.tbc` (held open on the share) and stopped at that file.
+
+- `workspace/removal.py`: `_delete` now carries on past anything that cannot go (clears read-only flags, then retries once) and returns what was left. `remove_episode` deletes all it can, keeps the project record when anything was left so the removal can be retried, and raises one message naming up to five files, the error, and (best effort, `holders`) the local program holding each. The message says a program on the share's own computer may be the holder.
+- Test: a held file leaves the rest deleted and the project kept; a retry after release completes. Suite 697 passed, 1 skipped.

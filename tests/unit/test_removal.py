@@ -193,3 +193,26 @@ def test_a_chosen_capture_folder_can_be_ticked_but_needs_the_name_typed(tmp_path
     monkeypatch.setattr(QInputDialog, "getText", staticmethod(lambda *a, **k: (mine.name, True)))
     dlg.confirm()
     assert not mine.exists() and dlg.removed
+
+
+def test_a_file_held_open_does_not_stop_the_rest_and_the_project_is_kept(tmp_path, monkeypatch):
+    mine = tmp_path / "X" / "DS9-S01E20-LaserDisc-Copies"
+    mine.mkdir(parents=True)
+    (mine / "held.tbc").write_bytes(b"1")
+    (mine / "free.tbc").write_bytes(b"2")
+    prof, svc, media, dl = build(tmp_path, override_downloads=str(mine))
+    real = Path.unlink
+
+    def unlink(self, *a, **k):
+        if self.name == "held.tbc":
+            raise PermissionError(13, "The process cannot access the file because it is being used by another process")
+        return real(self, *a, **k)
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+    with pytest.raises(FstkError, match=r"held\.tbc"):
+        svc.remove_episode("DS9:S01E20", "all")
+    assert (mine / "held.tbc").exists() and not (mine / "free.tbc").exists() and not media.exists()
+    assert prof.episode_state_dir(EP).exists()                      # kept: retry once the program lets go
+    monkeypatch.setattr(Path, "unlink", real)
+    svc.remove_episode("DS9:S01E20", "all")
+    assert not mine.exists() and not prof.episode_state_dir(EP).exists()
