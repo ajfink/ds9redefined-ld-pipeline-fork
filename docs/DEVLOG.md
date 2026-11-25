@@ -1695,3 +1695,11 @@ Removing S01E20's captures failed with WinError 32 on `…-In the Hands of the P
 
 - `workspace/removal.py`: `_delete` now carries on past anything that cannot go (clears read-only flags, then retries once) and returns what was left. `remove_episode` deletes all it can, keeps the project record when anything was left so the removal can be retried, and raises one message naming up to five files, the error, and (best effort, `holders`) the local program holding each. The message says a program on the share's own computer may be the holder.
 - Test: a held file leaves the rest deleted and the project kept; a retry after release completes. Suite 697 passed, 1 skipped.
+
+## CP79 — Run intake no longer freezes on the EFM step (2026-11-25)
+
+S02E01 "Run intake" went Not Responding at `step-start efm-decode`. The crash log's dump showed the worker in `efm.estimate_wav_bytes` → `json.loads` of the capture's `.tbc.json` (hundreds of MB, one entry per field, read over the network); the parser holds Python's lock, so the window could not repaint.
+
+- `stages/efm.py`: `_field_count_quick` reads only the last and first 4 MiB and regex-matches `numberOfSequentialFields` (ld-decode writes `videoParameters` after the per-field entries). The whole-file parse remains only as a fallback for an unusual file.
+- Test: a ~6 MB JSON with the parameters last; `json.loads` is made to fail, so the test proves nothing parses the whole file. Suite 698 passed, 1 skipped.
+- Not verified on the Legion yet.

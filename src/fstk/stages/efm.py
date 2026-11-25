@@ -37,6 +37,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import secrets
 import shutil
 from pathlib import Path
@@ -141,15 +142,35 @@ def _source_formats(ctx, manifest) -> tuple[tuple[str, str, str], str]:
     return project_formats(bundled_template()), "bundled stack template"
 
 
+_FIELD_COUNT = re.compile(rb'"numberOfSequentialFields"\s*:\s*(\d+)')
+_SCAN_BYTES = 4 * 1024 * 1024
+
+
+def _field_count_quick(json_path: Path) -> int | None:
+    """The capture's field count read from the END and the START of the file only. An ld-decode JSON is hundreds of
+    MB (one entry per field) with ``videoParameters`` after them; parsing it whole freezes the window (the parser
+    holds Python's lock) and reads the whole file over the network."""
+    with json_path.open("rb") as fh:
+        size = fh.seek(0, 2)
+        for start in (max(0, size - _SCAN_BYTES), 0):
+            fh.seek(start)
+            found = _FIELD_COUNT.findall(fh.read(_SCAN_BYTES))
+            if found:
+                return int(found[-1])
+    return None
+
+
 def estimate_wav_bytes(json_path: Path, video_format: str) -> tuple[int, str]:
     """PCM size from the capture's own field count (ld-decode JSON), +2 % margin."""
     try:
-        meta = json.loads(json_path.read_text(encoding="utf-8-sig"))
+        fields = _field_count_quick(json_path)
+        if not fields:                                   # unusual file: fall back to reading it whole
+            meta = json.loads(json_path.read_text(encoding="utf-8-sig"))
+            fields = (meta.get("videoParameters") or {}).get("numberOfSequentialFields")
+            if not isinstance(fields, int) or fields <= 0:
+                fields = len(meta.get("fields") or [])
     except (OSError, ValueError) as exc:
         raise GateError(f"cannot read {json_path.name} to estimate the WAV size: {exc}") from None
-    fields = (meta.get("videoParameters") or {}).get("numberOfSequentialFields")
-    if not isinstance(fields, int) or fields <= 0:
-        fields = len(meta.get("fields") or [])
     if fields <= 0:
         raise GateError(f"{json_path.name} has no field count; give planned_gib + estimate_basis")
     seconds = fields / FIELD_RATES[video_format]

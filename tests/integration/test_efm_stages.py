@@ -341,3 +341,16 @@ def test_stopped_run_keeps_finished_decodes_and_resumes_with_the_rest(env):
     assert [c[0] for c in orc.calls] == ["P1", "P6"]                              # L1 was not decoded again
     assert "resuming finished decode(s) ['L1']" in state["steps"]["efm"]["plan_summary"]
     assert sorted(ws.store.load().get("audio.efm_provenance")) == LABELS
+
+
+def test_field_count_is_read_from_the_end_of_a_huge_capture_json_without_parsing_it(tmp_path, monkeypatch):
+    """An ld-decode JSON is hundreds of MB with videoParameters last; parsing it whole froze the window."""
+    from fstk.stages import efm
+
+    path = tmp_path / "x-L1.tbc.json"
+    filler = ('{"seqNo":1,"isFirstField":true}, ' * 200_000)             # ~6 MB before the parameters
+    path.write_text('{"fields":[' + filler + '{"seqNo":2}],"pcmAudioParameters":{"sampleRate":44100},'
+                    '"videoParameters":{"numberOfSequentialFields": 1234,"system":"NTSC"}}')
+    monkeypatch.setattr(efm.json, "loads", lambda *a, **k: (_ for _ in ()).throw(AssertionError("parsed whole")))
+    size, basis = efm.estimate_wav_bytes(path, "NTSC")
+    assert basis.startswith("1234 fields")
