@@ -189,3 +189,18 @@ def test_between_track_windows_keep_away_from_retime_switches():
     assert len(pts) == 3 and all(not (g0 - 30 < p < g1 + 30) for p in pts for g0, g1 in gaps)
     with pytest.raises(ArtifactError):
         retime_switch_gaps({"schema": "other"})
+
+
+def test_qc_reads_the_verification_report_of_the_current_retime_not_a_stale_first_one(tmp_path):
+    """S02E02 2026-11-25: the plain report from the first retime run (FAIL) outlived a later passing run's report."""
+    from fstk.stages.retime import verification_report_for
+
+    (tmp_path / "retime-audio-verification.json").write_text("{}")
+    assert verification_report_for(tmp_path, "retime-map-20261125t075304.json").name == \
+        "retime-audio-verification.json"                              # the first run wrote the plain name
+    (tmp_path / "retime-audio-verification-20261125t163246.json").write_text("{}")
+    assert verification_report_for(tmp_path, "retime-map-20261125t163246.json").name == \
+        "retime-audio-verification-20261125t163246.json"              # a later run has its own
+    assert verification_report_for(tmp_path, "retime-map-20261125t075304.json").name == \
+        "retime-audio-verification.json"
+    assert verification_report_for(tmp_path, None).name == "retime-audio-verification.json"

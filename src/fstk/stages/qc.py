@@ -399,7 +399,10 @@ class QcReport(Stage):
             srt = ctx.artifact_path("retimed_srt", m) if m.artifact("retimed_srt") else None
             text = srt.read_text(encoding="utf-8-sig") if srt and srt.is_file() else None
             gates.append(subtitle_timeline(text, duration, m.get("retime.srt_cues")))
-        gap_path = ctx.root("reports") / "retime-audio-verification.json"
+        from fstk.stages.retime import verification_report_for
+
+        rmap = m.artifact("retime_map")
+        gap_path = verification_report_for(ctx.root("reports"), (rmap or {}).get("name"))
         gap_report = None
         if "51" in tracks and gap_path.is_file():
             evidence["retime_gap_json"] = str(gap_path)

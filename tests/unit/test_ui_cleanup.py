@@ -263,3 +263,39 @@ def test_a_run_shows_only_under_its_own_episode(services, qtbot, monkeypatch):  
             assert "running" not in item.text()
     finally:
         w.thread, w._running_plan = None, None
+
+
+@pytest.mark.gui
+def test_an_episode_can_be_removed_while_another_one_runs(services, qtbot, monkeypatch):  # noqa: F811
+    """PC-A 2026-11-25: a not-started episode could not be removed while another episode was taking in."""
+    from PySide6.QtWidgets import QMessageBox
+
+    from fstk.ui import remove as remove_mod
+    from fstk.ui.app import MainWindow
+
+    w = MainWindow(services, actor="op")
+    qtbot.addWidget(w)
+    run = ProgressTracker({"job": "intake-ds9-s02e01-20261125t194806", "episode": "DS9:S02E01",
+                           "steps": [{"id": "inventory", "stage": "capture-inventory", "after": []}]})
+    w.thread, w._running_plan, w.tracker = object(), "plan.json", run
+    shown, opened = [], []
+    monkeypatch.setattr(QMessageBox, "information", staticmethod(lambda *a, **k: shown.append(a[2])))
+
+    class Dlg:
+        def __init__(self, *a, **k):
+            self.removed = []
+            opened.append(a[1])
+
+        def exec(self):
+            return 0
+
+    monkeypatch.setattr(remove_mod, "RemoveDialog", Dlg)
+    try:
+        monkeypatch.setattr(MainWindow, "episode", property(lambda self: "DS9:S01E19"))
+        w.open_remove()
+        assert opened == ["DS9:S01E19"] and not shown               # another episode's run does not stop it
+        monkeypatch.setattr(MainWindow, "episode", property(lambda self: "DS9:S02E01"))
+        w.open_remove()
+        assert opened == ["DS9:S01E19"] and shown                   # the running episode itself is refused
+    finally:
+        w.thread, w._running_plan = None, None

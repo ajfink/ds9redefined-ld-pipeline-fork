@@ -67,6 +67,20 @@ def chunk_offsets(ref: np.ndarray, other: np.ndarray, times: list[float], *, chu
     return out
 
 
+def verification_report_for(reports: Path, map_name: str | None) -> Path:
+    """The self-check report that belongs to the retime run whose map is ``map_name``. A run writes
+    ``retime-audio-verification-<run>.json`` when an earlier report exists (the first run writes the plain name), so
+    the plain file goes stale after a re-run: QC read it and failed a delivery whose current retime passed (S02E02,
+    2026-11-25)."""
+    plain = reports / "retime-audio-verification.json"
+    if map_name and map_name.startswith("retime-map-") and map_name.endswith(".json"):
+        run = map_name[len("retime-map-"):-len(".json")]
+        versioned = reports / f"retime-audio-verification-{run}.json"
+        if versioned.is_file():
+            return versioned
+    return plain
+
+
 @register
 class DvdRetime(Stage):
     id = "dvd-retime"

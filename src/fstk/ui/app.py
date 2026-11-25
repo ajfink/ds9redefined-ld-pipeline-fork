@@ -1087,10 +1087,10 @@ class MainWindow(QMainWindow):
         LOG.info("action remove-open episode=%s", episode)
         if not episode:
             return
-        if self.thread is not None:
+        if self.thread is not None and self.run_episode in (None, episode):
             QMessageBox.information(self, "Run in progress", "Wait for the running plan to finish, or cancel it, "
-                                    "before removing an episode.")
-            return
+                                    "before removing this episode.")
+            return                                       # another episode's run does not stop this removal
         from fstk.ui.remove import RemoveDialog
 
         try:
@@ -1100,9 +1100,10 @@ class MainWindow(QMainWindow):
             return
         if dlg.exec():
             self.append_log(f"removed {episode}: " + ("; ".join(dlg.removed) or "project record only"))
-            self.tracker = None
-            self.progress_panel.set_tracker(None)
-            self.progress_panel.set_runs([], None)
+            if self.thread is None:                      # a run elsewhere keeps its progress on screen
+                self.tracker = None
+                self.progress_panel.set_tracker(None)
+                self.progress_panel.set_runs([], None)
             self.refresh()
             if not self.episodes.count():
                 self.title.setText("No episode selected")

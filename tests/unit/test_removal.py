@@ -252,3 +252,24 @@ def test_adding_an_episode_that_has_a_project_can_replace_the_project_record(tmp
     assert store.exists() and store.read().sha256 != old_sha
     assert store.load().doc["sources"]["downloads_override"] == str(new)
     assert media.exists()                                            # media is never touched by a replace
+
+
+def test_adding_a_catalog_episode_that_has_a_project_can_keep_or_replace_it(tmp_path):
+
+    from fstk.workspace.episodes import create_from_catalog, existing_for_catalog
+
+    class Entry:
+        series, code, selectable, reason = "DS9", "S01E20", True, ""
+        episode_id, title, identifier = EP, "In the Hands of the Prophets", "ds9-s01e20-item"
+        url, capture_labels, raw_efm_count, selected_bytes, warnings = "https://x/y", ["L1"], 1, 10, []
+
+    prof, svc, media, dl = build(tmp_path)
+    assert existing_for_catalog(prof, Entry) == EP
+    with pytest.raises(FstkError, match="already has a workspace"):
+        create_from_catalog(prof, Entry, actor="t")
+    create_from_catalog(prof, Entry, actor="t", existing="inherit")
+    src = svc.workspace(EP).store.load().doc["sources"]
+    assert src["archive_item"] == "ds9-s01e20-item" and media.exists()
+    old = svc.workspace(EP).store.read().sha256
+    create_from_catalog(prof, Entry, actor="t", existing="replace")
+    assert svc.workspace(EP).store.read().sha256 != old and media.exists()

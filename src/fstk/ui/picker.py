@@ -216,7 +216,13 @@ class EpisodePicker(QDialog):
             if st.state == "workspace":
                 self.chosen = e.episode_id
             elif e.selectable:
-                self.chosen = self.services.create_from_catalog(e, actor=self.actor)
+                existing = "error"
+                ep = self.services.existing_for_catalog(e)
+                if ep is not None:
+                    existing = self.ask_existing(ep)
+                    if not existing:
+                        return
+                self.chosen = self.services.create_from_catalog(e, actor=self.actor, existing=existing)
             else:
                 return
         except FstkError as exc:
@@ -258,8 +264,8 @@ class EpisodePicker(QDialog):
         box.setWindowTitle(f"{ep} already has a project")
         box.setText(f"{ep} already has a project on this computer. What should happen to it?")
         box.setInformativeText(
-            "Keep it: the project's work, approvals and settings stay, and it now reads its captures from the folder "
-            "you chose.\n\nReplace it: the old project record (manifest, jobs, approvals, logs) is deleted and a new "
+            "Keep it: the project's work, approvals and settings stay, and it now reads its captures from what you "
+            "chose (the folder or Archive item).\n\nReplace it: the old project record (manifest, jobs, approvals, logs) is deleted and a new "
             "one starts empty. Media files are not touched; use Remove episode… to delete those.")
         keep = box.addButton("Keep the project", QMessageBox.ButtonRole.AcceptRole)
         replace = box.addButton("Replace it", QMessageBox.ButtonRole.DestructiveRole)

@@ -149,11 +149,16 @@ class Services:
 
         return local_status(entry, self.profile)
 
-    def create_from_catalog(self, entry, *, actor: str) -> EpisodeId:
+    def existing_for_catalog(self, entry) -> EpisodeId | None:
+        from fstk.workspace.episodes import existing_for_catalog
+
+        return existing_for_catalog(self.profile, entry)
+
+    def create_from_catalog(self, entry, *, actor: str, existing: str = "error") -> EpisodeId:
         from fstk.workspace.episodes import create_from_catalog
 
-        return create_from_catalog(self.profile, entry, actor=actor,
-                                   catalog_summary=self.catalog().summary()).load().episode
+        return create_from_catalog(self.profile, entry, actor=actor, catalog_summary=self.catalog().summary(),
+                                   existing=existing).load().episode
 
     def existing_for_local(self, folder: str | Path) -> EpisodeId | None:
         from fstk.workspace.episodes import existing_for_local

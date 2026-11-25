@@ -1719,3 +1719,17 @@ After the frozen window (CP79) was force-closed, every Run intake on S02E01 refu
 - `workspace/episodes.py`: `existing_for_local(profile, folder)`; `create_from_local(..., existing="error"|"inherit"|"replace")`. `inherit` keeps the project (work, approvals, settings), un-hides it, and sets `sources.downloads_override` to the chosen folder in one manifest transaction (journalled). `replace` deletes the old project record through `remove_episode({"project"})` (refuses while a job runs; media untouched) and creates a fresh manifest. The CLI keeps the old refusal.
 - `ui/picker.py`: when the episode has a project, a dialog offers Keep the project / Replace it / Cancel, with what each does. `ui/services.py`: `existing_for_local`, `existing=` passthrough.
 - Tests: inherit re-points the sources and keeps the work; replace gives a new manifest and keeps media. Suite 702 passed, 1 skipped.
+
+## CP82 — remove an idle episode while another runs; Archive adds get keep/replace (2026-11-25)
+
+- `ui/app.py`: Remove episode… is refused only for the episode that is running in this window (and the service still refuses a running job or queue item); another episode's run no longer blocks it, and its progress stays on screen.
+- `workspace/episodes.py`, `ui/services.py`, `ui/picker.py`: `create_from_catalog(..., existing=)` and `existing_for_catalog` mirror CP81: adding an Archive episode that already has a listed project asks Keep the project (points it at the Archive item, drops an older local-folder override) / Replace it / Cancel.
+- Tests: catalog keep/replace; removal allowed for another episode and refused for the running one. (A Qt abort in `test_ui.py` after `test_ui_cleanup.py` is the known ordering problem and occurs without this change.)
+
+## CP83 — QC reads the retime report of the current retime (2026-11-25)
+
+S02E02 delivery QC failed "retime output gaps" (edit@1863.1s) although the current retime verified PASS. A re-run of the retime step writes `retime-audio-verification-<run>.json` when a report already exists (the first run writes the plain name), and QC always read the plain file, which was the first run's FAIL from hours earlier.
+
+- `stages/retime.py`: `verification_report_for(reports, map_name)` → the report with the run stamp of the recorded `retime_map`, else the plain file. `stages/qc.py` uses it.
+- Test for the file choice. Suite 705 passed, 1 skipped.
+- After updating, re-run QC (Restart from QC) on S02E02.

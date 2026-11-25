@@ -68,34 +68,59 @@ def _publish(profile, episode: EpisodeId) -> None:
         try_publish(profile, episode)
 
 
+def existing_for_catalog(profile, entry: CatalogEntry) -> EpisodeId | None:
+    """The catalog entry's episode if this machine already has a listed project for it, else None."""
+    ep = entry.episode_id
+    return ep if store_for(profile, ep).exists() and not is_hidden(profile, ep) else None
+
+
 def create_from_catalog(profile, entry: CatalogEntry, *, actor: str, catalog_summary: dict | None = None,
-                        allow_parallel: bool = False) -> ManifestStore:
+                        allow_parallel: bool = False, existing: str = "error") -> ManifestStore:
+    """Add the catalog episode. ``existing`` as for ``create_from_local``: ``inherit`` keeps the project and points
+    it at this Archive item; ``replace`` deletes the project record (never media) and starts a new one."""
     if not entry.selectable:
         raise FstkError(f"{entry.series}:{entry.code} cannot be started from the catalog: {entry.reason}")
+    if existing not in ("error", "inherit", "replace"):
+        raise FstkError(f"unknown choice for an existing project: {existing!r}")
     ep = entry.episode_id
     store = store_for(profile, ep)
-    if _reopen_hidden(profile, store, ep):
+    sources = {"captures": [], "archive_item": entry.identifier, "archive_url": entry.url,
+               "title_source": "catalog capture filenames (unconfirmed)",
+               "catalog": {"identifier": entry.identifier, "capture_labels": list(entry.capture_labels),
+                           "raw_efm_count": entry.raw_efm_count, "selected_bytes": entry.selected_bytes,
+                           "warnings": list(entry.warnings),
+                           "snapshot_generated_at_utc": (catalog_summary or {}).get("generated_at_utc")}}
+    if store.exists() and existing == "inherit":
+        _reopen_hidden(profile, store, ep)
+        with store.transaction(by=actor, reason=f"Archive item set to {entry.identifier} (existing project kept)",
+                               stage="intake") as m:
+            kept = dict(m.doc.get("sources") or {})
+            kept.update({k: sources[k] for k in ("archive_item", "archive_url", "catalog")})
+            kept.pop("downloads_override", None)           # the Archive item, not an older local folder
+            m.set_sources(kept)
+        return store
+    if store.exists() and existing == "replace":
+        from fstk.workspace.removal import remove_episode
+
+        remove_episode(profile, ep, {"project"}, actor=actor)
+    elif _reopen_hidden(profile, store, ep):
         return store
     if store.exists():
         raise FstkError(f"{ep} already has a workspace ({store.path})")
     _shared_guard(profile, ep, allow_parallel)
     m = Manifest.new(ep, title=entry.title)
-    m.set_sources({"captures": [], "archive_item": entry.identifier, "archive_url": entry.url,
-                   "title_source": "catalog capture filenames (unconfirmed)",
-                   "catalog": {"identifier": entry.identifier, "capture_labels": list(entry.capture_labels),
-                               "raw_efm_count": entry.raw_efm_count, "selected_bytes": entry.selected_bytes,
-                               "warnings": list(entry.warnings),
-                               "snapshot_generated_at_utc": (catalog_summary or {}).get("generated_at_utc")}})
+    m.set_sources(sources)
     store.create(m, by=actor, reason=f"created from catalog item {entry.identifier}")
     _publish(profile, ep)
     return store
 
 
 def existing_for_local(profile, folder: str | Path) -> EpisodeId | None:
-    """The episode in ``folder`` if this machine already has a project for it (listed or not), else None."""
+    """The episode in ``folder`` if this machine already has a listed project for it, else None (a project only
+    removed from the list comes back by itself when the episode is added again)."""
     scan = inspect_local_source(Path(folder))
     ep = EpisodeId.parse(f"{scan['series']}:{scan['episode']}")
-    return ep if store_for(profile, ep).exists() else None
+    return ep if store_for(profile, ep).exists() and not is_hidden(profile, ep) else None
 
 
 def create_from_local(profile, folder: str | Path, *, actor: str, allow_parallel: bool = False,
