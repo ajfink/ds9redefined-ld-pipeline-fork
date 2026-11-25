@@ -1711,3 +1711,11 @@ After the frozen window (CP79) was force-closed, every Run intake on S02E01 refu
 - `core/fsio.py`: `exclusive_lock(..., break_stale=False)`. With it, a lock whose owner is gone (this host, process missing, another program, or started after the lock was taken) is removed with a warning in the log and taken over. A live owner's lock, another host's lock and an unreadable one are still refused.
 - `workflow/engine.py`: the job lock and the space-recheck lock use `break_stale=True`.
 - Tests: stale lock refused by default and taken over when asked; a live owner's lock is never taken. Suite 700 passed, 1 skipped.
+
+## CP81 — adding an episode that already has a project: keep it or replace it (2026-11-25)
+
+"From local folder…" on S01E19 failed with "DS9:S01E19 already has a workspace". Owner: either overwrite the previous manifest or inherit it.
+
+- `workspace/episodes.py`: `existing_for_local(profile, folder)`; `create_from_local(..., existing="error"|"inherit"|"replace")`. `inherit` keeps the project (work, approvals, settings), un-hides it, and sets `sources.downloads_override` to the chosen folder in one manifest transaction (journalled). `replace` deletes the old project record through `remove_episode({"project"})` (refuses while a job runs; media untouched) and creates a fresh manifest. The CLI keeps the old refusal.
+- `ui/picker.py`: when the episode has a project, a dialog offers Keep the project / Replace it / Cancel, with what each does. `ui/services.py`: `existing_for_local`, `existing=` passthrough.
+- Tests: inherit re-points the sources and keeps the work; replace gives a new manifest and keeps media. Suite 702 passed, 1 skipped.

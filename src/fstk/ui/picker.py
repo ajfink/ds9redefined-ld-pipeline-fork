@@ -251,9 +251,38 @@ class EpisodePicker(QDialog):
         if dlg.exec() and dlg.chosen:
             self.create_local(dlg.chosen)
 
+    def ask_existing(self, ep) -> str:
+        """The episode already has a project here: keep it or replace it ('' = cancel)."""
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Question)
+        box.setWindowTitle(f"{ep} already has a project")
+        box.setText(f"{ep} already has a project on this computer. What should happen to it?")
+        box.setInformativeText(
+            "Keep it: the project's work, approvals and settings stay, and it now reads its captures from the folder "
+            "you chose.\n\nReplace it: the old project record (manifest, jobs, approvals, logs) is deleted and a new "
+            "one starts empty. Media files are not touched; use Remove episode… to delete those.")
+        keep = box.addButton("Keep the project", QMessageBox.ButtonRole.AcceptRole)
+        replace = box.addButton("Replace it", QMessageBox.ButtonRole.DestructiveRole)
+        cancel = box.addButton("Cancel", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(keep)
+        box.setEscapeButton(cancel)
+        box.exec()
+        clicked = box.clickedButton()
+        return "inherit" if clicked is keep else "replace" if clicked is replace else ""
+
     def create_local(self, folder: str) -> None:
+        existing = "error"
         try:
-            self.chosen = self.services.create_from_local(folder, actor=self.actor)
+            ep = self.services.existing_for_local(folder)
+            if ep is not None:
+                existing = self.ask_existing(ep)
+                if not existing:
+                    return
+        except (FstkError, ValueError) as exc:
+            QMessageBox.warning(self, "Cannot use this folder", str(exc))
+            return
+        try:
+            self.chosen = self.services.create_from_local(folder, actor=self.actor, existing=existing)
         except (FstkError, ValueError) as exc:
             QMessageBox.warning(self, "Cannot use this folder", str(exc))
             return

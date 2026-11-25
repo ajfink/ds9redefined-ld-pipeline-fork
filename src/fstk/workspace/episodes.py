@@ -91,11 +91,38 @@ def create_from_catalog(profile, entry: CatalogEntry, *, actor: str, catalog_sum
     return store
 
 
-def create_from_local(profile, folder: str | Path, *, actor: str, allow_parallel: bool = False) -> ManifestStore:
+def existing_for_local(profile, folder: str | Path) -> EpisodeId | None:
+    """The episode in ``folder`` if this machine already has a project for it (listed or not), else None."""
+    scan = inspect_local_source(Path(folder))
+    ep = EpisodeId.parse(f"{scan['series']}:{scan['episode']}")
+    return ep if store_for(profile, ep).exists() else None
+
+
+def create_from_local(profile, folder: str | Path, *, actor: str, allow_parallel: bool = False,
+                      existing: str = "error") -> ManifestStore:
+    """Add the episode in ``folder``. If the episode already has a project here, ``existing`` says what to do:
+    ``"error"`` refuses; ``"inherit"`` keeps the project (its work, approvals and settings) and points it at this
+    folder; ``"replace"`` deletes that project's record (never its media) and starts a new one."""
+    if existing not in ("error", "inherit", "replace"):
+        raise FstkError(f"unknown choice for an existing project: {existing!r}")
     scan = inspect_local_source(Path(folder))
     ep = EpisodeId.parse(f"{scan['series']}:{scan['episode']}")
     store = store_for(profile, ep)
-    if _reopen_hidden(profile, store, ep):
+    if store.exists() and existing == "inherit":
+        _reopen_hidden(profile, store, ep)
+        with store.transaction(by=actor, reason=f"capture folder set to {scan['source_dir']} (existing project kept)",
+                               stage="intake") as m:
+            sources = dict(m.doc.get("sources") or {})
+            sources["downloads_override"] = scan["source_dir"]
+            if scan.get("archive_id_hint") and not sources.get("archive_item"):
+                sources["archive_item"] = scan["archive_id_hint"]
+            m.set_sources(sources)
+        return store
+    if store.exists() and existing == "replace":
+        from fstk.workspace.removal import remove_episode
+
+        remove_episode(profile, ep, {"project"}, actor=actor)   # refuses while a job runs; keeps the media
+    elif _reopen_hidden(profile, store, ep):
         return store
     if store.exists():
         raise FstkError(f"{ep} already has a workspace ({store.path})")

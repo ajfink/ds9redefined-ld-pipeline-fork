@@ -216,3 +216,39 @@ def test_a_file_held_open_does_not_stop_the_rest_and_the_project_is_kept(tmp_pat
     monkeypatch.setattr(Path, "unlink", real)
     svc.remove_episode("DS9:S01E20", "all")
     assert not mine.exists() and not prof.episode_state_dir(EP).exists()
+
+
+def _fake_folder(monkeypatch, folder):
+    import fstk.workspace.episodes as episodes
+
+    monkeypatch.setattr(episodes, "inspect_local_source", lambda f: {
+        "series": "DS9", "episode": "S01E20", "source_dir": str(folder), "captures": [], "archive_id_hint": ""})
+
+
+def test_adding_an_episode_that_has_a_project_can_keep_it_pointed_at_the_new_folder(tmp_path, monkeypatch):
+    from fstk.workspace.episodes import create_from_local
+
+    prof, svc, media, dl = build(tmp_path)
+    new = tmp_path / "newcaps"
+    new.mkdir()
+    _fake_folder(monkeypatch, new)
+    assert svc.existing_for_local(new) == EP
+    with pytest.raises(FstkError, match="already has a workspace"):
+        create_from_local(prof, new, actor="t")
+    svc.create_from_local(new, actor="t", existing="inherit")
+    m = svc.workspace(EP).store.load()
+    assert m.doc["sources"]["downloads_override"] == str(new)
+    assert media.exists() and svc.episodes() == [EP]                # work kept
+
+
+def test_adding_an_episode_that_has_a_project_can_replace_the_project_record(tmp_path, monkeypatch):
+    prof, svc, media, dl = build(tmp_path)
+    new = tmp_path / "newcaps"
+    new.mkdir()
+    _fake_folder(monkeypatch, new)
+    old_sha = svc.workspace(EP).store.read().sha256
+    svc.create_from_local(new, actor="t", existing="replace")
+    store = svc.workspace(EP).store
+    assert store.exists() and store.read().sha256 != old_sha
+    assert store.load().doc["sources"]["downloads_override"] == str(new)
+    assert media.exists()                                            # media is never touched by a replace

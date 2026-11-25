@@ -155,10 +155,15 @@ class Services:
         return create_from_catalog(self.profile, entry, actor=actor,
                                    catalog_summary=self.catalog().summary()).load().episode
 
-    def create_from_local(self, folder: str | Path, *, actor: str) -> EpisodeId:
+    def existing_for_local(self, folder: str | Path) -> EpisodeId | None:
+        from fstk.workspace.episodes import existing_for_local
+
+        return existing_for_local(self.profile, folder)
+
+    def create_from_local(self, folder: str | Path, *, actor: str, existing: str = "error") -> EpisodeId:
         from fstk.workspace.episodes import create_from_local
 
-        return create_from_local(self.profile, folder, actor=actor).load().episode
+        return create_from_local(self.profile, folder, actor=actor, existing=existing).load().episode
 
     def write_intake_plan(self, episode: str | EpisodeId, *, include_stack_reference: bool = True) -> Path:
         from fstk.core.fsio import atomic_write_json
