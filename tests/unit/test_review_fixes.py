@@ -477,3 +477,32 @@ def test_qc_stage_measures_more_windows_when_the_slope_is_marginal():
     assert gate.status == "PASS", gate.detail
     assert "more windows" in gate.detail
     assert len(set(calls)) > 7 and len(gate.metrics["rows"]) == len(set(calls))
+
+
+def test_a_lock_whose_owner_is_gone_is_taken_over_only_when_asked(tmp_path):
+    import socket
+
+    from fstk.core.fsio import exclusive_lock, read_lock
+
+    lock = tmp_path / ".job.lock"
+    lock.write_text(f"pid=999999 host={socket.gethostname()} started_utc=2026-01-01T00:00:00+00:00 purpose=job_x\n")
+    with pytest.raises(LockHeldError, match="stale"), exclusive_lock(lock):
+        pass
+    assert lock.exists()                                           # never broken unless asked
+    with exclusive_lock(lock, purpose="job:x", break_stale=True):
+        assert read_lock(lock).pid == os.getpid()
+    assert not lock.exists()
+
+
+def test_a_live_owners_lock_is_never_taken_over(tmp_path):
+    import socket
+
+    from fstk.core.fsio import exclusive_lock, process_start_time
+    from fstk.core.timeutil import utc_now_iso
+
+    lock = tmp_path / ".job.lock"
+    lock.write_text(f"pid={os.getpid()} host={socket.gethostname()} started_utc={utc_now_iso()} purpose=x "
+                    f"ptime={process_start_time():.3f}\n")
+    with pytest.raises(LockHeldError), exclusive_lock(lock, break_stale=True):
+        pass
+    assert lock.exists()

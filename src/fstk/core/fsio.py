@@ -14,6 +14,7 @@ from __future__ import annotations
 import contextlib
 import errno
 import json
+import logging
 import os
 import secrets
 import socket
@@ -336,11 +337,14 @@ def read_lock(path: str | os.PathLike) -> LockInfo | None:
 
 
 @contextmanager
-def exclusive_lock(path: str | os.PathLike, *, purpose: str = ""):
+def exclusive_lock(path: str | os.PathLike, *, purpose: str = "", break_stale: bool = False):
     """Hold an exclusive lock file for the duration of the block.
 
     Creation uses ``O_EXCL``. An existing lock raises ``LockHeldError`` carrying the owner
-    details; it is never broken silently.
+    details; it is never broken silently. With ``break_stale`` a lock whose owner is provably gone (this host, the
+    process no longer exists or is another program) is removed with a warning in the log and taken over: the app
+    was killed or crashed while it held the lock (PC-A, 2026-11-25: a frozen window was force-closed and the
+    next Run intake refused for a lock nothing held).
     """
     p = Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
@@ -349,7 +353,16 @@ def exclusive_lock(path: str | os.PathLike, *, purpose: str = ""):
         stream = p.open("x", encoding="utf-8", newline="\n")
     except FileExistsError:
         info = read_lock(p) or LockInfo(p, None, None, None, None)
-        raise LockHeldError(info) from None
+        if not (break_stale and info.local_process_alive is False):
+            raise LockHeldError(info) from None
+        logging.getLogger("fstk.fsio").warning(
+            "taking over a lock whose owner is gone: %s (pid=%s since=%s purpose=%s)", p, info.pid, info.started_utc,
+            info.purpose)
+        p.unlink(missing_ok=True)
+        try:
+            stream = p.open("x", encoding="utf-8", newline="\n")
+        except FileExistsError:                       # someone else took it in the meantime
+            raise LockHeldError(read_lock(p) or info) from None
     try:
         ptime = process_start_time()
         stream.write(f"pid={os.getpid()} host={socket.gethostname()} started_utc={utc_now_iso()} "

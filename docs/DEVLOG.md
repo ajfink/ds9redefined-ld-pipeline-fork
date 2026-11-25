@@ -1703,3 +1703,11 @@ S02E01 "Run intake" went Not Responding at `step-start efm-decode`. The crash lo
 - `stages/efm.py`: `_field_count_quick` reads only the last and first 4 MiB and regex-matches `numberOfSequentialFields` (ld-decode writes `videoParameters` after the per-field entries). The whole-file parse remains only as a fallback for an unusual file.
 - Test: a ~6 MB JSON with the parameters last; `json.loads` is made to fail, so the test proves nothing parses the whole file. Suite 698 passed, 1 skipped.
 - Not verified on the Legion yet.
+
+## CP80 — a job lock left by a dead process is taken over (2026-11-25)
+
+After the frozen window (CP79) was force-closed, every Run intake on S02E01 refused at once: "lock held … pid=8404 … owner process is gone (stale)". The lock was provably dead, but only the queue-runner lock was ever taken over; the job lock was reported and left.
+
+- `core/fsio.py`: `exclusive_lock(..., break_stale=False)`. With it, a lock whose owner is gone (this host, process missing, another program, or started after the lock was taken) is removed with a warning in the log and taken over. A live owner's lock, another host's lock and an unreadable one are still refused.
+- `workflow/engine.py`: the job lock and the space-recheck lock use `break_stale=True`.
+- Tests: stale lock refused by default and taken over when asked; a live owner's lock is never taken. Suite 700 passed, 1 skipped.

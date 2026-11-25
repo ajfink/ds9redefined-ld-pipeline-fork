@@ -294,7 +294,7 @@ class Engine:
 
     def recheck_space_offline(self) -> dict[str, Any]:
         """The same recheck when no run is active here: edits the saved job state under the job lock."""
-        with exclusive_lock(self.lock_path, purpose=f"recheck-space:{self.job}"):
+        with exclusive_lock(self.lock_path, purpose=f"recheck-space:{self.job}", break_stale=True):
             self._load_or_init()
             return self.recheck_space()
 
@@ -518,7 +518,7 @@ class Engine:
                 self._emit("shared-publish", outcome=try_publish(self.profile, self.episode))
 
     def _run_locked(self) -> dict[str, Any]:
-        with exclusive_lock(self.lock_path, purpose=f"job:{self.job}"):
+        with exclusive_lock(self.lock_path, purpose=f"job:{self.job}", break_stale=True):
             self._load_or_init()
             self._record_tool_versions()
             plan_copy = self.ws.job_dir(self.job) / "plan.json"
