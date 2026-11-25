@@ -56,15 +56,25 @@ def test_everything_deletes_the_downloaded_episode(tmp_path):
     assert not media.exists() and not dl.exists() and (tmp_path / "dl").exists()
 
 
-def test_captures_from_a_chosen_folder_are_never_deleted(tmp_path):
+def test_captures_from_a_chosen_folder_can_be_deleted_with_their_own_checks(tmp_path):
     mine = tmp_path / "X" / "DS9-S01E20-LaserDisc-Copies"
     mine.mkdir(parents=True)
     (mine / "a.tbc").write_bytes(b"orig")
     prof, svc, media, dl = build(tmp_path, override_downloads=str(mine))
     plan = svc.removal_plan("DS9:S01E20")
-    assert plan.captures == [] and "never deletes" in plan.captures_note
-    svc.remove_episode("DS9:S01E20", "all")
-    assert (mine / "a.tbc").read_bytes() == b"orig" and not media.exists()
+    assert [i.path for i in plan.captures] == [mine] and plan.captures[0].chosen and "did NOT download" in plan.captures_note
+    svc.remove_episode("DS9:S01E20", {"captures"})
+    assert not mine.exists() and dl.exists() and media.exists()          # only the chosen folder went
+
+
+@pytest.mark.parametrize("which", ["data", "root", "dl"])
+def test_a_chosen_folder_that_holds_fstks_own_data_is_refused(tmp_path, which):
+    target = {"data": tmp_path / "data", "root": tmp_path, "dl": tmp_path / "dl"}[which]
+    prof, svc, media, dl = build(tmp_path, override_downloads=str(target))
+    plan = svc.removal_plan("DS9:S01E20")
+    assert plan.captures == [] and "will not delete" in plan.captures_note
+    assert svc.remove_episode("DS9:S01E20", {"captures"}) == []
+    assert target.exists() and media.exists() and dl.exists()
 
 
 def test_output_folder_override_is_included_and_safety_check_refuses_strays(tmp_path):
@@ -159,7 +169,9 @@ def test_removing_only_the_entry_keeps_everything_and_adding_it_again_brings_it_
     assert svc.episodes() == [EP] and not is_hidden(prof, EP)
 
 
-def test_a_chosen_capture_folder_is_shown_but_cannot_be_ticked(tmp_path, qtbot):
+def test_a_chosen_capture_folder_can_be_ticked_but_needs_the_name_typed(tmp_path, qtbot, monkeypatch):
+    from PySide6.QtWidgets import QInputDialog, QMessageBox
+
     from fstk.ui.remove import RemoveDialog
 
     mine = tmp_path / "X" / "DS9-S01E20-LaserDisc-Copies"
@@ -168,7 +180,16 @@ def test_a_chosen_capture_folder_is_shown_but_cannot_be_ticked(tmp_path, qtbot):
     prof, svc, media, dl = build(tmp_path, override_downloads=str(mine))
     dlg = RemoveDialog(svc, "DS9:S01E20")
     qtbot.addWidget(dlg)
-    assert not dlg.boxes["captures"].isEnabled()
-    assert str(mine) in dlg.notes["captures"].text() and "never deletes" in dlg.notes["captures"].text()
-    dlg.everything.setChecked(True)
-    assert "captures" not in dlg.parts
+    assert dlg.boxes["captures"].isEnabled()
+    assert str(mine) in dlg.notes["captures"].text() and "did NOT download" in dlg.notes["captures"].text()
+    dlg.boxes["captures"].setChecked(True)
+    assert dlg.parts == {"captures"}
+    monkeypatch.setattr(QMessageBox, "exec", lambda self: None)
+    monkeypatch.setattr(QMessageBox, "clickedButton", lambda self: next(
+        b for b in self.buttons() if b.text() == "Remove"))
+    monkeypatch.setattr(QInputDialog, "getText", staticmethod(lambda *a, **k: ("wrong", True)))
+    dlg.confirm()
+    assert mine.exists()                                          # a wrong name deletes nothing
+    monkeypatch.setattr(QInputDialog, "getText", staticmethod(lambda *a, **k: (mine.name, True)))
+    dlg.confirm()
+    assert not mine.exists() and dlg.removed

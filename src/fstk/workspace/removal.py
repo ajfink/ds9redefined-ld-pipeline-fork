@@ -6,8 +6,10 @@ Parts, chosen independently (owner, 2026-11-25):
                 episode again brings it back;
 * ``project``   delete the project (manifest, jobs, approvals, logs); the entry goes with it;
 * ``files``     delete the episode's working media (master, audio, scripts, encodes, finished video);
-* ``captures``  delete the downloaded capture folder, **but only when fstk downloaded it** into the profile's
-                downloads folder. Captures you pointed fstk at ("From local folder…") and the DVD are never deleted.
+* ``captures``  delete the episode's capture folder: the one fstk downloaded into the profile's downloads folder,
+                or (owner, 2026-11-25) a folder you chose for this episode ("From local folder…"). A chosen folder
+                is not inside any folder fstk manages, so it gets its own safety checks (``unsafe_chosen_folder``)
+                and the dialog asks for an extra confirmation. The DVD is never deleted.
 
 The older scopes still work: ``project`` → {project}, ``files`` → {project, files}, ``all`` → every part.
 
@@ -50,6 +52,7 @@ class Item:
     path: Path
     bytes: int = 0
     exists: bool = True
+    chosen: bool = False                         # a capture folder the person chose, not one fstk downloaded
 
 
 @dataclass
@@ -58,8 +61,7 @@ class RemovalPlan:
     project: list[Item] = field(default_factory=list)
     files: list[Item] = field(default_factory=list)
     captures: list[Item] = field(default_factory=list)
-    captures_note: str = ""                      # why the captures are not offered, if they are not
-    captures_kept: Item | None = None            # a capture folder the person chose: shown, never deleted
+    captures_note: str = ""                      # why the captures are not offered, or what to know about them
 
     def items(self, scope: str | set[str] | frozenset[str]) -> list[Item]:
         parts = parts_of(scope)
@@ -98,9 +100,44 @@ def _inside(path: Path, base: Path) -> bool:
     return p != b and b in p.parents
 
 
-def _item(label: str, path: Path) -> Item:
+def _item(label: str, path: Path, *, chosen: bool = False) -> Item:
     ok = path.exists()
-    return Item(label, path, dir_bytes(path) if ok and path.is_dir() else (path.stat().st_size if ok else 0), ok)
+    return Item(label, path, dir_bytes(path) if ok and path.is_dir() else (path.stat().st_size if ok else 0), ok,
+                chosen)
+
+
+def unsafe_chosen_folder(profile, path: Path) -> str:
+    """Why a folder the person chose may not be deleted ('' if it may). It must be a real folder (not a link or a
+    file), must not be a drive root or the home folder, and must not be, or contain, any folder fstk keeps its
+    own data in (the data, media, artifact, downloads, DVD and shared roots)."""
+    if path.is_symlink():
+        return "it is a link, not a folder"
+    if path.exists() and not path.is_dir():
+        return "it is a file, not a folder"
+    try:
+        p = path.resolve(strict=False)
+    except OSError:
+        return "its location cannot be resolved"
+    if len(p.parts) < 2 or p == Path(p.anchor):
+        return "it is the top of a drive or share"
+    try:
+        if p == Path.home().resolve() or p in Path.home().resolve().parents:
+            return "it is your home folder or contains it"
+    except (OSError, RuntimeError):
+        pass
+    keep = [profile.data_root, profile.media_root, *[Path(v) for v in profile.roots.values() if v],
+            *[Path(v) for v in profile.sources.values() if isinstance(v, str) and v]]
+    shared = getattr(profile, "shared_root", None)
+    if shared:
+        keep.append(Path(shared))
+    for k in keep:
+        try:
+            kr = k.resolve(strict=False)
+        except OSError:
+            continue
+        if p == kr or p in kr.parents:
+            return f"it is, or contains, a folder fstk uses ({k})"
+    return ""
 
 
 def plan_removal(profile, episode: EpisodeId, manifest=None) -> RemovalPlan:
@@ -123,9 +160,17 @@ def plan_removal(profile, episode: EpisodeId, manifest=None) -> RemovalPlan:
     # captures
     sources = (manifest.doc.get("sources") if manifest is not None else None) or {}
     if sources.get("downloads_override"):
-        plan.captures_note = ("The captures come from a folder you chose (" + str(sources["downloads_override"]) +
-                              "); fstk never deletes those.")
-        plan.captures_kept = _item("LaserDisc captures (your folder)", Path(str(sources["downloads_override"])))
+        mine = Path(str(sources["downloads_override"]))
+        why = unsafe_chosen_folder(profile, mine)
+        if why:
+            plan.captures_note = f"The captures come from a folder you chose ({mine}); fstk will not delete it: {why}."
+        elif not mine.exists():
+            plan.captures_note = f"The folder you chose for the captures ({mine}) was not found."
+        else:
+            plan.captures_note = (f"fstk did NOT download these: {mine} is a folder you chose. Ticking this deletes the "
+                                  "whole folder and everything in it, including any other files you keep there, and "
+                                  "it cannot be undone.")
+            plan.captures.append(_item("LaserDisc captures (your folder)", mine, chosen=True))
     else:
         try:
             folder = profile.downloads_dir(episode)
@@ -190,6 +235,12 @@ def remove_episode(profile, episode: EpisodeId, scope, manifest=None, *, actor: 
             base = profile.data_root
         elif item in plan.files:
             base = Path(profile.roots.get(_root_name(profile, episode, item.path), "") or profile.media_root)
+        elif item.chosen:
+            why = unsafe_chosen_folder(profile, item.path)
+            if why:
+                raise FstkError(f"refusing to delete {item.path}: {why}")
+            allowed.append((item, item.path))
+            continue
         else:
             base = Path(profile.sources["downloads_root"])
         if not _inside(item.path, base):

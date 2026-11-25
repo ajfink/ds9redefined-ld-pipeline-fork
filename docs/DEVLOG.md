@@ -1680,3 +1680,11 @@ names that no longer exist; required tools never found) and, if any, lists them 
   and size but cannot be ticked: fstk never deletes those.
 - Tests: run vs selection, lock owned by another program, independent parts, entry-only hide and re-add, the dialog
   (paths, entry lock, Everything, chosen-folder captures). Suite 693 passed.
+
+## CP77 — captures in a folder you chose can be removed (2026-11-25)
+
+Owner decision: the Remove dialog may delete a capture folder the person pointed fstk at, not only one fstk downloaded.
+
+- `workspace/removal.py`: `Item.chosen`; `unsafe_chosen_folder()` refuses links, files, drive/share roots, the home folder, and any folder that is or contains fstk's own roots (data, media, artifact roots, downloads, DVD, shared). A chosen folder that passes becomes a tickable `captures` item; `captures_kept` is gone. `remove_episode` applies the same check again before deleting.
+- `ui/remove.py`: captures box enabled for a chosen folder, note in red ("fstk did NOT download these…"), and an extra confirmation: type the folder name (`confirm_chosen_folder`); a wrong name deletes nothing. "Everything" includes it, behind the same confirmation.
+- Tests: chosen folder deleted alone; fstk's own folders refused (3 cases); dialog typed-name flow. Suite 696 passed, 1 skipped.

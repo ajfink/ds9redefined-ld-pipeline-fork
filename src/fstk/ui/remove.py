@@ -6,6 +6,7 @@ from PySide6.QtWidgets import (
     QDialog,
     QFrame,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QMessageBox,
     QPushButton,
@@ -24,7 +25,7 @@ PARTS = (
     ("files", "Working files",
      "Deletes the stack master, audio, scripts, encodes and the finished video."),
     ("captures", "LaserDisc captures archive",
-     "Deletes the captures fstk downloaded for this episode."),
+     "Deletes the capture folder for this episode: the copy fstk downloaded, or the folder you chose for it."),
 )
 
 
@@ -51,9 +52,9 @@ class RemoveDialog(QDialog):
         where = {"entry": "", "project": _where(self.plan.project), "files": _where(self.plan.files),
                  "captures": _where(self.plan.captures)}
         if not self.plan.captures:
-            kept = self.plan.captures_kept
-            where["captures"] = ((_where([kept]) + "\n") if kept else "") + \
-                (self.plan.captures_note or "No downloaded copy of this episode was found.")
+            where["captures"] = self.plan.captures_note or "No downloaded copy of this episode was found."
+        elif self.chosen_folder:
+            where["captures"] += "\n" + self.plan.captures_note
         for part, label, hint in PARTS:
             box = QCheckBox(label)
             box.setToolTip(hint)
@@ -64,6 +65,8 @@ class RemoveDialog(QDialog):
             note.setWordWrap(True)
             note.setContentsMargins(24, 0, 0, 6)
             note.setStyleSheet("color: gray;")
+            if part == "captures" and self.chosen_folder:
+                note.setStyleSheet("color: #b00020;")
             self.notes[part] = note
             lay.addWidget(note)
         if not self.plan.captures:                     # nothing fstk may delete there
@@ -96,6 +99,11 @@ class RemoveDialog(QDialog):
         self._update()
 
     # ------------------------------------------------------------------ state
+    @property
+    def chosen_folder(self):
+        """The capture folder the person chose (not downloaded by fstk), if that is what the captures are."""
+        return next((i for i in self.plan.captures if i.chosen), None)
+
     def available(self, part: str) -> bool:
         return part != "captures" or bool(self.plan.captures)
 
@@ -150,6 +158,17 @@ class RemoveDialog(QDialog):
         shown = [names[p] for p, *_ in PARTS if p in parts and not (p == "entry" and "project" in parts)]
         return shown[0] if len(shown) == 1 else ", ".join(shown[:-1]) + " and " + shown[-1]
 
+    def confirm_chosen_folder(self) -> bool:
+        """Extra confirmation before deleting a folder fstk did not create: type its name."""
+        item = self.chosen_folder
+        name = item.path.name
+        text, ok = QInputDialog.getText(
+            self, "Delete your own folder?",
+            f"fstk did not download {item.path}.\nIt will be deleted with everything in it ({gib(item.bytes)}), "
+            "straight away, not to the recycle bin, and this cannot be undone.\n\n"
+            f"Type the folder name to confirm:  {name}")
+        return bool(ok) and text.strip() == name
+
     def confirm(self) -> None:
         parts = self.parts
         if not parts:
@@ -168,6 +187,8 @@ class RemoveDialog(QDialog):
         box.setEscapeButton(no)
         box.exec()
         if box.clickedButton() is not yes:
+            return
+        if "captures" in parts and self.chosen_folder and not self.confirm_chosen_folder():
             return
         try:
             self.removed = self.services.remove_episode(self.episode, set(parts))
