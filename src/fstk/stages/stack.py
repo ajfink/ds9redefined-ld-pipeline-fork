@@ -151,21 +151,33 @@ class StackReference(Stage):
             text = build_stack_project(template, order, paths, Path(plan.data["master"]),
                                        f"{ctx.episode.code} weighted stack (pass {n})")
             project = scratch / f"pass{n}.orcprj"
-            atomic_write_bytes(project, text.encode("utf-8"))
-            saved = _load_pass(scratch / f"pass{n}.result.json", order, _text_sha(text, paths))
+            refreshed_project = scratch / f"pass{n}.refreshed.orcprj"
+            key = _text_sha(text, paths)
+            saved = _load_pass(scratch / f"pass{n}.result.json", order, key)
+            if saved is not None and not refreshed_project.is_file():
+                ctx.report(n / MAX_REFERENCE_PASSES,
+                           f"refresh pass {n}: the saved result has no refreshed project; running it again")
+                saved = None
             if saved is not None:                       # this refresh finished before an earlier run stopped
                 ctx.report(n / MAX_REFERENCE_PASSES, f"refresh pass {n}: reusing the saved result")
                 decision, exit_code = saved["decision"], saved["orc_exit"]
+                refreshed_text = refreshed_project.read_text(encoding="utf-8")
             else:
+                atomic_write_bytes(project, text.encode("utf-8"))
                 refreshed = orc.refresh(project, log_name=f"orc-refresh-pass{n}", cancel=ctx.cancel)
                 decision = source_alignment_decision(refreshed.report, order)
                 exit_code = refreshed.process.returncode
+                # Orc rewrites the project with the measured frame maps and alignment map; that text is what the
+                # next steps need, and it cannot be rebuilt from the template (CP84: an empty alignmentMap made
+                # Orc reject the saved project). Keep it beside the cached decision so a reuse gets it too.
+                refreshed_text = project.read_text(encoding="utf-8")
+                atomic_write_bytes(refreshed_project, refreshed_text.encode("utf-8"))
                 atomic_write_json(scratch / f"pass{n}.result.json",
-                                  {"order": order, "project_sha256": _text_sha(text, paths), "orc_exit": exit_code,
+                                  {"order": order, "project_sha256": key, "orc_exit": exit_code,
                                    "decision": decision})
             passes.append({"pass": n, "order": order, "orc_exit": exit_code, "decision": decision})
             if decision["suggested_label"] == first:
-                final_project_text = project.read_text(encoding="utf-8")
+                final_project_text = refreshed_text
                 break
             first = decision["suggested_label"]
         if final_project_text is None or decision is None:

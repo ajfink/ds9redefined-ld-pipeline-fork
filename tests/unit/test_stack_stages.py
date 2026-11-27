@@ -20,6 +20,28 @@ LABELS = ["L1", "M1", "P1", "P6"]
 FRAMES = 1000
 
 
+def _orc_rewrites(project, order, frames):
+    """What Orc's refresh writes back into the project: a measured range list on every frame map and the
+    alignment map it measured (these captures lose nothing, so there are no PADs)."""
+    import re
+
+    text = Path(project).read_text(encoding="utf-8")
+    out = []
+    for block in re.split(r"(?m)^(?=    - id: )", text):
+        if re.search(r"(?m)^      stage: frame_map\s*$", block):
+            block = block.replace(
+                "      tool_refresh:\n        tool: field_mapping\n",
+                "      tool_refresh:\n        tool: field_mapping\n      parameters:\n        ranges:\n"
+                f"          type: string\n          value: 0-{frames - 1}\n", 1)
+        elif re.search(r"(?m)^      stage: source_align\s*$", block):
+            block = block.replace(
+                "        alignmentMap:\n          type: string\n          value:\n",
+                "        alignmentMap:\n          type: string\n          value: "
+                + ", ".join(f"{i + 1}+{i * 3}" for i in range(len(order))) + "\n", 1)
+        out.append(block)
+    Path(project).write_text("".join(out), encoding="utf-8")
+
+
 class FakeOrc:
     def __init__(self, preferred="P6", coverage=(10, 90, 900), flip_flop=False, render_frames=FRAMES):
         self.preferred, self.coverage, self.flip_flop, self.render_frames = preferred, coverage, flip_flop, render_frames
@@ -28,6 +50,7 @@ class FakeOrc:
     def refresh(self, project, *, log_name="", cancel=None):
         self.refreshes += 1
         order = project_source_labels(project)
+        _orc_rewrites(project, order, sum(self.coverage))
         pref = order[1] if self.flip_flop else self.preferred
         stats = {"sourceCount": len(order), "suggestedReference": order.index(pref) + 1,
                  "referenceRunnerUp": 1 if order[0] != pref else 2, "stackSigma": 1.2, "bestSingleSigma": 2.0,
@@ -49,6 +72,17 @@ class FakeOrc:
                           'StackerStage: {"inputs": [' + ",".join(str(i + 1) for i in range(n)) + f'], "pairs": {n * (n - 1) // 2}}}',
                           "unrecoverable samples: 0", f"Successfully wrote {self.render_frames} frames"])
         return ProcessResult(["orc"], 0, 1.0, None, [], None), text
+
+
+class DiesAfterFirstPass(FakeOrc):
+    """The app is closed between the two refresh passes."""
+
+    def refresh(self, project, **kw):
+        from fstk.core.errors import ToolError
+
+        if self.refreshes >= 1:
+            raise ToolError("killed")
+        return super().refresh(project, **kw)
 
 
 class FakeFF:
@@ -190,20 +224,42 @@ def test_existing_lossless_master_is_reused_and_a_lossy_one_refused(env):
 
 
 def test_finished_refresh_passes_are_reused_after_a_stop(env):
-    from fstk.core.errors import ToolError
-
-    class Dies(FakeOrc):
-        def refresh(self, project, **kw):
-            if self.refreshes >= 1:                 # the second pass is cut off (app closed)
-                raise ToolError("killed")
-            return super().refresh(project, **kw)
-
-    first = Dies(preferred="P6")
+    first = DiesAfterFirstPass(preferred="P6")
     assert run(env, [REF], "ref-a", orc=first)["steps"]["ref"]["status"] == "failed"
     again = FakeOrc(preferred="P6")
     state = run(env, [REF], "ref-b", orc=again)
     assert state["steps"]["ref"]["status"] == "passed", state["steps"]["ref"]
     assert again.refreshes == 1                     # pass 1 came from the saved result; only pass 2 ran
+
+
+def test_a_reused_refresh_keeps_the_project_orc_measured(env):
+    """CP84 2026-11-25: the pass cache kept only Orc's decision, so a reuse rewrote the project from the template
+    with an empty alignmentMap and Orc rejected it ("Invalid alignment map: null"). The refreshed project is kept
+    beside the decision and saved with it."""
+    prof, ws, _ = env
+    assert run(env, [REF], "cp84-a", orc=DiesAfterFirstPass(preferred="P6"))["steps"]["ref"]["status"] == "failed"
+    assert (prof.root("stack", EP) / "scratch" / "pass1.refreshed.orcprj").is_file()
+
+    again = FakeOrc(preferred="P6")
+    state = run(env, [REF], "cp84-b", orc=again)
+    assert state["steps"]["ref"]["status"] == "passed", state["steps"]["ref"]
+    assert again.refreshes == 1                     # pass 1 reused from the cache, pass 2 ran
+    saved = (prof.root("stack", EP) / "stack-full-ds9-s01e20.orcprj").read_text()
+    assert "value: 0-999" in saved                  # Orc's measured maps, not the cleared template
+    assert "value: 1+0, 2+3" in saved               # and its alignment map
+
+
+def test_a_saved_decision_without_its_refreshed_project_is_run_again(env):
+    """A cache from before CP84 has the decision but no refreshed project: the pass must run, not guess."""
+    prof, ws, _ = env
+    assert run(env, [REF], "cp84-c", orc=DiesAfterFirstPass(preferred="P6"))["steps"]["ref"]["status"] == "failed"
+    (prof.root("stack", EP) / "scratch" / "pass1.refreshed.orcprj").unlink()
+
+    again = FakeOrc(preferred="P6")
+    state = run(env, [REF], "cp84-d", orc=again)
+    assert state["steps"]["ref"]["status"] == "passed", state["steps"]["ref"]
+    assert again.refreshes == 2                     # pass 1 re-ran, then pass 2
+    assert "value: 0-999" in (prof.root("stack", EP) / "stack-full-ds9-s01e20.orcprj").read_text()
 
 
 def _master_with_zero_frames(path, frames=2000, zero=(900, 1800)):

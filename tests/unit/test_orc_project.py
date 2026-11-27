@@ -94,3 +94,34 @@ def test_timecode_pads_that_do_not_line_up_across_captures_fail_closed():
     broken = broken.replace("2+16", "2+19")
     with pytest.raises(ArtifactError, match=r"line up|grid"):
         strip_timecode_pads(broken)
+
+
+def test_a_pad_run_is_right_aligned_so_a_capture_fault_before_it_stays():
+    """Orc writes PAD_2 when a capture also lost the picture just before the disc's skipped number. Only the run's
+    last frame is the time code's; the rest is that capture's own dropout, which the stacker fills (ADR 0004)."""
+    import re
+
+    from fstk.tools.orc_project import strip_timecode_pads
+
+    text = S01E20.read_text(encoding="utf-8")
+    m = re.search(r"(Frame Map L1.*?value: )(\S+)", text, re.S)
+    tokens = m.group(2).split(",")
+    first, pad, second = tokens[0], tokens[1], tokens[2]
+    a, b = map(int, first.split("-"))
+    assert pad == "PAD_1" and first == "0-883"
+    widened = f"{a}-{b - 1},PAD_2,{second}," + ",".join(tokens[3:])
+    r = strip_timecode_pads(text[:m.start(2)] + widened + text[m.end(2):])
+    assert r.count == 83 and r.per_capture["L1"] == 83
+    assert r.kept["L1"] == 2                        # its own dropout now, plus the fault it already had
+    assert f"{a}-{b - 1},PAD_1,{b + 1}-" in r.text   # only the time-code frame went
+    assert r.master_positions == strip_timecode_pads(text).master_positions
+
+
+def test_a_project_without_measured_frame_maps_fails_closed(tmp_path):
+    """An unrefreshed project has frame_map nodes but no ranges: that is "no maps", not "no PADs" (CP84)."""
+    from fstk.tools.orc_project import build_stack_project, bundled_template, strip_timecode_pads
+
+    paths = _captures(tmp_path, ["A", "B"])
+    text = build_stack_project(bundled_template(), ["A", "B"], paths, tmp_path / "m.mov", "x")
+    with pytest.raises(ArtifactError, match="no measured frame maps"):
+        strip_timecode_pads(text)

@@ -66,16 +66,21 @@ def test_coverage_reports_gaps_without_inventing(index):
 
 
 def test_local_status(index, tmp_path):
+    from dataclasses import replace
+
     prof = Profile.from_dict({"schema": SCHEMA, "machine": "T", "os": "linux", "data_root": str(tmp_path / "d"),
                               "media_root": str(tmp_path / "m"), "sources": {"downloads_root": str(tmp_path / "dl")}})
     e = index.find("DS9", 2, 18)
+    # the catalog's real captures are tens of GB each, and truncate() is only sparse on POSIX: use sizes that
+    # still exercise the comparison without filling the disk on Windows
+    e = replace(e, selected_files=tuple({**f, "size": 4096} for f in e.selected_files))
     assert local_status(e, prof).state == "remote"
     folder = prof.downloads_dir(e.episode_id)
     folder.mkdir(parents=True)
     tbcs = [f for f in e.selected_files if f["name"].endswith((".tbc", ".tbc.json"))]
     first = tbcs[0]
     with open(folder / first["name"], "wb") as fh:
-        fh.truncate(first["size"])               # sparse file at the catalog size
+        fh.truncate(first["size"])               # a file at the size the catalog lists
     st = local_status(e, prof)
     assert st.state == "partial" and st.present_files == 1
     for f in tbcs[1:]:

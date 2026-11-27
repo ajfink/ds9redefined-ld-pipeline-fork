@@ -1733,3 +1733,15 @@ S02E02 delivery QC failed "retime output gaps" (edit@1863.1s) although the curre
 - `stages/retime.py`: `verification_report_for(reports, map_name)` → the report with the run stamp of the recorded `retime_map`, else the plain file. `stages/qc.py` uses it.
 - Test for the file choice. Suite 705 passed, 1 skipped.
 - After updating, re-run QC (Restart from QC) on S02E02.
+
+## CP84 — a reused refresh keeps Orc's project; PAD runs are right-aligned (2026-11-27, S02E01 debug bundle)
+
+`fstk-debug-20261125-151937.zip` held two independent failures (no crash, no stale lock):
+
+- **Delivery `stack-render`: `Invalid alignment map: null`.** `StackReference` cached Orc's decision but rebuilt `scratch/pass{n}.orcprj` from the template on every run, so a cache hit in 165 ms saved the project with an empty `alignmentMap` (and no frame maps) and Orc refused it. `stages/stack.py`: the refreshed text is now written to `scratch/pass{n}.refreshed.orcprj` beside the result and read on reuse; a saved result without its refreshed project runs the pass again (so an old cache cannot be reused half-way).
+- **Intake `stack-reference`: "CLV time-code PADs of L3 do not line up (83 vs 155)".** `strip_timecode_pads` only understood `PAD_1`; Orc writes `PAD_2` when a capture also lost the picture just before the disc's skipped number, so P2's `PAD_2` counted as one frame and shifted every later position by one (its grid read 72, and the union of aligned positions 155). `tools/orc_project.py`: PAD tokens are read as runs (adjacent `PAD_n` summed), a run is right-aligned to the time-code boundary (only its last frame is the time code's; the rest stay for the stacker), and a capture's grid is the longest chain of runs one or two periods apart, so its own faults no longer join the grid and an already-stripped project still comes back unchanged.
+- `strip_timecode_pads` now fails closed when a project has no measured frame maps at all, instead of reporting "no PADs" and recording a PAD-inclusive `stack.frames` (ADR 0004).
+- Tests: the S01E20 PAD fixture unchanged; a `PAD_2` run; a project without maps; the refreshed-project cache and a cache that lost it. Also `tests/unit/test_catalog_index.py`: `truncate()` is only sparse on POSIX, so its local-status test wrote the catalog's real sizes (106 GB) on Windows and filled C: — it now uses 4 KiB files (that fill made 46 unrelated tests fail in one run).
+- Measured on the real S02E01 refresh (`pass1.orcprj`): 83 time-code PADs on every capture, union 83 (was 155), kept faults L3 0, L1 1, L2 0, M1 21, P1 1, P2 2; `stack.frames` 83110 → 83027.
+- Next: restart the app (it holds the old code), then Restart from `stack-reference` on S02E01 — `pass1.refreshed.orcprj` was seeded from the 15:55 refresh whose cache key still matches, so the pass is reused in seconds instead of re-refreshing for 44 minutes.
+

@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from itertools import pairwise
 from pathlib import Path
 
 from fstk.core.errors import ArtifactError as PipelineError
@@ -250,19 +249,70 @@ def _range_tokens(value: str) -> list[str]:
     return [t.strip() for t in value.split(",") if t.strip()]
 
 
-def _pad_positions(tokens: list[str]) -> list[tuple[int, int]]:
-    """(token index, output position) of every PAD_1."""
-    out, found = 0, []
-    for i, tok in enumerate(tokens):
-        if tok == "PAD_1":
-            found.append((i, out))
-            out += 1
-        elif "-" in tok:
-            a, b = map(int, tok.split("-"))
-            out += b - a + 1
-        else:
-            out += 1
-    return found
+_PAD_TOKEN = re.compile(r"^PAD_(\d+)$")
+
+
+def _token_width(tok: str) -> int:
+    if "-" in tok:
+        a, b = map(int, tok.split("-"))
+        return b - a + 1
+    return 1
+
+
+def _pad_runs(tokens: list[str]) -> list[tuple[int, int, int, int]]:
+    """Every run of consecutive PAD tokens: (first token, last token, frames, output position of its first frame).
+
+    Orc writes ``PAD_1`` for one skipped number and ``PAD_2``/``PAD_3``/... when the jump was larger, e.g. because
+    that capture also lost a picture there. A run is right-aligned to the time-code boundary: its last frame is
+    the disc's skipped number, the frames before it are that capture's own missing pictures.
+    """
+    out = 0
+    runs: list[tuple[int, int, int, int]] = []
+    i, n = 0, len(tokens)
+    while i < n:
+        m = _PAD_TOKEN.match(tokens[i])
+        if not m:
+            out += _token_width(tokens[i])
+            i += 1
+            continue
+        first, start, width = i, out, 0
+        while i < n:
+            m = _PAD_TOKEN.match(tokens[i])
+            if not m:
+                break
+            width += int(m.group(1))
+            i += 1
+        runs.append((first, i - 1, width, start))
+        out += width
+    return runs
+
+
+def _pad_frame(run: tuple[int, int, int, int]) -> int:
+    """Output position of a PAD run's last frame: the disc's skipped time-code number."""
+    return run[3] + run[2] - 1
+
+
+def _timecode_grid(runs: list[tuple[int, int, int, int]]) -> list[tuple[int, int, int, int]]:
+    """The longest chain of PAD runs on one phase, one (or, where the tenth is absent, two) periods apart.
+
+    A capture's own faults can land on the same phase; they break the chain, so they stay out of the grid and
+    are kept in its map for the stacker to fill. A project already stripped of its time-code PADs leaves only
+    those faults, so the chain is then shorter than two runs and there is no grid.
+    """
+    if len(runs) < 3:
+        return []
+    phase = max(range(TIMECODE_PAD_PERIOD),
+                key=lambda ph: sum(1 for r in runs if _pad_frame(r) % TIMECODE_PAD_PERIOD == ph))
+    best: list[tuple[int, int, int, int]] = []
+    chain: list[tuple[int, int, int, int]] = []
+    for run in (r for r in runs if _pad_frame(r) % TIMECODE_PAD_PERIOD == phase):
+        if chain and _pad_frame(run) - _pad_frame(chain[-1]) not in (TIMECODE_PAD_PERIOD,
+                                                                     2 * TIMECODE_PAD_PERIOD):
+            chain = []
+        chain.append(run)
+        if len(chain) > len(best):
+            best = chain
+    return best if len(best) >= 2 else []
 
 
 def _alignment_offsets(blocks: dict[int, list[str]]) -> dict[int, int]:
@@ -281,11 +331,14 @@ def _alignment_offsets(blocks: dict[int, list[str]]) -> dict[int, int]:
 def strip_timecode_pads(text: str) -> TimecodePads:
     """Remove the CLV time-code PADs from every frame map of a refreshed stack project (see TIMECODE_PAD_PERIOD).
 
-    A capture's time-code PADs are the single PADs on its own 900-frame grid (gaps of 900, or 1800 where the
-    tenth one is absent). Once each capture's lead-in from the alignment map is added they must fall on exactly
+    A capture's time-code PADs are the PAD runs on its own 900-frame grid (gaps of 900, or 1800 where the tenth
+    one is absent). A run is right-aligned to the time-code boundary: Orc writes ``PAD_2`` (or more) when that
+    capture also lost the picture just before the disc's skipped number, and only the run's last frame is the
+    time code's. Once each capture's lead-in from the alignment map is added those frames must fall on exactly
     the same positions in every capture: the time code belongs to the disc, not to a player. Anything else fails
-    closed. Other PADs (a player skip in one capture) are kept; the stacker fills them from the other captures.
-    A project without such PADs (a CAV disc, or one already stripped) comes back unchanged.
+    closed. The rest of a run, and other PADs (a player skip in one capture), are kept; the stacker fills them
+    from the other captures. A project without such PADs (a CAV disc, or one already stripped) comes back
+    unchanged; a project with no measured frame maps at all fails closed rather than claiming nothing to do.
     """
     head, blocks, tail = split_nodes(text)
     stage_of = {i: (re.search(r"(?m)^      stage: (\S+)", "\n".join(b)) or [None, ""])[1] for i, b in blocks.items()}
@@ -305,21 +358,13 @@ def strip_timecode_pads(text: str) -> TimecodePads:
         if vi is None:
             continue
         tokens = _range_tokens(lines[vi].split("value:", 1)[1])
-        pads = _pad_positions(tokens)
-        grid: list[tuple[int, int]] = []
-        if len(pads) >= 3:
-            phase = max(range(TIMECODE_PAD_PERIOD),
-                        key=lambda ph: sum(1 for _, p in pads if p % TIMECODE_PAD_PERIOD == ph))
-            grid = [(i, p) for i, p in pads if p % TIMECODE_PAD_PERIOD == phase
-                    and (i == 0 or tokens[i - 1] != "PAD_1") and (i + 1 >= len(tokens) or tokens[i + 1] != "PAD_1")]
-            if len(grid) < 2:
-                grid = []
-            gaps = {b - a for (_, a), (_, b) in pairwise(grid)}
-            if grid and not gaps <= {TIMECODE_PAD_PERIOD, 2 * TIMECODE_PAD_PERIOD}:
-                raise PipelineError(f"frame map of {label}: PADs on a {TIMECODE_PAD_PERIOD}-frame grid with gaps "
-                                    f"{sorted(gaps)}; not the CLV time-code pattern, nothing was changed")
-        per[sid] = {"label": label, "order": order, "map": map_id, "line": vi, "tokens": tokens,
-                    "grid": grid, "other": len(pads) - len(grid), "offset": offsets.get(order)}
+        runs = _pad_runs(tokens)
+        grid = _timecode_grid(runs)
+        per[sid] = {"label": label, "order": order, "map": map_id, "line": vi, "tokens": tokens, "runs": runs,
+                    "grid": grid, "other": sum(r[2] for r in runs) - len(grid), "offset": offsets.get(order)}
+    if not per:
+        raise PipelineError("the project has no measured frame maps (an unrefreshed or hand-made project); "
+                            "nothing was changed, so its CLV time-code PADs cannot be identified")
     with_grid = [v for v in per.values() if v["grid"]]
     if not with_grid:
         return TimecodePads(text, (), {v["label"]: 0 for v in per.values()},
@@ -330,7 +375,7 @@ def strip_timecode_pads(text: str) -> TimecodePads:
                             "; nothing was changed")
     if any(v["offset"] is None for v in per.values()):
         raise PipelineError("the project has no measured alignment map for every capture; refresh it first")
-    aligned = {sid: [p + v["offset"] for _, p in v["grid"]] for sid, v in per.items()}
+    aligned = {sid: [_pad_frame(r) + v["offset"] for r in v["grid"]] for sid, v in per.items()}
     union = sorted(set().union(*aligned.values()))
     for sid, pos in aligned.items():
         inside = [u for u in union if pos[0] <= u <= pos[-1]]
@@ -338,12 +383,21 @@ def strip_timecode_pads(text: str) -> TimecodePads:
             raise PipelineError(f"CLV time-code PADs of {per[sid]['label']} do not line up with the other captures "
                                 f"({len(pos)} vs {len(inside)} in the same span); nothing was changed")
     for v in per.values():
-        drop = {i for i, _ in v["grid"]}
-        merged: list[str] = []
-        for i, tok in enumerate(v["tokens"]):
-            if i in drop:
+        by_first = {r[0]: r for r in v["grid"]}
+        kept_tokens: list[str] = []
+        i = 0
+        while i < len(v["tokens"]):
+            run = by_first.get(i)
+            if run is None:
+                kept_tokens.append(v["tokens"][i])
+                i += 1
                 continue
-            if (merged and "-" in tok and "-" in merged[-1] and merged[-1] != "PAD_1" and (i - 1) in drop
+            if run[2] > 1:                  # this capture's own missing pictures: the stacker fills them
+                kept_tokens.append(f"PAD_{run[2] - 1}")
+            i = run[1] + 1
+        merged: list[str] = []
+        for tok in kept_tokens:             # a removed PAD between two ranges leaves them contiguous
+            if (merged and "-" in tok and "-" in merged[-1]
                     and int(merged[-1].split("-")[1]) + 1 == int(tok.split("-")[0])):
                 merged[-1] = f"{merged[-1].split('-')[0]}-{tok.split('-')[1]}"
             else:
