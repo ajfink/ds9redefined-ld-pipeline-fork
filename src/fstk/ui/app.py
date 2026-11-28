@@ -468,7 +468,9 @@ class MainWindow(QMainWindow):
                                "Remove the selected episode (and, if you choose, its files)")
         self.intake_button = A("Run intake", self.run_intake,
                                "Intake: download the captures (if needed), inventory them, choose the stack reference "
-                               "and decode the EFM audio. Heavy steps run one at a time.")
+                               "and decode the EFM audio. Heavy steps run one at a time; while another episode is "
+                               "running, this episode's intake is added to the queue so its download can start beside "
+                               "it.")
         self.deliver_button = A("Run to delivery", self.run_delivery,
                                 "Stack render → … → QC, then the A/V check (DVD or no-DVD route)", "Ctrl+R")
         self.run_button = A("Run a plan file… (advanced)", self.choose_and_run,
@@ -530,6 +532,17 @@ class MainWindow(QMainWindow):
             with contextlib.suppress(FstkError, OSError, ValueError):
                 intake_next = not self.services.intake_done(episode)
         self.main_run.setDefaultAction(self.intake_button if intake_next else self.deliver_button)
+
+    def _allow_intake_beside_run(self, episode: str, frozen: bool) -> None:
+        """Another episode's intake may start while this window runs one: the queue runs it beside the current
+        run, so its download can go on while the heavy steps wait their turn. The running episode's own second
+        run stays refused (the job lock would refuse it too)."""
+        run_ep = self.run_episode
+        if frozen or self.thread is None or run_ep is None or episode == run_ep:
+            return
+        self.intake_button.setEnabled(True)
+        if self.main_run.defaultAction() is self.intake_button:
+            self.main_run.setEnabled(True)
 
     # ---------------------------------------------------------------- log pane
     def set_log_open(self, on: bool, remember: bool = True) -> None:
@@ -649,6 +662,7 @@ class MainWindow(QMainWindow):
         self.set_run_enabled(not frozen and self.thread is None)
         self.handoff_button.setEnabled(not frozen)
         self._update_run_button(episode)
+        self._allow_intake_beside_run(episode, frozen)
         self.details.set_rows(self.services.manifest_rows(episode))
         self._update_pack_target(episode)
         self._show_saved_progress(episode)
@@ -1159,12 +1173,39 @@ class MainWindow(QMainWindow):
         if not self.episode:
             QMessageBox.information(self, "Select an episode", "Pick an episode in the list on the left first.")
             return
+        if self.thread is not None:
+            if self.run_episode in (None, self.episode):
+                QMessageBox.information(self, "A run is going on",
+                                        "Wait for the current run to end, or select a different episode.")
+                return
+            self._queue_intake_beside_run(self.episode)
+            return
         try:
             path = self.services.write_intake_plan(self.episode)
         except FstkError as exc:
             QMessageBox.warning(self, "Cannot plan intake", str(exc))
             return
         self.start_plan(str(path))
+
+    def _queue_intake_beside_run(self, episode: str) -> None:
+        """Start this episode's intake beside the run in this window. The queue runs it, so one heavy job still
+        goes at a time and one episode is never run twice at once; its download can start meanwhile."""
+        store = self.queue_runner.store
+        try:
+            store.add(episode, "intake")
+        except FstkError as exc:
+            QMessageBox.information(self, "Intake not started", str(exc))
+            return
+        if self.queue_runner.running:                   # another window already runs the queue; it will pick this up
+            self.append_log(f"{episode} intake added to the queue: it starts beside the current run")
+        else:
+            try:
+                self.queue_runner.start()
+            except FstkError as exc:                    # another window runs the queue but has not synced the flag
+                self.append_log(f"{episode} intake queued; the window running the queue starts it: {exc}")
+            else:
+                self.append_log(f"{episode} intake added to the queue: it starts beside the current run")
+        self.queue_panel.refresh()
 
     def run_delivery(self) -> None:
         LOG.info("action run-delivery episode=%s", self.episode)

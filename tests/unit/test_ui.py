@@ -378,6 +378,37 @@ def test_work_started_during_another_run_is_queued_not_dropped(services, tmp_pat
 
 
 @pytest.mark.gui
+def test_another_episode_may_run_intake_beside_a_run(services, qtbot, monkeypatch):
+    """Run intake stays offered for a different episode while one runs; it goes to the queue, whose one-heavy-job
+    and one-item-per-episode rules keep it from running the same episode twice."""
+    from fstk.manifest.model import Manifest
+    from fstk.ui.app import MainWindow
+    from fstk.workflow.engine import EpisodeWorkspace
+    from fstk.workflow.progress import ProgressTracker
+
+    other = EpisodeId.parse("DS9:S01E21")
+    EpisodeWorkspace(services.profile, other).store.create(Manifest.new(other, title="t"), by="t", reason="test")
+    w = MainWindow(services, actor="op")
+    qtbot.addWidget(w)
+    w.refresh()
+    plan = {"schema": PLAN_SCHEMA, "episode": "DS9:S01E20", "job": "other",
+            "steps": [{"id": "a", "stage": "capture-inventory", "params": {}, "after": []}]}
+    w.thread, w._running_plan = object(), "other/plan.json"          # a run of S01E20 is going in this window
+    w.tracker = ProgressTracker(plan, timings=services.timings())
+    w.show_episode("DS9:S01E20")
+    assert not w.intake_button.isEnabled()                            # its own second run is still refused
+    w.episodes.setCurrentItem(w._find_episode("DS9:S01E21"))
+    w.show_episode("DS9:S01E21")
+    assert w.intake_button.isEnabled()                                # another episode's intake may start beside it
+
+    added = []
+    monkeypatch.setattr(w.queue_runner.store, "add", lambda episode, kind: added.append((episode, kind)))
+    monkeypatch.setattr(type(w.queue_runner), "running", property(lambda self: True))
+    w.run_intake()
+    assert added == [("DS9:S01E21", "intake")]
+
+
+@pytest.mark.gui
 def test_approval_really_resumes_and_finishes_the_job(services, tmp_path, qtbot, monkeypatch):
     from PySide6.QtWidgets import QInputDialog
 

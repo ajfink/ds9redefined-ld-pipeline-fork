@@ -1754,3 +1754,19 @@ Creating a workspace (the step that starts a download) stopped with "Cannot crea
 - Also normalized the two existing markers on this PC to the profile's spelling (`%APPDATA%\FromStunToKill\device.json` and `W:\FSTK Shared\devices\LENOVO-LEGION-5-4623C9A8\device.json`; same instance id `4623C9A8`, folder name unchanged), so the running app — which still holds the old code — unblocks without a restart.
 - Tests: identity and shared marker match the same host in any case; a lock naming this host in upper case is still local; a dead reservation from this host in upper case is pruned. Subset 41 passed; the one failure (`test_presence_handoff_adopt_and_freeze`, symlinked volume path) is the pre-existing Windows symlink-resolution difference, unrelated to this change.
 
+## CP86 - Run intake for another episode while one is running (2026-11-28)
+
+While one episode's plan ran in the window, selecting another episode greyed out Run intake: the gate was "this
+window has a run", not "this episode has a run". The owner wants a download to start while processing carries on.
+
+- `ui/app.py`: `set_run_enabled` still reflects the window's own run, but `_allow_intake_beside_run` re-enables Run
+  intake (and the main Run button when intake is next) for any other episode. The running episode's own second run
+  stays refused, and `run_intake` refuses it again if called directly.
+- `run_intake` for another episode adds an intake item to the queue and starts the queue if it is stopped. The
+  queue's rules still apply: one heavy job at a time (`engine.HEAVY`), at most two items, and one item per episode,
+  so the download can go on while the heavy steps wait and the same episode never runs twice. If another window
+  runs the queue, the item is left for it.
+- Tooltip says so. Test: `test_ui.py::test_another_episode_may_run_intake_beside_a_run` (run here with a local
+  pytest-qt stand-in because this venv has no pytest-qt; the non-GUI `test_ui.py`, `test_queue.py` and
+  `test_review_fixes.py` subsets pass).
+
