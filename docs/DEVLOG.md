@@ -1745,3 +1745,12 @@ S02E02 delivery QC failed "retime output gaps" (edit@1863.1s) although the curre
 - Measured on the real S02E01 refresh (`pass1.orcprj`): 83 time-code PADs on every capture, union 83 (was 155), kept faults L3 0, L1 1, L2 0, M1 21, P1 1, P2 2; `stack.frames` 83110 → 83027.
 - Next: restart the app (it holds the old code), then Restart from `stack-reference` on S02E01 — `pass1.refreshed.orcprj` was seeded from the 15:55 refresh whose cache key still matches, so the pass is reused in seconds instead of re-refreshing for 44 minutes.
 
+## CP85 — the same PC is not "another machine" when its host name changes case (2026-11-28)
+
+Creating a workspace (the step that starts a download) stopped with "Cannot create workspace: …\device.json belongs to machine 'LENOVO-LEGION-5', this profile is 'Lenovo-Legion-5'; profiles and identities are never copied between machines". It is the same PC.
+
+- Cause: `device.json` was written on 2026-11-24 from the v38-imported profile, whose `machine` was upper-case. `fstk setup` later rewrote `machine.json` from `socket.gethostname()` (`Lenovo-Legion-5`). `workspace/device.py` compared the two names exactly, so the machine-local identity (and, next, the shared `devices/<NAME>-<ID>/device.json` marker) looked like another computer's file. Host names are case-insensitive on Windows and macOS.
+- `core/fsio.py`: new `same_host(a, b)` (trim + casefold). `workspace/device.py` uses it for `device.json` and the shared device marker; `LockInfo.local_process_alive` uses it so an old lock written with the other spelling is still recognised as this host's (otherwise it would count as another machine's and never be cleared); `workspace/space.py` uses it when pruning dead reservations (a stale row under the other spelling would otherwise keep counting against free space).
+- Also normalized the two existing markers on this PC to the profile's spelling (`%APPDATA%\FromStunToKill\device.json` and `W:\FSTK Shared\devices\LENOVO-LEGION-5-4623C9A8\device.json`; same instance id `4623C9A8`, folder name unchanged), so the running app — which still holds the old code — unblocks without a restart.
+- Tests: identity and shared marker match the same host in any case; a lock naming this host in upper case is still local; a dead reservation from this host in upper case is pruned. Subset 41 passed; the one failure (`test_presence_handoff_adopt_and_freeze`, symlinked volume path) is the pre-existing Windows symlink-resolution difference, unrelated to this change.
+

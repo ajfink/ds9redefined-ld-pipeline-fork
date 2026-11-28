@@ -12,7 +12,7 @@ from fstk.core.identity import EpisodeId
 from fstk.evidence.approvals import ApprovalBook
 from fstk.workflow.engine import Engine, EpisodeWorkspace
 from fstk.workflow.plans import intake_plan
-from fstk.workspace.device import load_or_create
+from fstk.workspace.device import claim_folder, load_or_create
 from fstk.workspace.episodes import create_from_local
 from fstk.workspace.portable import PathMap, decode, encode
 from fstk.workspace.shared import SharedError, SharedTree
@@ -55,6 +55,19 @@ def test_device_identity_is_stable_and_never_shared(tmp_path, pair):
     pinned = Profile.from_dict({**pc_a.to_dict(), "instance_id": "0BADF00D"}, path=pc_a.path)
     with pytest.raises(ConfigError, match="conflicts"):
         load_or_create(pinned)
+
+
+def test_a_host_name_matches_whatever_case_it_is_spelled_in(tmp_path, pair):
+    """Windows and macOS host names are case-insensitive; the same PC may report either spelling."""
+    pc_a, _, _ = pair
+    ident = load_or_create(pc_a)
+    devices = tmp_path / "devices"
+    folder = claim_folder(devices, ident, os_name="linux")
+    for spelling in ("pc-a", "Pc-A", " PC-A "):
+        renamed = Profile.from_dict({**pc_a.to_dict(), "machine": spelling}, path=pc_a.path)
+        same = load_or_create(renamed)
+        assert same.instance_id == ident.instance_id and same.name == ident.name
+        assert claim_folder(devices, same, os_name="linux") == folder
 
 
 def test_portable_paths_round_trip_across_os_spellings():

@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from fstk.core.errors import SpaceError
-from fstk.core.fsio import atomic_write_json, pid_alive, process_start_time
+from fstk.core.fsio import atomic_write_json, pid_alive, process_start_time, same_host
 from fstk.workspace.volumes import hint_for_space
 
 GIB = 1024 ** 3
@@ -163,7 +163,7 @@ class SpaceLedger:
             raise SpaceError(f"space ledger has an unexpected format: {self.path}")
         host = socket.gethostname()
         return [r for r in data["reservations"] if isinstance(r, dict)
-                and not (r.get("host") == host and not pid_alive(int(r.get("pid") or 0), r.get("ptime")))]
+                and not (same_host(r.get("host"), host) and not pid_alive(int(r.get("pid") or 0), r.get("ptime")))]
 
     def _write(self, rows: list[dict]) -> None:
         atomic_write_json(self.path, {"schema": SCHEMA, "reservations": rows})

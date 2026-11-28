@@ -200,6 +200,15 @@ def test_locks_record_the_start_time(tmp_path):
             pass
 
 
+def test_a_lock_from_this_host_matches_in_any_case(tmp_path):
+    """Host names are case-insensitive: the same PC may report LENOVO-LEGION-5 or Lenovo-Legion-5."""
+    p = tmp_path / "case.lock"
+    p.write_text(f"pid={os.getpid()} host={socket.gethostname().upper()} started_utc=x purpose=t ptime=1000.0\n")
+    assert read_lock(p).local_process_alive is False    # still this host (the pid is not the lock's process)
+    p.write_text(f"pid={os.getpid()} host={socket.gethostname().upper()} started_utc=x purpose=t\n")
+    assert read_lock(p).local_process_alive is True
+
+
 def test_an_old_lock_without_ptime_is_stale_when_its_pid_was_reused(tmp_path):
     """PC-A, 2026-11-25: a two-day-old intake lock (written before ptime) named a pid Windows had given to another
     process, so the leftover cleanup thought S01E20 was still being worked on."""

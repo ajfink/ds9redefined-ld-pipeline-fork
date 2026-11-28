@@ -16,7 +16,7 @@ from pathlib import Path
 
 from fstk import __version__
 from fstk.core.errors import ConfigError
-from fstk.core.fsio import atomic_write_json, read_json
+from fstk.core.fsio import atomic_write_json, read_json, same_host
 from fstk.core.timeutil import utc_now_iso
 
 IDENTITY_SCHEMA = "fstk-device-identity-v1"
@@ -42,6 +42,11 @@ class DeviceIdentity:
         return f"{safe_component(self.machine)}-{self.instance_id}"
 
 
+def same_machine(a: object, b: object) -> bool:
+    """Whether two machine names are the same host (host names are case-insensitive, see ``same_host``)."""
+    return same_host(str(a or ""), str(b or ""))
+
+
 def identity_path(profile) -> Path:
     """``device.json`` beside the profile file (the profile itself is machine-local)."""
     from fstk.config.profile import default_profile_path
@@ -59,7 +64,7 @@ def load_or_create(profile) -> DeviceIdentity:
         doc = read_json(path)
         if doc.get("schema") != IDENTITY_SCHEMA or not ID_RE.fullmatch(str(doc.get("instance_id", ""))):
             raise ConfigError(f"invalid device identity file {path}")
-        if doc.get("machine") != profile.machine:
+        if not same_machine(doc.get("machine"), profile.machine):
             raise ConfigError(f"{path} belongs to machine {doc.get('machine')!r}, this profile is "
                               f"{profile.machine!r}; profiles and identities are never copied between machines")
         if pinned and pinned != doc["instance_id"]:
@@ -92,7 +97,7 @@ def claim_folder(devices_dir: Path, ident: DeviceIdentity, *, os_name: str) -> P
         atomic_write_json(marker, doc, exclusive=True)
     except FileExistsError:
         have = read_json(marker)
-        if have.get("machine") != ident.machine or have.get("instance_id") != ident.instance_id:
+        if not same_machine(have.get("machine"), ident.machine) or have.get("instance_id") != ident.instance_id:
             raise ConfigError(f"shared device folder {folder} is owned by {have.get('machine')!r}/"
                               f"{have.get('instance_id')!r}, not this machine; it is never reused") from None
     atomic_write_json(folder / "heartbeat.json", {"utc": utc_now_iso(), "fstk_version": __version__,

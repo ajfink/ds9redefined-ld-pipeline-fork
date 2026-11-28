@@ -50,8 +50,11 @@ def test_dead_owner_reservations_are_pruned(tmp_path):
     led = ledger(tmp_path)
     import socket
 
+    host = socket.gethostname()
     (tmp_path / "ledger.json").write_text(json.dumps({"schema": SCHEMA, "reservations": [
-        {"id": "x", "volume": "v", "bytes": 10 * GIB, "pid": 999999999, "host": socket.gethostname()}]}))
+        {"id": "x", "volume": "v", "bytes": 10 * GIB, "pid": 999999999, "host": host},
+        # the same host in another case is still this host (host names are case-insensitive)
+        {"id": "y", "volume": "v", "bytes": 10 * GIB, "pid": 999999999, "host": host.upper()}]}))
     assert led.reservations() == []
 
 

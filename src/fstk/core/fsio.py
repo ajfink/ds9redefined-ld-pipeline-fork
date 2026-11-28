@@ -178,6 +178,16 @@ def decode_text(raw: bytes) -> str:
 # Lock files
 # ---------------------------------------------------------------------------------------
 
+def same_host(a: str | None, b: str | None) -> bool:
+    """Whether two host names are the same computer.
+
+    A host name is case-insensitive on Windows and macOS, and the same PC can report either spelling
+    (``LENOVO-LEGION-5`` from an imported v38 profile, ``Lenovo-Legion-5`` from ``socket.gethostname()``).
+    Comparing exactly made a file written by this machine look like another machine's.
+    """
+    return str(a or "").strip().casefold() == str(b or "").strip().casefold()
+
+
 @dataclass(frozen=True)
 class LockInfo:
     path: Path
@@ -190,7 +200,7 @@ class LockInfo:
     @property
     def local_process_alive(self) -> bool | None:
         """``True``/``False`` for a lock owned by this host; ``None`` when unknowable."""
-        if self.pid is None or self.host != socket.gethostname():
+        if self.pid is None or not same_host(self.host, socket.gethostname()):
             return None
         name = process_name(self.pid)
         if name is not None and not could_be_fstk(name):
