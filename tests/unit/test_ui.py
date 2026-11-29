@@ -465,6 +465,45 @@ def test_only_the_newest_job_s_review_is_offered(services, tmp_path):
     assert [p.job for p in pending] == ["rw"]
 
 
+def test_a_newer_job_that_passed_a_review_settles_the_older_job_s(services, tmp_path):
+    """Mac 2026-11-28: the new delivery passed DVD alignment, but the old job's review was still offered; approving
+    it tried to resume a job made by an older app and died with "unknown stage". A settled newer stage hides it."""
+    import json as _json
+
+    old = review_plan(tmp_path)
+    services.run_plan(old, actor="op")
+    newer = tmp_path / "plan2.json"
+    newer.write_text(_json.dumps({**_json.loads(old.read_text()), "job": "rw"}))
+    services.run_plan(newer, actor="op")
+    pending = services.pending_reviews("S01E20")
+    assert [p.job for p in pending] == ["rw"]
+    services.decide("S01E20", pending[0], decision="APPROVED", note="looked right", actor="op")
+    services.run_plan(newer, actor="op")                      # rw's step is passed now
+    assert services.job_state("S01E20", "rw")["steps"]["r"]["status"] == "passed"
+    assert services.job_state("S01E20", "rv")["steps"]["r"]["status"] == "awaiting-review"
+    assert services.pending_reviews("S01E20") == []
+
+
+def test_restart_from_an_older_app_s_plan_is_refused_before_anything_changes(services):
+    """A job whose plan names a stage this version no longer has cannot run: say so instead of dying mid-start."""
+    from fstk.core.errors import FstkError
+    from fstk.core.fsio import atomic_write_json
+
+    ws = services.workspace("S01E20")
+    atomic_write_json(ws.job_dir("old-1") / "plan.json", {
+        "schema": "fstk-workflow-plan-v1", "episode": "DS9:S01E20", "job": "old-1",
+        "steps": [{"id": "pad-audit", "stage": "pad-audit", "after": [], "params": {}},
+                  {"id": "frame-fixes", "stage": "t-compute", "after": ["pad-audit"], "params": {}}]})
+    atomic_write_json(ws.job_dir("old-1") / "state.json", {
+        "schema": "fstk-workflow-state-v1", "job": "old-1", "episode": "DS9:S01E20", "plan_digest": "x",
+        "created_utc": "2026-11-24T00:00:00+00:00",
+        "steps": {"pad-audit": {"status": "blocked", "stage": "pad-audit"},
+                  "frame-fixes": {"status": "blocked", "stage": "t-compute"}}})
+    with pytest.raises(FstkError, match="pad-audit"):
+        services.restart_from("S01E20", "old-1", "frame-fixes", "op")
+    assert services.job_state("S01E20", "old-1")["steps"]["frame-fixes"]["status"] == "blocked"
+
+
 @pytest.mark.gui
 def test_reviews_tab_shows_the_stage_pictures_not_a_file_list(services, tmp_path, qtbot):
     from PIL import Image

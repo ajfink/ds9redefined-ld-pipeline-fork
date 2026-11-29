@@ -46,6 +46,7 @@ from fstk.core.timeutil import utc_now_iso
 from fstk.evidence.approvals import ApprovalBook
 from fstk.manifest.store import ManifestStore
 from fstk.stages.base import (
+    REGISTRY,
     RESOURCES,
     StageContext,
     StepOutput,
@@ -91,6 +92,25 @@ class EpisodeWorkspace:
 
 
 # ------------------------------------------------------------------------------ plan
+def retired_steps(plan: dict[str, Any]) -> list[tuple[str, str]]:
+    """(step id, stage) of the plan's steps whose stage this version no longer has.
+
+    A saved job can name stages that were removed since it was made (``pad-audit`` and ``pad-repair`` went with
+    ADR 0004). Such a job cannot run; a new job of the same kind carries its finished steps over instead."""
+    steps = plan.get("steps")
+    if not isinstance(steps, list):
+        return []
+    return [(str(s.get("id")), str(s.get("stage"))) for s in steps
+            if isinstance(s, dict) and s.get("stage") not in REGISTRY]
+
+
+def retired_steps_message(job: str, retired: list[tuple[str, str]]) -> str:
+    """What to tell the operator about a plan whose steps this version cannot run."""
+    steps = ", ".join(f"{stage} (step {sid})" for sid, stage in retired)
+    return (f"unknown stage(s) in job {job!r}: {steps}. If this job was saved by an older version of "
+            "FromStunToKill, start a new run of the episode instead: its finished steps are carried over.")
+
+
 def validate_plan(plan: dict[str, Any]) -> None:
     if plan.get("schema") != PLAN_SCHEMA:
         raise WorkflowError(f"plan schema must be {PLAN_SCHEMA}")
@@ -104,8 +124,10 @@ def validate_plan(plan: dict[str, Any]) -> None:
     ids = [s.get("id") for s in steps]
     if len(set(ids)) != len(ids) or not all(isinstance(i, str) and i for i in ids):
         raise WorkflowError("step ids must be unique non-empty strings")
+    retired = retired_steps(plan)
+    if retired:
+        raise WorkflowError(retired_steps_message(job, retired))
     for s in steps:
-        get_stage(s.get("stage", ""))
         if not isinstance(s.get("params", {}), dict):
             raise WorkflowError(f"step {s['id']}: params must be an object")
         for dep in s.get("after", []):

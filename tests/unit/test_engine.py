@@ -288,6 +288,15 @@ def test_plan_validation(bad, msg):
         validate_plan(p)
 
 
+def test_a_plan_from_an_older_version_names_the_steps_it_cannot_run():
+    """A job saved before a stage was retired must say what is wrong and what to do, not fail mid-run."""
+    p = plan("old-1", step("pad-audit", "pad-audit"), step("frame-fixes", "t-compute", after=["pad-audit"]))
+    with pytest.raises(WorkflowError) as exc:
+        validate_plan(p)
+    text = str(exc.value)
+    assert "unknown stage" in text and "pad-audit" in text and "new run" in text
+
+
 def test_value_set_requires_declared_key():
     with pytest.raises(ManifestError):
         ValueSet("video.nonsense")

@@ -1770,3 +1770,28 @@ window has a run", not "this episode has a run". The owner wants a download to s
   pytest-qt stand-in because this venv has no pytest-qt; the non-GUI `test_ui.py`, `test_queue.py` and
   `test_review_fixes.py` subsets pass).
 
+## CP87 - a job from an older app no longer kills the run; a settled review hides the old one (2026-11-28, Mac bundle)
+
+`fstk-debug-20261128-171602.zip`: no crash. Two failures with one cause: jobs saved before ADR 0004 retired the
+PAD stages still name `pad-audit` and `pad-repair`, and nothing checked that before running them.
+
+- 10:16 "Restart from here" on `delivery-ds9-s02e03-20261124t035441` marked the steps to run again, then the run
+  died at once with `ERROR: unknown stage 'pad-audit'; known: ...` - the plan was never startable.
+- 17:15, after the new delivery had finished with the A/V review waiting, the Reviews tab still offered the *old*
+  job's DVD-alignment review. Approving it recorded an approval for the old job and tried to continue it; the same
+  unknown-stage error appeared, and the new job's waiting A/V review was never reached.
+- `workflow/engine.py`: `retired_steps(plan)` and `retired_steps_message(job, retired)`; `validate_plan` refuses
+  such a plan up front and names the steps, saying to start a new run (finished steps are carried over) instead of
+  the bare "unknown stage" list.
+- `ui/services.py`: `pending_reviews` now looks at every step that settled a review (`awaiting-review` or
+  `passed`), not only the waiting ones, and keeps the newest per review. A later job that passed the stage (or is
+  itself waiting) settles an older job's review, so it is no longer offered. Steps of stages this version no longer
+  has are skipped rather than raising. `restart_from` refuses a retired plan before marking any state.
+- `ui/app.py`: `continue_job` checks the job's plan first; a retired plan says so and offers "Run to delivery"
+  instead of starting a doomed run.
+- Tests: `test_ui.py` (a newer passed stage hides the older waiting review; restart from an older app's plan is
+  refused and leaves its state alone), `test_engine.py` (the message names the retired step and says "new run").
+  `test_ui.py` 26 passed, `test_engine.py` 24 passed (the Qt teardown abort at process exit is the known one).
+- The Mac's own S02E03 needs nothing else: the new job `delivery-ds9-s02e03-20261128t181624` has every step passed
+  except the A/V review (`qc`), and that is now the only review offered.
+

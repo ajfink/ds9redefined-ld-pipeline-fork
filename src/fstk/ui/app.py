@@ -841,6 +841,15 @@ class MainWindow(QMainWindow):
             self.append_log(f"approved, but the plan for job {job} is not saved; use Run plan… to continue")
             self.set_banner(f"{what}, but its plan was not found: press Run to delivery to carry on.", "warn")
             return False
+        from fstk.workflow.engine import retired_steps, retired_steps_message
+
+        retired = retired_steps(self.services.job_plan(self.episode, job) or {})
+        if retired:
+            self.append_log(f"cannot continue job {job}: {retired_steps_message(job, retired)}")
+            self.set_banner(f"{what}, but this job was made by an older version of FromStunToKill and cannot run. "
+                            "Start a new run: its finished steps are carried over.", "warn",
+                            [("Run to delivery", lambda: self.main_run.defaultAction().trigger())])
+            return False
         if self.thread is not None and self._running_plan and Path(self._running_plan).parent.name == job:
             self.set_banner(f"{what} — the running job picks it up and carries on.", "good")
             return True

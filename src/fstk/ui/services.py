@@ -406,28 +406,42 @@ class Services:
     def pending_reviews(self, episode: str | EpisodeId) -> list[PendingReview]:
         """Reviews waiting for a decision: one per kind of review, the one with the newest evidence.
 
-        Several jobs of one episode share its files, so when another job produced newer evidence for the same review the
-        older evidence is out of date; listing both invited approving the stale one (seen on the Mac, 2026-11-23)."""
-        newest: dict[str, tuple[tuple[str, str], PendingReview]] = {}
-        for when, p in self._all_pending(episode):
-            if p.review not in newest or when >= newest[p.review][0]:
-                newest[p.review] = (when, p)
-        return [p for _when, p in sorted(newest.values(), key=lambda v: v[0])]
+        Several jobs of one episode share its files, so a review only counts while the newest evidence for it is
+        still waiting. When a later job has already settled that stage (passed it, or is itself waiting on it), an
+        older job's waiting review is out of date and is not offered: approving it would resume a job whose work
+        the newer run has replaced (seen on the Mac, 2026-11-23 and 2026-11-28)."""
+        newest: dict[str, tuple[tuple[str, str], PendingReview | None]] = {}
+        for when, review, p in self._review_steps(episode):
+            if review not in newest or when > newest[review][0]:
+                newest[review] = (when, p)
+        return [p for _when, p in sorted(newest.values(), key=lambda v: v[0]) if p is not None]
 
-    def _all_pending(self, episode: str | EpisodeId) -> list[tuple[tuple[str, str], PendingReview]]:
+    def _review_steps(
+            self, episode: str | EpisodeId) -> list[tuple[tuple[str, str], str, PendingReview | None]]:
+        """Every step that settled a review, as (when, review, the review to offer or None when it is settled).
+
+        Only ``awaiting-review`` and ``passed`` steps count: a step that never ran, failed, is blocked or is stale
+        has no evidence of its own and must not hide an older job's review."""
         out = []
         for job in self.jobs(episode):
             state = self.job_state(episode, job)
             for sid, st in state["steps"].items():
-                if st.get("status") != "awaiting-review":
+                if st.get("status") not in ("awaiting-review", "passed"):
                     continue
-                plan_step = st.get("stage")
-                stage_id = plan_step or self._stage_of(episode, job, sid)
-                stage = get_stage(stage_id)
-                when = (str(st.get("finished_utc") or state.get("created_utc") or ""), job)   # newest evidence
-                out.append((when, PendingReview(job, sid, stage_id, stage.review or "",
-                                                tuple(fp["path"] for fp in st.get("outputs", [])),
-                                                st.get("review_detail", ""))))
+                stage_id = st.get("stage") or self._stage_of(episode, job, sid)
+                try:
+                    stage = get_stage(stage_id)
+                except FstkError:
+                    continue                 # a stage this version no longer has cannot be reviewed
+                if not stage.review:
+                    continue
+                when = (str(st.get("finished_utc") or state.get("created_utc") or ""), job)
+                review = None
+                if st.get("status") == "awaiting-review":
+                    review = PendingReview(job, sid, stage_id, stage.review,
+                                           tuple(fp["path"] for fp in st.get("outputs", [])),
+                                           st.get("review_detail", ""))
+                out.append((when, stage.review, review))
         return out
 
     def _stage_of(self, episode, job: str, sid: str) -> str:
@@ -1091,6 +1105,11 @@ class Services:
         state_path = ws.job_dir(job) / "state.json"
         if plan is None or path is None or not state_path.is_file():
             raise FstkError(f"no saved job {job} for {episode}")
+        from fstk.workflow.engine import retired_steps, retired_steps_message
+
+        retired = retired_steps(plan)
+        if retired:                    # an older app's plan: refuse before any state is marked to run again
+            raise FstkError(retired_steps_message(job, retired))
         state = json.loads(state_path.read_text(encoding="utf-8"))
         affected = restart_from(plan, state, step_id, ws.store.load(), actor=actor)
         atomic_write_json(state_path, state)
