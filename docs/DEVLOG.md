@@ -1795,3 +1795,33 @@ PAD stages still name `pad-audit` and `pad-repair`, and nothing checked that bef
 - The Mac's own S02E03 needs nothing else: the new job `delivery-ds9-s02e03-20261128t181624` has every step passed
   except the A/V review (`qc`), and that is now the only review offered.
 
+## CP88 - the Mac trusts no certificates, so archive.org cannot be verified (2026-11-28, Mac bundle)
+
+`fstk-debug-20261128-183614.zip`: intake for S02E06 failed in 0.08 s, before any bytes moved.
+
+- `state.json` (job `intake-ds9-s02e06-20261129t023456`, step `download`): "Could not read Archive metadata for
+  'DS9-S02E06-LaserDisc-Copies': <urlopen error [SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed:
+  self-signed certificate in certificate chain>". The item is fine; the doctor was all PASS, because nothing
+  checked whether this Python trusts any root at all.
+- Cause: a python.org Python on macOS ships an **empty** certificate store until "Install Certificates.command"
+  is run. OpenSSL then reports archive.org's chain - which ends in the self-signed "Go Daddy Class 2 Certification
+  Authority" root - as "self-signed certificate in certificate chain", which reads like the server's fault.
+  `urllib.request.urlopen` was called with no context in all three HTTPS users (archive metadata/download,
+  catalog refresh, the Orc installer), so every one of them was affected.
+- `core/tls.py` (new): `ssl_context()` builds one context - the default one, plus certifi's bundle, plus the
+  system bundles (`/etc/ssl/cert.pem`, the Debian/Fedora/openSUSE paths) - built once, and never weakens
+  verification (`CERT_REQUIRED`, hostname checking). `trust_store_size()` reports how many roots it has.
+  `tools/archive_http.py` (metadata and every file request), `catalog/build.py` and `install/orc.py` now use it.
+- `pyproject.toml`: `certifi>=2024.2.2` is a declared dependency, so the launcher's environment stamp changes and
+  the next start updates the environment with a usable bundle (the system bundle already fixes it on most Macs).
+- `tools/doctor.py`: new `https:trust store` check - PASS with the root count, FAIL with "restart FromStunToKill"
+  when it is zero, so this can never again look like a healthy machine.
+- `tools/archive_http.py`: a certificate failure is reported once with that instruction (and is not retried - a
+  retry cannot fix a trust store); the metadata and download paths share one hint (`CERT_HINT`).
+- Tests: `tests/unit/test_tls.py` (one context, roots present and verification intact, both HTTP users pass it
+  through, the certificate message says what to do); `test_tls.py` + `tests/integration/test_archive_http.py`
+  11 passed. `test_cli.py` passes. The rest of the unit run is the pre-existing Windows-only set (POSIX paths,
+  `ffmpeg.EXE` vs `ffmpeg`, `<user>` redaction, Qt without pytest-qt), unchanged by this work.
+- Mac next: restart FromStunToKill (the launcher updates the environment and installs certifi), then Run intake
+  for S02E06 again (a new job; the failed one has no downloaded bytes to reuse).
+

@@ -23,6 +23,7 @@ import http.client
 import io
 import json
 import re
+import ssl
 import time
 import urllib.error
 import urllib.parse
@@ -35,6 +36,7 @@ from typing import Any
 from fstk.core.errors import ArtifactError, ToolError
 from fstk.core.fsio import atomic_write_json
 from fstk.core.timeutil import utc_now_iso
+from fstk.core.tls import ssl_context
 
 ARCHIVE_HOSTS = ("archive.org", "www.archive.org")
 IDENTIFIER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")  # leading alnum: rejects ".." (v38 relied on .NET Uri normalisation)
@@ -43,6 +45,14 @@ CHUNK = 4 * 1024 * 1024
 MANIFEST_FIELDS = ("Name", "Bytes", "MD5", "ArchiveId", "Status")
 VERIFIED_FIELDS = ("Name", "Bytes", "MD5", "ArchiveId")
 RETRIES = 8
+CERT_HINT = ("FromStunToKill could not verify archive.org's certificate: this Python has no usable certificate "
+             "bundle. Restart FromStunToKill (its launcher installs certifi) and run intake again. If it still "
+             "fails, something on the network may be intercepting HTTPS.")
+
+
+def _certificate_error(exc: BaseException) -> bool:
+    """True when ``exc`` (a urllib error or its reason) is a failed TLS certificate check."""
+    return isinstance(getattr(exc, "reason", exc), ssl.SSLCertVerificationError)
 
 
 def archive_identifier(url: str) -> str:
@@ -113,7 +123,7 @@ Opener = Callable[[urllib.request.Request, float], Any]
 
 
 def _default_open(request: urllib.request.Request, timeout: float):
-    return urllib.request.urlopen(request, timeout=timeout)
+    return urllib.request.urlopen(request, timeout=timeout, context=ssl_context())
 
 
 class ArchiveClient:
@@ -130,6 +140,8 @@ class ArchiveClient:
             with self.open(urllib.request.Request(url, headers={"User-Agent": "fstk"}), self.timeout) as resp:
                 return json.loads(resp.read().decode("utf-8"))
         except (urllib.error.URLError, OSError, json.JSONDecodeError) as exc:
+            if _certificate_error(exc):
+                raise ToolError(f"Could not read Archive metadata for {identifier!r}: {CERT_HINT}") from None
             raise ToolError(f"Could not read Archive metadata for {identifier!r}: {exc}") from None
 
     def selection(self, identifier: str) -> Selection:
@@ -202,6 +214,8 @@ class ArchiveClient:
                                 progress(f.name, have, f.size)
                 attempts = 0
             except (urllib.error.URLError, http.client.HTTPException, ConnectionError, TimeoutError) as exc:
+                if _certificate_error(exc):                 # retrying cannot fix a trust-store problem
+                    raise ToolError(f"Archive {f.name} cannot be verified: {CERT_HINT}") from None
                 if isinstance(exc, urllib.error.HTTPError) and exc.code < 500 and exc.code != 429:
                     raise ToolError(f"Archive refused {f.name} (HTTP {exc.code}); partial data retained") from None
                 attempts += 1

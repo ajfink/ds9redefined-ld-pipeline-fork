@@ -131,6 +131,12 @@ def run_doctor(profile=None) -> dict[str, Any]:
 
             add(f"volume:{label}", "PASS" if Path(value).exists() else "WARN",
                 f"{value}{'' if Path(value).exists() else ' — not mounted (adopted episodes that use it will report missing media)'}")
+        from fstk.core.tls import trust_store_size
+
+        roots = trust_store_size()
+        add("https:trust store", "PASS" if roots else "FAIL",
+            f"{roots} trusted root certificates" + ("" if roots else
+            " — HTTPS to archive.org cannot be verified; restart FromStunToKill so its launcher installs certifi"))
         _shared_checks(profile, add)
     from fstk.tools.requirements import check_requirements
 

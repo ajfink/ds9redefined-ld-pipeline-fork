@@ -119,11 +119,9 @@ def verify(asset: Asset, path: Path) -> str:
 # --------------------------------------------------------------------- network (real implementations)
 
 def _context() -> ssl.SSLContext:
-    try:
-        import certifi
-        return ssl.create_default_context(cafile=certifi.where())
-    except ImportError:
-        return ssl.create_default_context()
+    from fstk.core.tls import ssl_context
+
+    return ssl_context()
 
 
 def _request(url: str, env: Mapping[str, str]) -> urllib.request.Request:

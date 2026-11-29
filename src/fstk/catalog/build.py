@@ -24,6 +24,8 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
 
+from fstk.core.tls import ssl_context
+
 from .archive import (
     ACCOUNT_IDENTIFIER,
     ACCOUNT_URL,
@@ -58,7 +60,7 @@ def fetch_json(url: str) -> dict:
     last: Exception | None = None
     for attempt in range(MAX_RETRIES):
         try:
-            with urlopen(request, timeout=60) as response:
+            with urlopen(request, timeout=60, context=ssl_context()) as response:
                 return json.load(response)
         except (HTTPError, URLError, TimeoutError, json.JSONDecodeError) as exc:
             last = exc
