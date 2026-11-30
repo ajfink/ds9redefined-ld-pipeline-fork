@@ -1228,6 +1228,8 @@ class MainWindow(QMainWindow):
         dlg = EpisodePicker(self.services, actor=self.actor, parent=self)
         if dlg.exec() and dlg.chosen is not None:
             self.select_episode(dlg.chosen.canonical)
+            if dlg.begin:
+                self.run_intake()
 
     def select_episode(self, canonical: str) -> None:
         self.refresh()

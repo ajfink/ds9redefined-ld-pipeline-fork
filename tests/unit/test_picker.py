@@ -171,3 +171,17 @@ def test_a_part_whose_partner_was_removed_is_queued_on_its_own(services, qtbot):
     store = services.queue_store()
     store.add("DS9:S01E02", "intake")
     assert [i.episode for i in store.items] == ["DS9:S01E02"] and store.items[0].group == ""
+
+
+def test_begin_download_needs_a_selection_and_asks_the_app_to_start_intake(services, qtbot):
+    from fstk.ui.picker import EpisodePicker
+
+    dlg = EpisodePicker(services, actor="op")
+    qtbot.addWidget(dlg)
+    assert dlg.dl_default.text() == "Download to default"
+    assert dlg.begin_btn.text() == "Begin download" and not dlg.begin_btn.isEnabled()
+    dlg.search.setText("DS9 season 1 episode 20")
+    dlg.tree.setCurrentItem(_find(dlg.tree, "S01E20"))
+    assert dlg.begin_btn.isEnabled()
+    dlg.begin_download()
+    assert dlg.begin and dlg.chosen is not None

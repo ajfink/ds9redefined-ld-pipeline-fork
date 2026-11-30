@@ -92,13 +92,18 @@ class EpisodePicker(QDialog):
         self.dl_label.setWordWrap(True)
         self.dl_choose = QPushButton("Download to…")
         self.dl_choose.clicked.connect(self.choose_download_folder)
-        self.dl_default = QPushButton("Use the app's folder")
+        self.dl_default = QPushButton("Download to default")
         self.dl_default.clicked.connect(lambda: self.set_download_base(""))
         self.dl_default_path = default_dl
+        self.begin = False                                    # True: the caller starts intake once this closes
+        self.begin_btn = QPushButton("Begin download")
+        self.begin_btn.setEnabled(False)
+        self.begin_btn.clicked.connect(self.begin_download)
         dlrow = QHBoxLayout()
         dlrow.addWidget(self.dl_label, 1)
         dlrow.addWidget(self.dl_choose)
         dlrow.addWidget(self.dl_default)
+        dlrow.addWidget(self.begin_btn)
         self.set_download_base("")
         from fstk.ui.tips import apply_tips
 
@@ -118,7 +123,9 @@ class EpisodePicker(QDialog):
             "dl_choose": "Pick the folder this episode's captures are downloaded into (a folder named like the "
                          "others is made inside it). Only this episode: the app's downloads folder in Settings "
                          "does not change. The downloads are large; pick a drive with room.",
-            "dl_default": "Download this episode into the app's downloads folder again.",
+            "dl_default": "Download this episode into the app's default downloads folder (Settings → Folders).",
+            "begin_btn": "Create the workspace if needed and start downloading the selected episode now "
+                         "(intake, after the free-space check). Needs an episode selected.",
             "local_btn": "Use captures you already have in a folder or on a network share, instead of downloading.",
             "adopt_btn": "Take over an episode another computer handed off (shared workspace).",
         })
@@ -246,6 +253,7 @@ class EpisodePicker(QDialog):
             return
         problem = self.pair_problem()
         self.create_btn.setEnabled(not problem)
+        self.begin_btn.setEnabled(not problem)
         self.open_btn.setEnabled(False)
         self.adopt_btn.setEnabled(False)
         chosen = sorted(self.pair_selection(), key=lambda d: (d[0].season, d[0].episode))
@@ -269,6 +277,7 @@ class EpisodePicker(QDialog):
         data = item.data(0, ROLE_ENTRY) if item is not None else None
         self.create_btn.setEnabled(bool(data and data[0].selectable and data[1].state != "workspace"))
         self.open_btn.setEnabled(bool(data and data[1].state == "workspace"))
+        self.begin_btn.setEnabled(bool(data and (data[0].selectable or data[1].state == "workspace")))
         self.adopt_btn.setEnabled(False)
         if not data:
             self.detail.setPlainText("Select an episode.")
@@ -335,6 +344,13 @@ class EpisodePicker(QDialog):
             QMessageBox.warning(self, "Cannot create workspace", str(exc))
             return
         self.accept()
+
+    def begin_download(self) -> None:
+        """Create (or open) the workspace for the selection, and ask the caller to start its intake."""
+        self.begin = True
+        self.accept_selection()
+        if self.chosen is None:                               # cancelled or refused: nothing to begin
+            self.begin = False
 
     # ------------------------------------------------------------ download folder
     def choose_download_folder(self) -> None:

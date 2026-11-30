@@ -2014,3 +2014,8 @@ Progress tab for that episode showed an old/interrupted job. Two causes, both in
   `QueuePanel.attach_below`). Reviews tab: list | what it shows | how to judge + details ("reviews"). The picker and
   the delivery review window's existing splitters get the same handle.
 - Test: handles findable on all four, a dragged edge is remembered by a new window. Suite 780 passed.
+
+## CP100 — Episode picker: Begin download
+- "Use the app's folder" is now "Download to default".
+- New "Begin download" button, right of "Download to…" and "Download to default"; greyed until an episode is selected (for a linked pair, until a valid pair is). It creates or opens the workspace and starts that episode's intake through the queue.
+- Tests: `test_begin_download_needs_a_selection_and_asks_the_app_to_start_intake`.
