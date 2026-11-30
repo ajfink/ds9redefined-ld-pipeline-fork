@@ -1825,3 +1825,39 @@ PAD stages still name `pad-audit` and `pad-repair`, and nothing checked that bef
 - Mac next: restart FromStunToKill (the launcher updates the environment and installs certifi), then Run intake
   for S02E06 again (a new job; the failed one has no downloaded bytes to reuse).
 
+## CP89 - the episode list and Progress tab agree with the queue (2026-11-29)
+
+S02E08 showed "not started" in the left column while the Queue tab had its Intake "Running" at 0%, and the
+Progress tab for that episode showed an old/interrupted job. Two causes, both in the same-process case:
+
+- `ui/services.py:episode_status` read only saved job states and a job lock. A queue item running inside this
+  process was therefore invisible to the episode list (and "not started" is what an episode with no job yet
+  looks like). Nothing refreshed the label as the queue moved anyway.
+- `ui/app.py:_show_saved_progress` treated `job_runner(...) == os.getpid()` as "not running" (correct for a
+  window run, which has its own live tracker) and so loaded the queue job's saved state with `live=False`,
+  stopped the watcher, and showed its steps as "interrupted": a run that is going on looked dead.
+
+- `ui/services.py`: `queue_item(episode)` returns the item that speaks for the episode now (running, else one
+  needing attention, else waiting; a finished item is left to the saved job). `episode_status` uses it:
+  "running intake 42%" (busy), "waiting in queue" (quiet), "intake failed/blocked/stopped" (bad/warn), and
+  "needs you" for a queue item waiting for review. The live percentage and step come from the item while this
+  window runs the queue; another window knows only "running intake" (those fields are not saved).
+- `ui/app.py`: the Queue tab's `changed`/`finished`/`idle` signals now update the episode list. When the
+  selected episode's item starts, the Progress tab switches to the queue's **own live tracker** (the same
+  object the queue row updates), so steps, per-step %, messages and ETA are identical in both views; Pause and
+  Cancel are hidden (they drive a window run, not a queue item) and Restart is not offered. Each later event
+  refreshes that view; when the item settles, the tab returns to its saved result and Restart is offered
+  again. A queue running in another window still follows the saved state through the 3 s watcher, now with
+  `live=True` and "running in another window (pid …)".
+- The 1 s timer now runs while a queue item runs too (`_tick`): it refreshes the labels of running episodes
+  once a second (a 4 MB download block is not a reason to re-read every job), while the panel follows the
+  queue's events directly. `_done` keeps the timer going when a queue item is still running; the queue going
+  idle stops it.
+- Tests: `test_ui.py::test_episode_status_follows_the_queue` (waiting → running 42% → failed → stopped →
+  waiting) and `::test_the_progress_tab_follows_a_queue_run_live` (the queue's tracker is shown, 42% → 75%
+  bars, label says "running intake 42%", Pause hidden, Restart refused; after a review the saved result is
+  shown, Restart offered, label "needs you"). `test_ui` 28 passed; `test_ui` + `test_queue` + `test_engine` +
+  `test_review_fixes` + `test_resume` 110 passed, 1 skipped (POSIX zombie), exit code 1 is the known Qt
+  teardown abort.
+- Restart the app (both machines) to pick this up; the running app still holds the old code.
+

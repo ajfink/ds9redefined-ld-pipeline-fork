@@ -126,6 +126,86 @@ def test_dead_runs_show_interrupted_not_running(services, tmp_path, qtbot):
     assert "interrupted" in w.progress_panel.headline.text()
 
 
+def test_episode_status_follows_the_queue(services):
+    """The episode list reads the queue: running with its live %, waiting, or the item that stopped."""
+    from fstk.workflow.queue import FAILED, QUEUED, RUNNING, STOPPED
+
+    store = services.queue_store()
+    item = store.add("DS9:S01E20", "intake")
+    assert services.episode_status("S01E20") == ("waiting in queue", "quiet")
+    item.status, item.job, item.progress, item.step = RUNNING, "q1", 0.42, "download: x"
+    store.save()
+    assert services.episode_status("S01E20") == ("running intake 42%", "busy")
+    item.status, item.step = FAILED, ""
+    store.save()
+    assert services.episode_status("S01E20") == ("intake failed", "bad")
+    item.status = STOPPED
+    store.save()
+    assert services.episode_status("S01E20") == ("intake stopped", "warn")
+    item.status = QUEUED
+    store.save()
+    assert services.episode_status("S01E20") == ("waiting in queue", "quiet")
+
+
+@pytest.mark.gui
+def test_the_progress_tab_follows_a_queue_run_live(services, qtbot):
+    """A queue item running in this process shows its own live tracker (steps, %), not a saved snapshot, and the
+    episode list says it is running; when the item settles both go back to its saved result."""
+    import tests.unit.test_engine  # noqa: F401  (registers the t-* stages)
+
+    from fstk.ui.app import MainWindow
+    from fstk.workflow.engine import PLAN_SCHEMA
+    from fstk.workflow.progress import ProgressTracker
+    from fstk.workflow.queue import REVIEW, RUNNING
+
+    plan = {"schema": PLAN_SCHEMA, "episode": "DS9:S01E20", "job": "q1",
+            "steps": [{"id": "a", "stage": "t-compute", "params": {}, "after": []}]}
+    job_dir = services.workspace("DS9:S01E20").job_dir("q1")
+    job_dir.mkdir(parents=True)
+    (job_dir / "plan.json").write_text(json.dumps(plan))
+    state = {"created_utc": "2026-11-29T01:00:00+00:00",
+             "steps": {"a": {"status": "running", "started_utc": "2026-11-29T01:00:01+00:00"}}}
+    (job_dir / "state.json").write_text(json.dumps(state))
+
+    store = services.queue_store()
+    item = store.add("DS9:S01E20", "intake")
+    w = MainWindow(services, actor="op")
+    qtbot.addWidget(w)
+    assert "waiting in queue" in w.episodes.item(0).text()
+
+    tracker = ProgressTracker(plan)
+    tracker.on_event({"kind": "step-start", "step": "a"})
+    tracker.on_event({"kind": "progress", "step": "a", "fraction": 0.42, "message": "downloading"})
+    w.queue_runner.trackers[item.id] = tracker
+    item.status, item.job, item.progress, item.step = RUNNING, "q1", 0.42, "download: 2.53/2.30 GiB"
+    store.save()
+    w._queue_changed(item.id)                                  # the queue started this item
+
+    assert w.progress_panel.tracker is tracker and w.tracker is tracker
+    assert w.progress_panel.table.item(0, 1).text() == "running"
+    assert w.progress_panel.bars["a"].value() == 420
+    assert w.pause_button.isHidden() and not w.progress_panel.allow_restart
+    assert "running in the queue (intake)" in w.progress_panel.detail.text()
+    assert "running intake 42%" in w.episodes.item(0).text()
+
+    tracker.on_event({"kind": "progress", "step": "a", "fraction": 0.75, "message": "downloading"})
+    w._queue_changed(item.id)                                  # every later event refreshes the same view
+    assert w.progress_panel.bars["a"].value() == 750
+    assert w.progress_panel.tracker is tracker
+
+    state["steps"]["a"] = {"status": "awaiting-review", "started_utc": state["steps"]["a"]["started_utc"],
+                           "finished_utc": "2026-11-29T01:05:00+00:00", "issues": ["look at this"]}
+    (job_dir / "state.json").write_text(json.dumps(state))
+    item.status = REVIEW
+    store.save()
+    w._queue_finished("DS9:S01E20", "intake", REVIEW, "a")
+
+    assert w.progress_panel.tracker is not tracker              # back to the saved result
+    assert "waiting for you" in w.progress_panel.headline.text().lower()
+    assert w.progress_panel.allow_restart
+    assert "needs you" in w.episodes.item(0).text()
+
+
 @pytest.mark.gui
 def test_refresh_icon_appears_for_space_blocked_steps_and_applies_to_all(services, tmp_path, qtbot):
     from fstk.ui.app import MainWindow

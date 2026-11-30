@@ -359,6 +359,9 @@ class MainWindow(QMainWindow):
         self.queue_panel = QueuePanel(self.queue_runner, current_episode=lambda: self.episode,
                                       episodes=lambda: [str(e) for e in self.services.episodes()],
                                       notify=self.notify, sleep=self.services.sleep_computer)
+        self.queue_panel.bridge.changed.connect(self._queue_changed)
+        self.queue_panel.bridge.finished.connect(self._queue_finished)
+        self.queue_panel.bridge.idle.connect(self._queue_idle)
         self.tabs.addTab(self.queue_panel, "Queue")
         self.tabs.addTab(self.details, "Details")
         if self.queue_runner.running and any(i.status in ("queued", "held") for i in self.queue_runner.store.items):
@@ -395,7 +398,7 @@ class MainWindow(QMainWindow):
         self.watch.timeout.connect(lambda: self.episode and self.thread is None and self.show_episode(self.episode))
         self.tick = QTimer(self)
         self.tick.setInterval(1000)
-        self.tick.timeout.connect(self.update_progress)
+        self.tick.timeout.connect(self._tick)
         self._taskbar = None
         self._code_at_start = code_stamp()
         self.code_watch = QTimer(self)                    # the app's own files replaced while it runs (a sync)
@@ -615,6 +618,81 @@ class MainWindow(QMainWindow):
         if tn in ("bad", "warn", "info", "busy"):
             item.setForeground(tone(tn))
         item.setData(Qt.ItemDataRole.UserRole + 1, tn)
+
+    def _queue_item(self, item_id: str):
+        """The queue item with this id, read after merging what another window saved; None if it is gone."""
+        try:
+            store = self.services.queue_store()
+            store.sync()
+            return store.get(item_id)
+        except (FstkError, OSError, ValueError):
+            return None
+
+    def _label_episode_of(self, episode: str) -> None:
+        item = self._find_episode(episode)
+        if item is not None:
+            self._label_episode(item, episode)
+
+    def _showing_queue_tracker(self, item) -> bool:
+        """True when the Progress tab is showing this queue item's live tracker (the queue's own)."""
+        tracker = self.queue_runner.trackers.get(item.id)
+        return tracker is not None and self.progress_panel.tracker is tracker
+
+    def _queue_changed(self, item_id: str) -> None:
+        """The queue moved (a step started, a percentage): keep the episode list and Progress tab in step."""
+        from fstk.workflow.queue import RUNNING
+
+        item = self._queue_item(item_id)
+        if item is None:
+            return
+        widget = self._find_episode(item.episode)
+        if item.status == RUNNING:
+            self.tick.start()                           # 1 s refresh of the labels and the panel
+            if widget is None or widget.data(Qt.ItemDataRole.UserRole + 1) != "busy":
+                self._label_episode_of(item.episode)    # it just started: say so at once
+        else:
+            self._label_episode_of(item.episode)        # settled or stopped: rare, update now
+        if item.episode != self.episode or self.thread is not None:
+            return
+        if item.status == RUNNING and not self._showing_queue_tracker(item):
+            self._show_saved_progress(item.episode)     # this item just started: follow its live tracker
+        elif item.status != RUNNING and self._showing_queue_tracker(item):
+            self._show_saved_progress(item.episode)     # it settled: show its saved result instead
+        else:
+            self.update_progress()
+
+    def _queue_finished(self, episode: str, kind: str, status: str, detail: str) -> None:
+        self._label_episode_of(episode)
+        if self.thread is None and not self._queue_running():
+            self.tick.stop()
+        if episode == self.episode and self.thread is None:
+            self.show_episode(episode)                  # its final state, and Restart is offered again
+
+    def _queue_idle(self) -> None:
+        for i in range(self.episodes.count()):
+            item = self.episodes.item(i)
+            self._label_episode(item, self._canonical(item))
+        if self.thread is None:
+            self.tick.stop()
+
+    def _queue_running(self) -> bool:
+        try:
+            store = self.services.queue_store()
+            store.sync()
+            return any(i.status == "running" for i in store.items)
+        except (FstkError, OSError, ValueError):
+            return False
+
+    def _refresh_queue_labels(self) -> None:
+        """A running queue item's percentage changes continuously: keep its episode label current (once a second)."""
+        try:
+            store = self.services.queue_store()
+            store.sync()
+            episodes = [i.episode for i in store.items if i.status == "running"]
+        except (FstkError, OSError, ValueError):
+            return
+        for episode in episodes:
+            self._label_episode_of(episode)
 
     @property
     def run_episode(self) -> str | None:
@@ -1593,7 +1671,10 @@ class MainWindow(QMainWindow):
         closing the app and earlier runs can be looked at.
 
         While a run goes on in this window: its own episode shows the live run; any other episode shows its own
-        saved progress, read only, and the live run is left alone."""
+        saved progress, read only, and the live run is left alone. A job the queue is running here shows the
+        queue's own live tracker, so the tab and the queue row never disagree."""
+        from fstk.workflow.queue import RUNNING
+
         if self.thread is not None:
             run_ep = self.run_episode
             if run_ep is None or episode == run_ep:
@@ -1629,20 +1710,42 @@ class MainWindow(QMainWindow):
         job = self._picked_job or jobs[0]
         self.progress_panel.set_runs(runs, job)
         state = self.services.job_state(episode, job)
+        queued = self.services.queue_item(episode)
+        in_queue = queued is not None and queued.status == RUNNING and queued.job == job
+        live_queue = self.queue_runner.trackers.get(queued.id) if in_queue else None
+        if live_queue is not None:
+            # the queue runs it in this process: its own tracker is the live truth (steps, %, messages)
+            self.watch.stop()
+            self.progress_panel.set_running(False)       # Pause/Cancel belong to the Queue tab's item
+            self.progress_panel.allow_restart = False
+            self.tracker = live_queue
+            self.progress_panel.set_tracker(live_queue)
+            self.progress_panel.detail.setText(f"running in the queue ({queued.kind})")
+            return
         runner = self.services.job_runner(episode, job)
-        if runner == os.getpid():
+        if runner == os.getpid() and not in_queue:
             runner = None
-        if runner:
+        live = bool(runner) or in_queue
+        self.progress_panel.set_running(False)          # Pause/Cancel only drive a run of this window
+        if live:
             self.watch.start()                          # follow the other window's progress from the saved state
-            self.progress_panel.detail.setText(f"running in another window (pid {runner})")
+            if runner and runner != os.getpid():
+                self.progress_panel.detail.setText(f"running in another window (pid {runner})")
+            elif in_queue:
+                self.progress_panel.detail.setText(f"running in the queue ({queued.kind})")
+            else:
+                self.progress_panel.detail.setText("running")
         else:
             self.watch.stop()
-        self.progress_panel.allow_restart = not runner and job == jobs[0]
+        self.progress_panel.allow_restart = not live and job == jobs[0]
         plan = self.services.job_plan(episode, job)
         if plan:
-            self.tracker = ProgressTracker(plan, timings=self.services.timings())
-            self.tracker.load_state(state, live=bool(runner))
-            self.progress_panel.set_tracker(self.tracker)
+            view = ProgressTracker(plan, timings=self.services.timings())
+            view.load_state(state, live=live)
+            if in_queue:
+                view.note = f"running in the queue ({queued.kind})"
+            self.tracker = view
+            self.progress_panel.set_tracker(view)
         else:
             self.progress_panel.set_tracker(None)
 
@@ -1676,6 +1779,11 @@ class MainWindow(QMainWindow):
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
         else:
             QMessageBox.information(self, "No tool logs", f"{step_id} wrote no tool logs in {job}.")
+
+    def _tick(self) -> None:
+        """Once a second: the queue's percentages on the episode list, then the Progress panel and the title."""
+        self._refresh_queue_labels()
+        self.update_progress()
 
     def update_progress(self) -> None:
         shown = self.progress_panel.refresh()
@@ -1749,7 +1857,8 @@ class MainWindow(QMainWindow):
         self.progress_panel.set_running(False)
         self.progress_panel.set_allow_restart(True)
         self.set_run_enabled(True)
-        self.tick.stop()
+        if not self._queue_running():
+            self.tick.stop()
         self.update_progress()
         self._running_plan = None
         self.refresh()

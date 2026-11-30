@@ -364,8 +364,26 @@ class Services:
         out.sort(reverse=True)
         return [(job, label) for _c, job, label in out]
 
+    def queue_item(self, episode: str | EpisodeId):
+        """The queue item that speaks for this episode now, or None.
+
+        The running item first, then one that stopped and needs attention, then one still waiting. A finished
+        item is left to the saved job state (that is where its result is read from)."""
+        from fstk.workflow.queue import ATTENTION, DONE, QUEUED, RUNNING
+
+        store = self.queue_store()
+        store.sync()
+        ep = str(EpisodeId.parse(str(episode)))
+        mine = [i for i in store.items if i.episode == ep and i.status != DONE]
+        for wanted in ((RUNNING,), ATTENTION, (QUEUED, "held")):
+            for item in mine:
+                if item.status in wanted:
+                    return item
+        return None
+
     def episode_status(self, episode: str | EpisodeId) -> tuple[str, str]:
-        """(short status, tone) for the episode list: needs you · <step> failed · running · delivered · N of M."""
+        """(short status, tone) for the episode list: needs you · <step> failed · running (the queue's live %) ·
+        delivered · N of M."""
         from fstk.ui.step_help import step_name
         from fstk.workflow.progress import STATUS_WORDS, worst_first
 
@@ -373,6 +391,21 @@ class Services:
             return "handed off", "quiet"
         if self.pending_reviews(episode):
             return "needs you", "info"
+        queued = self.queue_item(episode)
+        if queued is not None:
+            from fstk.workflow.queue import FAILED, QUEUED, REVIEW, RUNNING, STATUS_TEXT
+
+            if queued.status == RUNNING:
+                # progress/step are live only in the window that runs the queue; another window knows just "running"
+                pct = f" {queued.progress:.0%}" if (queued.progress > 0 or queued.step) else ""
+                return f"running {queued.kind}{pct}", "busy"
+            if queued.status == REVIEW:
+                return "needs you", "info"
+            if queued.status in (FAILED, "blocked", "stopped"):
+                return f"{queued.kind} {STATUS_TEXT[queued.status].lower()}", \
+                    ("bad" if queued.status == FAILED else "warn")
+            if queued.status in (QUEUED, "held"):
+                return "waiting in queue", "quiet"
         jobs = self.jobs(episode)
         if not jobs:
             return "not started", "quiet"
