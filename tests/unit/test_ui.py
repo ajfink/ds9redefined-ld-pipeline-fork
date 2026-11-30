@@ -25,6 +25,12 @@ def services(tmp_path):
     return Services(prof)
 
 
+def queue_idle(w) -> bool:
+    """Every run goes through the queue (ADR 0009): a run is over when the queue has nothing running or waiting."""
+    return not w.queue_runner.busy() and not any(i.status in ("queued", "running", "held")
+                                                 for i in w.queue_runner.store.items)
+
+
 def review_plan(tmp_path) -> Path:
     import tests.unit.test_engine  # noqa: F401  (registers the t-* test stages)
 
@@ -62,7 +68,7 @@ def test_main_window_smoke(services, tmp_path, qtbot):
     w.details.search.setText("frames")
     assert 0 < w.values.rowCount() < 20
     w.start_plan(str(review_plan(tmp_path)))
-    qtbot.waitUntil(lambda: w.thread is None, timeout=10000)
+    qtbot.waitUntil(lambda: queue_idle(w), timeout=10000)
     assert w.tabs.tabText(w.tabs.indexOf(w.review_page)) == "Reviews (1)"
     assert "step-awaiting-review" in w.log.toPlainText()
 
@@ -74,10 +80,9 @@ def test_progress_panel_follows_a_run_and_persists(services, tmp_path, qtbot):
     w = MainWindow(services, actor="op")
     qtbot.addWidget(w)
     assert w.progress_panel.table.rowCount() == 0 and w.progress_panel.runs.isHidden()
-    w.start_plan(str(review_plan(tmp_path)))
-    assert w.tracker is not None and w.progress_panel.table.rowCount() == 1
-    assert w.pause_button.isEnabled() and "%" in w.windowTitle()
-    qtbot.waitUntil(lambda: w.thread is None, timeout=10000)
+    w.start_plan(str(review_plan(tmp_path)))                        # it goes through the queue (ADR 0009)
+    assert w.tracker is not None and w.progress_panel.table.rowCount() == 1   # its steps show at once
+    qtbot.waitUntil(lambda: queue_idle(w), timeout=10000)
     panel = w.progress_panel
     assert panel.table.item(0, 1).text() == "needs you"
     assert "waiting for you" in panel.headline.text().lower()
@@ -99,14 +104,13 @@ def test_pause_button_drives_the_engine(services, tmp_path, qtbot):
     w = MainWindow(services, actor="op")
     qtbot.addWidget(w)
     w.start_plan(str(review_plan(tmp_path)))
-    qtbot.waitUntil(lambda: (w.worker is not None and w.worker.engine is not None) or w.thread is None,
-                    timeout=5000)
-    if w.worker is not None and w.worker.engine is not None:
+    qtbot.waitUntil(lambda: w._shown_engine() is not None or queue_idle(w), timeout=5000)
+    if w._shown_engine() is not None:                     # the Progress tab's Pause drives the queue's run
         w.toggle_pause()
         assert PAUSE.is_paused and w.pause_button.text() == "Resume"
         w.toggle_pause()
         assert not PAUSE.is_paused
-    qtbot.waitUntil(lambda: w.thread is None, timeout=10000)
+    qtbot.waitUntil(lambda: queue_idle(w), timeout=10000)
     assert not PAUSE.is_paused
 
 
@@ -184,7 +188,7 @@ def test_the_progress_tab_follows_a_queue_run_live(services, qtbot):
     assert w.progress_panel.tracker is tracker and w.tracker is tracker
     assert w.progress_panel.table.item(0, 1).text() == "running"
     assert w.progress_panel.bars["a"].value() == 420
-    assert w.pause_button.isHidden() and not w.progress_panel.allow_restart
+    assert not w.pause_button.isHidden() and not w.progress_panel.allow_restart   # Pause/Cancel drive the queue run
     assert "running in the queue (intake)" in w.progress_panel.detail.text()
     assert "running intake 42%" in w.episodes.item(0).text()
 
@@ -439,53 +443,60 @@ def test_approving_a_review_carries_the_job_on(services, tmp_path, qtbot, monkey
 
 
 @pytest.mark.gui
-def test_work_started_during_another_run_is_queued_not_dropped(services, tmp_path, qtbot):
+def test_work_started_from_the_episode_view_goes_through_the_queue_once(services, tmp_path, qtbot):
+    """ADR 0009 (Flex 2026-11-30): a run started in the episode view takes its place in the queue and starts at once
+    when there is room; starting it again while it is there adds nothing; the end of the run is announced."""
     from fstk.ui.app import MainWindow
 
     w = MainWindow(services, actor="op")
     qtbot.addWidget(w)
-    w.show_episode("S01E20")
-    w.thread, w._running_plan = object(), "other/plan.json"                  # another job is running
-    assert w.start_plan(str(review_plan(tmp_path))) is False
-    assert w._queued_plans == [str(review_plan(tmp_path))]
-    w.thread, w._running_plan = None, None
-    w._done()                                                                 # the other run ends …
-    qtbot.waitUntil(lambda: w.thread is None and not w._queued_plans and "rv" in services.jobs("S01E20"),
-                    timeout=20000)                                            # … and the queued one ran
+    w.show_episode("DS9:S01E20")
+    plan = str(review_plan(tmp_path))
+    assert w.start_plan(plan) is True
+    assert w.start_plan(plan) is not None                                  # pressed again while it is there
+    items = [i for i in w.queue_runner.store.items if i.episode == "DS9:S01E20"]
+    assert len(items) == 1 and items[0].kind == "run" and items[0].plan == plan
+    qtbot.waitUntil(lambda: queue_idle(w) and "rv" in services.jobs("S01E20"), timeout=20000)
     assert services.job_state("S01E20", "rv")["steps"]["r"]["status"] == "awaiting-review"
     qtbot.waitUntil(lambda: "Waiting for you" in w.banner.text(), timeout=5000)
     assert w.tabs.currentWidget() is w.review_page and w.reviews.currentRow() == 0
 
 
 @pytest.mark.gui
-def test_another_episode_may_run_intake_beside_a_run(services, qtbot, monkeypatch):
-    """Run intake stays offered for a different episode while one runs; it goes to the queue, whose one-heavy-job
-    and one-item-per-episode rules keep it from running the same episode twice."""
+def test_another_episode_joins_the_queue_and_a_running_one_is_not_started_twice(services, tmp_path, qtbot,
+                                                                                 monkeypatch):
     from fstk.manifest.model import Manifest
     from fstk.ui.app import MainWindow
     from fstk.workflow.engine import EpisodeWorkspace
-    from fstk.workflow.progress import ProgressTracker
+    from fstk.workflow.queue import RUNNING
 
     other = EpisodeId.parse("DS9:S01E21")
     EpisodeWorkspace(services.profile, other).store.create(Manifest.new(other, title="t"), by="t", reason="test")
     w = MainWindow(services, actor="op")
     qtbot.addWidget(w)
-    w.refresh()
-    plan = {"schema": PLAN_SCHEMA, "episode": "DS9:S01E20", "job": "other",
-            "steps": [{"id": "a", "stage": "capture-inventory", "params": {}, "after": []}]}
-    w.thread, w._running_plan = object(), "other/plan.json"          # a run of S01E20 is going in this window
-    w.tracker = ProgressTracker(plan, timings=services.timings())
-    w.show_episode("DS9:S01E20")
-    assert not w.intake_button.isEnabled()                            # its own second run is still refused
-    w.episodes.setCurrentItem(w._find_episode("DS9:S01E21"))
-    w.show_episode("DS9:S01E21")
-    assert w.intake_button.isEnabled()                                # another episode's intake may start beside it
+    store = w.queue_runner.store
+    busy = store.add("DS9:S01E20", "delivery")                  # the queue is running S01E20's delivery
+    busy.status, busy.step = RUNNING, "encode"
+    monkeypatch.setattr(w.queue_runner, "start", lambda: None)
+    told = []
+    monkeypatch.setattr("fstk.ui.app.QMessageBox.information", lambda *a: told.append(a[2]))
 
-    added = []
-    monkeypatch.setattr(w.queue_runner.store, "add", lambda episode, kind: added.append((episode, kind)))
-    monkeypatch.setattr(type(w.queue_runner), "running", property(lambda self: True))
-    w.run_intake()
-    assert added == [("DS9:S01E21", "intake")]
+    w.select_episode("DS9:S01E20")
+    w.run_delivery()                                            # its own second run: says where it is
+    assert told and "already in the queue: delivery, running (encode), place 1 of 1" in told[0]
+    assert [i.episode for i in store.items] == ["DS9:S01E20"]
+
+    p = tmp_path / "intake.json"
+    p.write_text(json.dumps({"schema": PLAN_SCHEMA, "episode": "DS9:S01E21", "job": "intake-ds9-s01e21-x",
+                             "steps": [{"id": "r", "stage": "t-review", "params": {}, "after": []}]}))
+    import tests.unit.test_engine  # noqa: F401
+    monkeypatch.setattr(services, "write_intake_plan", lambda ep, **kw: p)
+    w.select_episode("DS9:S01E21")
+    w.run_intake()                                              # another episode: takes its place in the queue
+    mine = [i for i in store.items if i.episode == "DS9:S01E21"]
+    assert len(mine) == 1 and mine[0].kind == "intake" and mine[0].plan == str(p)
+    busy.status = "done"
+    store.save()
 
 
 @pytest.mark.gui
@@ -501,7 +512,7 @@ def test_approval_really_resumes_and_finishes_the_job(services, tmp_path, qtbot,
     w.reviews.setCurrentRow(0)
     monkeypatch.setattr(QInputDialog, "getMultiLineText", staticmethod(lambda *a, **k: ("looked fine", True)))
     w.decide("APPROVED")
-    qtbot.waitUntil(lambda: w.thread is None, timeout=20000)
+    qtbot.waitUntil(lambda: queue_idle(w), timeout=20000)
     assert services.job_state("S01E20", "rv")["steps"]["r"]["status"] == "passed"
     assert services.pending_reviews("S01E20") == []
 
@@ -678,7 +689,7 @@ def test_rejecting_and_redoing_runs_the_step_again_and_asks_again(services, tmp_
     monkeypatch.setattr(QInputDialog, "getMultiLineText", staticmethod(lambda *a, **k: ("no pictures", True)))
     monkeypatch.setattr(w, "ask_redo", lambda name: True)
     w.decide("REJECTED")
-    qtbot.waitUntil(lambda: w.thread is None and te.CALLS.get("review", 0) == runs + 1, timeout=20000)
+    qtbot.waitUntil(lambda: queue_idle(w) and te.CALLS.get("review", 0) == runs + 1, timeout=20000)
     assert "redoing" in w.log.toPlainText() or "rejected" in w.banner.text()
     state = services.job_state("S01E20", "rv")
     assert state["steps"]["r"]["status"] == "awaiting-review"                 # redone once, then asks again

@@ -1958,3 +1958,26 @@ Progress tab for that episode showed an old/interrupted job. Two causes, both in
 - Flex S02E05 analysed (see the session reply / next CP): a window run of the same episode, started before the
   duplicate-run guard reached Flex, invalidated the queue job's cadence output at close; on restart the queue job
   started again from cadence. S02E07's cancelled stack render left a partial master under the final name.
+
+## CP97 — every run through the queue; one job per episode; Progress tab follows the live job (ADR 0009)
+- Owner, after the Flex S02E05 restart (a window run of the episode beside the queue's job changed the queue job's
+  cadence output; on restart the queue job started again from cadence; the tab showed the dead job): A–F.
+- **B** `Engine` holds `.episode-run.lock` (stale owners taken over) around the job lock: a second job of an episode
+  stops before touching anything ("already being run by <job>").
+- **E** stack-render renders into `…stack-master.partial.mkv` (+ `.partial.orcprj`), renamed after the frame proof;
+  a master whose frame count is not the episode's (S02E07: 7,685 of 83,132) is moved aside as `.previous-attempt`
+  and rendered again; a complete one is reused as before.
+- **D** start-up `Services.sweep_stale_locks` (job, episode, manifest, queue-runner locks of dead local processes,
+  logged); queue resume and the interrupted-step rule were already right.
+- **C** `Services.current_job`: queue's running job > a live process's job > the job a queue item will carry on >
+  newest; used by the Progress tab, the run picker (marks the queue's job) and the episode list. A running queue item's
+  tracker shows from its first moment, a waiting one its plan's steps; Pause/Cancel on the tab drive the queue run;
+  queue events go to the window log and notifications; the end-of-run banner comes from the queue's end.
+- **A/F** `start_plan` → `QueueStore.add_plan` (kind from the job id; `run` for review-window work; not added twice;
+  Retry keeps a `run` item's plan); Run intake / Run to delivery → `_run_episode_work`; "Already in the queue:
+  delivery, running (qc), place 1 of 3 …" (`describe_queue_item`). The window's own runner is unused (clean-up later).
+- The catalog check's QThread no longer belongs to the window (`_BACKGROUND`): a closed window destroyed it while
+  running ("QThread: Destroyed while thread is still running") — the intermittent Qt abort in the suite.
+- Tests: episode lock, stale-lock sweep, current job (Flex scenario), stack partial/previous-attempt, queue-only runs
+  (not twice, end banner, other episode joins), UI tests moved from "window thread" to "queue idle". Suite 774 passed,
+  clean exit.

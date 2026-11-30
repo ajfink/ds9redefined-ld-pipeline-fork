@@ -539,7 +539,26 @@ class Engine:
             if self.profile.shared_root:
                 self._emit("shared-publish", outcome=try_publish(self.profile, self.episode))
 
+    @property
+    def episode_lock_path(self) -> Path:
+        """Held by whichever job of the episode is running: one job per episode at a time (Flex 2026-11-30: a second
+        delivery job of S02E05 rewrote the cadence log of the queue's job, which then had to start again from
+        cadence)."""
+        return self.ws.state_dir / ".episode-run.lock"
+
     def _run_locked(self) -> dict[str, Any]:
+        from fstk.core.fsio import LockHeldError
+
+        with contextlib.ExitStack() as held:
+            try:
+                held.enter_context(exclusive_lock(self.episode_lock_path, purpose=f"job:{self.job}", break_stale=True))
+            except LockHeldError as exc:
+                other = (exc.info.purpose or "").removeprefix("job:").removeprefix("job_") or "another job"
+                raise WorkflowError(f"{self.episode} is already being run by {other}; one job of an episode runs at "
+                                    "a time. Nothing was started.") from None
+            return self._run_job_locked()
+
+    def _run_job_locked(self) -> dict[str, Any]:
         with exclusive_lock(self.lock_path, purpose=f"job:{self.job}", break_stale=True):
             self._load_or_init()
             self._record_tool_versions()

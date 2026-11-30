@@ -457,3 +457,24 @@ def test_a_real_change_in_a_json_report_still_invalidates(env):
     out.write_text(json.dumps({**doc, "frames": 5}))
     state = run(env, plan("j-json", step("p", "t-json-report")))
     assert CALLS["json"] == 2 and state["steps"]["p"]["status"] == "passed"
+
+
+def test_one_job_of_an_episode_runs_at_a_time(env):
+    """Flex 2026-11-30: a window run and a queue run of S02E05 ran side by side; the window run's cadence rewrote
+    the queue job's cadence log and that job had to start again from cadence. A second job of the same episode now
+    stops before touching anything; a lock left by a process that is gone is taken over."""
+    import os
+
+    from fstk.core.errors import WorkflowError
+    from fstk.core.fsio import exclusive_lock
+
+    prof, ws, src, ledger = env
+    eng = Engine(prof, plan("second", step("m", "t-measure", source=str(src))), actor="t", ledger=ledger)
+    with exclusive_lock(eng.episode_lock_path, purpose="job:first-job"):
+        with pytest.raises(WorkflowError, match="already being run by first-job"):
+            eng.run()
+    assert "measure" not in CALLS and not (ws.job_dir("second") / "state.json").exists()
+    eng.episode_lock_path.write_text(f"pid=999999 host={os.uname().nodename} started_utc=2026-11-30T00:00:00+00:00 "
+                                     "purpose=job_first-job\n")      # the app that held it was killed
+    state = eng.run()
+    assert state["steps"]["m"]["status"] == "passed" and not eng.episode_lock_path.exists()

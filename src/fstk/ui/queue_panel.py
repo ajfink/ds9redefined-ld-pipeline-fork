@@ -28,7 +28,7 @@ from fstk.core.errors import FstkError
 from fstk.workflow.queue import ATTENTION, DONE, KINDS, QUEUED, RUNNING, STATUS_TEXT
 
 COLUMNS = ["#", "Episode", "Task", "Status", "Progress", "Now", "Added"]
-KIND_SHORT = {"intake": "Intake", "delivery": "Delivery", "reencode": "Re-encode"}
+KIND_SHORT = {"intake": "Intake", "delivery": "Delivery", "reencode": "Re-encode", "run": "Work"}
 STATUS_COLOUR = {"done": "#2e7d32", "running": "#1565c0", "needs-review": "#b26a00", "blocked": "#b26a00",
                  "failed": "#c62828", "stopped": "#6d6d6d", "held": "#6d6d6d", "queued": ""}
 
@@ -39,6 +39,7 @@ class QueueBridge(QObject):
     changed = Signal(str)
     finished = Signal(str, str, str, str)       # episode, kind, status, detail
     idle = Signal()
+    event = Signal(str, object)                 # item id, engine event (for the window's log)
 
 
 class AddSeveralDialog(QDialog):
@@ -88,6 +89,7 @@ class QueuePanel(QWidget):
         runner.on_change = self.bridge.changed.emit
         runner.on_finished = lambda it: self.bridge.finished.emit(it.episode, it.kind, it.status, it.detail)
         runner.on_idle = self.bridge.idle.emit
+        runner.on_event = self.bridge.event.emit
         self.bridge.changed.connect(lambda _id: self.refresh())
         self.bridge.finished.connect(self._finished)
         self.bridge.idle.connect(self._idle)

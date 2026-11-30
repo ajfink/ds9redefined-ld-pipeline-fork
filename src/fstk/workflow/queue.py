@@ -33,12 +33,19 @@ LOG = logging.getLogger("fstk.queue")
 SCHEMA = "fstk-queue-v1"
 KINDS = {"intake": "Intake (download → stack reference → audio)",
          "delivery": "Delivery (stack → encode → QC)",
-         "reencode": "Re-encode with current settings"}
+         "reencode": "Re-encode with current settings",
+         "run": "Work started from the episode view or a review window (its own plan)"}
 QUEUED, RUNNING, DONE = "queued", "running", "done"
 REVIEW, BLOCKED, FAILED, STOPPED, HELD = "needs-review", "blocked", "failed", "stopped", "held"
 STATUS_TEXT = {QUEUED: "Queued", RUNNING: "Running", DONE: "Done", REVIEW: "Needs your review",
                BLOCKED: "Blocked", FAILED: "Failed", STOPPED: "Stopped", HELD: "Waiting for an earlier item"}
 ATTENTION = (REVIEW, BLOCKED, FAILED, STOPPED)
+
+
+def kind_of_job(job: str) -> str:
+    """The queue kind of a job id: "delivery-ds9-s02e05-…" → delivery; work a review window planned → run."""
+    head = job.split("-", 1)[0]
+    return head if head in ("intake", "delivery", "reencode") else "run"
 
 
 @dataclass
@@ -220,6 +227,29 @@ class QueueStore:
                 return mine
         return self._add_one(episode, kind, "")
 
+    def add_plan(self, episode: str, plan: str | Path, job: str) -> tuple[Item, bool]:
+        """Queue a plan written for this episode (Run to delivery, Run intake, a review window's work). Every run goes
+        through the queue, so one episode never has two jobs going (ADR 0009). Returns (the item, whether it is new):
+        an open item already running or waiting with this plan, or with this kind of work for the episode, is
+        returned instead of a second one."""
+        kind = kind_of_job(job)
+        plan = str(plan)
+        with self.lock:
+            for it in self.items:
+                if it.episode != episode or it.status not in (QUEUED, RUNNING, HELD):
+                    continue
+                if it.plan == plan or (kind != "run" and it.kind == kind):
+                    return it, False
+            parts = None
+            if self.pair_resolver is not None:
+                with contextlib.suppress(Exception):
+                    parts = self.pair_resolver(episode)
+            group = "pair:" + "+".join(parts) if parts and episode in parts else ""
+            it = Item(secrets.token_hex(4), episode, kind, plan=plan, job=job, added_utc=utc_now_iso(), group=group)
+            self.items.append(it)
+            self.save()
+            return it, True
+
     def _add_one(self, episode: str, kind: str, group: str) -> Item:
         with self.lock:
             dup = next((i for i in self.items if i.episode == episode and i.kind == kind
@@ -259,8 +289,8 @@ class QueueStore:
             it = self.get(item_id)
             if it.status in (QUEUED, RUNNING):
                 return
-            if it.status == DONE:
-                it.plan = it.job = ""        # run the task again as a new job
+            if it.status == DONE and it.kind != "run":
+                it.plan = it.job = ""        # run the task again as a new job (work from a window keeps its plan)
             it.status, it.detail, it.finished_utc = QUEUED, "", ""
             self.save()
 

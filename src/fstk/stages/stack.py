@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import logging
+import os
 from fractions import Fraction
 from pathlib import Path
 
@@ -265,6 +266,21 @@ class StackRender(Stage):
         # episode (a v38 ProRes .mov) is left untouched; a finished lossless master is reused, not re-rendered.
         master = ctx.root("prores") / f"{ctx.episode.code}-stack-master.mkv"
         reuse = master.exists() and not params.get("replace_existing_master")
+        set_aside = None
+        if reuse:
+            # A master whose frame count is not the episode's is the file of a render that was stopped before
+            # renders went through a temporary file (Flex S02E07 2026-11-30: cancelled at close, 7,685 of 83,132
+            # frames, and every later run failed on it). A complete one is reused; anything else is moved aside
+            # (kept, never deleted) and rendered again.
+            whole = {int(m.require("stack.frames"))}
+            try:
+                count = len(ctx.tool("ffmpeg").packet_index(master)["pts"])
+            except Exception:                                  # unreadable: certainly not a finished master
+                count = -1
+            pad_count = strip_timecode_pads(project.read_text(encoding="utf-8")).count
+            if count not in whole | {next(iter(whole)) - pad_count, next(iter(whole)) + pad_count}:
+                set_aside = master.with_name(master.stem + ".previous-attempt" + master.suffix)
+                reuse = False
         if master.exists() and params.get("replace_existing_master"):
             raise GateError(f"{master} exists; move it aside before re-rendering (fstk never overwrites a master)")
         render_project = ctx.root("stack") / f"{project.stem}-lossless.orcprj"
@@ -294,14 +310,17 @@ class StackRender(Stage):
         elif pads.count:
             space = SpaceNeed("prores", master.stat().st_size / 2**30,
                               "the existing master is copied once without its time-code PAD frames")
+        master_note = (f" (the unfinished {master.name} of a stopped render is moved aside first)"
+                       if set_aside is not None else "")
         return StepPlan(self.id, params, inputs=[project], outputs=[master, report], space=space,
                         summary=(f"reuse the lossless master {master.name}"
                                  + (f" without its {pads.count} time-code PAD frames" if pads.count else "")
-                                 if reuse else f"render {project.name} → {master.name} (FFV1)"),
+                                 if reuse else f"render {project.name} → {master.name} (FFV1){master_note}"),
                         data={"project": str(project), "render_project": str(render_project), "master": str(master),
                               "report": str(report), "frames": frames, "recorded_frames": recorded,
                               "pad_positions": list(pads.master_positions),
-                              "groups": m.get("stack.pressing_groups"), "reuse": reuse})
+                              "groups": m.get("stack.pressing_groups"), "reuse": reuse,
+                              "set_aside": str(set_aside) if set_aside else ""})
 
     def run(self, ctx, plan):
         orc, ff = ctx.tool("orc"), ctx.tool("ffmpeg")
@@ -357,12 +376,27 @@ class StackRender(Stage):
             res_desc, exit_code = "reused existing master", None
         else:
             render = Path(d["render_project"])
-            atomic_write_bytes(render, lossless_render_project(stripped.text, master).encode())
+            if d.get("set_aside") and master.exists():
+                aside = Path(d["set_aside"])
+                n = 2
+                while aside.exists():
+                    aside = master.with_name(f"{master.stem}.previous-attempt-{n}{master.suffix}")
+                    n += 1
+                os.replace(master, aside)
+                ctx.report(None, f"moved the unfinished {master.name} aside as {aside.name}")
+            # Orc writes into a temporary file, renamed to the master only once its frames are proven: a render
+            # stopped half way never leaves a file under the master's name.
+            final_master = master
+            master = master.with_name(master.stem + ".partial" + master.suffix)
+            master.unlink(missing_ok=True)                    # a stopped earlier render's: never part of anything
+            tmp_render = render.with_name(render.stem + ".partial.orcprj")
+            atomic_write_bytes(tmp_render, lossless_render_project(stripped.text, master).encode())
+            render_target = tmp_render
             master.parent.mkdir(parents=True, exist_ok=True)
             ctx.report(None, f"Orc render of {len(labels)} captures (lossless FFV1)")
             from fstk.tools.progress_lines import LineProgress
 
-            res, text = orc.process_project(render, cancel=ctx.cancel,
+            res, text = orc.process_project(render_target, cancel=ctx.cancel,
                                             on_line=LineProgress(ctx.report, total_frames=int(d["frames"]), span=0.88,
                                                                  label="Orc render"))
             ctx.check_cancel()
@@ -380,6 +414,11 @@ class StackRender(Stage):
                     f"stack master is {codec!r}, not lossless ({', '.join(LOSSLESS_MASTER_CODECS)}): every later picture "
                     "step reads it, so a lossy master would put a second lossy generation before the final encode")
             res_desc, exit_code = res.describe(), res.returncode
+            if evidence["ok"]:
+                os.replace(master, final_master)
+                atomic_write_bytes(render, lossless_render_project(stripped.text, final_master).encode())
+                tmp_render.unlink(missing_ok=True)
+            master = final_master
         atomic_write_json(d["report"], {
             "schema": "fstk-stack-render-v1", "created_utc": utc_now_iso(), "episode": str(ctx.episode),
             "orc_exit_code": exit_code, "orc": res_desc, "project": str(project), "master": str(master),

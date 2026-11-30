@@ -76,9 +76,13 @@ def test_picker_local_folder_and_main_window_integration(services, qtbot, tmp_pa
     w.select_episode("VOY:S01E01")
     assert w.episode == "VOY:S01E01"
     plan_path = services.write_intake_plan("VOY:S01E01", include_stack_reference=False)
-    w.start_plan(str(plan_path))
-    qtbot.waitUntil(lambda: w.thread is None, timeout=15000)
-    assert "inventory=passed" in w.log.toPlainText()
+    w.start_plan(str(plan_path))                                  # through the queue (ADR 0009)
+    store = w.queue_runner.store
+    qtbot.waitUntil(lambda: not w.queue_runner.busy() and all(i.status not in ("queued", "running", "held")
+                                                              for i in store.items), timeout=15000)
+    job = services.current_job("VOY:S01E01")
+    assert services.job_state("VOY:S01E01", job)["steps"]["inventory"]["status"] == "passed"
+    assert "step-passed inventory" in w.log.toPlainText()
     dlg2 = EpisodePicker(services, actor="op")
     qtbot.addWidget(dlg2)
     dlg2.only_local.setChecked(True)

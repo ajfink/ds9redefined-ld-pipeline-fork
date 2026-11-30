@@ -381,21 +381,35 @@ class Services:
         return [(job, label) for _c, job, label in out]
 
     def run_blocker(self, episode: str | EpisodeId) -> str:
-        """Why a new run of this episode must not start now ('' if it may): a job of it is running (here, in another
-        window or on another computer) or an item for it waits in the queue. Two jobs of one episode would race on
-        the same files (Flex 2026-11-30: Run to delivery was pressed while the queue was 66 % through its encode)."""
-        from fstk.workflow.queue import QUEUED, RUNNING
+        """Why a new run of this episode is not started now ('' if it may be): it is already in this machine's queue
+        (named by its place and step, ADR 0009), or another process here runs a job of it (an older window)."""
+        from fstk.workflow.queue import HELD, QUEUED, RUNNING
         from fstk.workspace.removal import running_jobs
 
         ep = episode if isinstance(episode, EpisodeId) else EpisodeId.parse(str(episode))
-        running = running_jobs(self.profile, ep)
-        if running:
-            return f"{ep} is already being worked on: {'; '.join(running)}. Wait for it to finish, or cancel it first."
         item = self.queue_item(ep)
-        if item is not None and item.status in (RUNNING, QUEUED):
-            return (f"{ep} already has a {item.kind} in the queue ({'running' if item.status == RUNNING else 'waiting'})."
-                    " Wait for it, or remove it from the queue first.")
+        if item is not None and item.status in (RUNNING, QUEUED, HELD):
+            return self.describe_queue_item(item)
+        mine = os.getpid()
+        others = [r for r in running_jobs(self.profile, ep) if f"pid {mine}" not in r]
+        if others:
+            return (f"{ep} is being run by another FromStunToKill window or program: {'; '.join(others)}. Wait for it "
+                    "to finish, or stop it there first.")
         return ""
+
+    def describe_queue_item(self, item) -> str:
+        """"DS9:S02E05 is in the queue: delivery, running (step: qc), place 1 of 3. …"."""
+        from fstk.workflow.queue import RUNNING
+
+        store = self.queue_store()
+        open_items = [i for i in store.items if i.status in ("queued", "running", "held")]
+        place = next((n for n, i in enumerate(open_items, start=1) if i.id == item.id), None)
+        what = {"intake": "intake", "delivery": "delivery", "reencode": "re-encode"}.get(item.kind, "work")
+        state = "running" + (f" ({item.step})" if item.step else "") if item.status == RUNNING else (
+            "waiting for an earlier item" if item.status == "held" else "waiting its turn")
+        where = f", place {place} of {len(open_items)}" if place else ""
+        return (f"{item.episode} is already in the queue: {what}, {state}{where}. Its progress is on the Progress "
+                "tab; pause, stop or move it on the Queue tab.")
 
     def queue_item(self, episode: str | EpisodeId):
         """The queue item that speaks for this episode now, or None.
@@ -448,7 +462,9 @@ class Services:
                 states.append((self.job_state(episode, job), job))
         if not states:
             return "not started", "quiet"
-        state, job = max(states, key=lambda x: x[0].get("created_utc", ""))
+        current = self.current_job(episode)
+        state, job = next(((s, j) for s, j in states if j == current), None) or \
+            max(states, key=lambda x: x[0].get("created_utc", ""))
         steps = state.get("steps") or {}
         if self.job_runner(episode, job):
             return "running", "busy"
@@ -833,7 +849,16 @@ class Services:
             return self.write_delivery_plan(episode)
         if kind == "reencode":
             return self.write_reencode_plan(episode)
+        if kind == "run":
+            raise FstkError("the plan this work was started with is gone; start it again from the episode view")
         raise FstkError(f"unknown queue task {kind!r}")
+
+    def enqueue_plan(self, plan_path: str | Path):
+        """Put a written plan in the queue (every run goes through it, ADR 0009). Returns (item, new)."""
+        from fstk.workflow.engine import load_plan
+
+        plan = load_plan(plan_path)
+        return self.queue_store().add_plan(str(EpisodeId.parse(plan["episode"])), plan_path, plan["job"])
 
     def queue_runner(self, *, actor: str):
         from fstk.workflow.queue import QueueRunner
@@ -1125,6 +1150,27 @@ class Services:
                 + (f" (pid {pid})" if pid else "") + ", so its steps cannot be changed from here. Use the Refresh icon "
                 "in that window, or close it (or wait for it to finish) and try again.") from exc
 
+    def current_job(self, episode: str | EpisodeId) -> str | None:
+        """The job that speaks for the episode now, which the Progress tab, the run picker and the episode list all
+        show: the job the queue is running; else one a live process here is running (another window); else the job a
+        waiting or stopped queue item will carry on; else the newest. (Flex 2026-11-30: the tab showed a dead job
+        started in the window while the queue ran another job of the same episode.)"""
+        from fstk.workflow.queue import RUNNING
+
+        jobs = self.jobs(episode)
+        if not jobs:
+            return None
+        item = self.queue_item(episode)
+        if item is not None and item.status == RUNNING and item.job in jobs:
+            return item.job
+        for job in jobs:
+            if self.job_runner(episode, job):
+                return job
+        if item is not None and item.job in jobs:
+            return item.job
+        runs = self.runs(episode)
+        return runs[0][0] if runs else jobs[-1]
+
     def job_runner(self, episode: str | EpisodeId, job: str) -> int | None:
         """pid of a live process on this machine that is running ``job`` (its lock is held), else None."""
         from fstk.core.fsio import read_lock
@@ -1204,6 +1250,32 @@ class Services:
         from fstk.workflow.progress import Timings
 
         return Timings(self.profile.data_root / "timings.json")
+
+    # ---------------------------------------------------------------- start-up
+    #: lock files the app takes while it works; each names the process that holds it
+    LOCK_NAMES = (".job.lock", ".episode-run.lock", ".manifest.lock", "queue-runner.lock")
+
+    def sweep_stale_locks(self) -> list[str]:
+        """Remove the locks of this machine whose process is gone (the app was closed hard, crashed, or the PC
+        restarted), so a restarted app carries on instead of refusing work nothing holds. A lock whose owner is
+        alive, or cannot be judged (another computer's, unreadable), is left alone. Returns what was removed."""
+        from fstk.core.fsio import read_lock
+
+        removed: list[str] = []
+        root = Path(self.profile.data_root)
+        if not root.is_dir():
+            return removed
+        for name in self.LOCK_NAMES:
+            for path in root.rglob(name):
+                info = read_lock(path)
+                if info is None or info.local_process_alive is not False:
+                    continue
+                try:
+                    path.unlink()
+                except OSError:
+                    continue
+                removed.append(f"{path} (pid {info.pid}, since {info.started_utc}, {info.purpose})")
+        return removed
 
     # ---------------------------------------------------------------- machines (shared workspace)
     def publish_machine_status(self, running: list, queued: list) -> bool:

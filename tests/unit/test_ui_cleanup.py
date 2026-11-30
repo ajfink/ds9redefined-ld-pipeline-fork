@@ -324,14 +324,14 @@ def test_the_opening_pack_result_is_handled_on_the_window_thread(services, qtbot
     w._pack_end()
 
 
-def test_a_second_run_of_an_episode_is_refused_while_the_queue_or_a_lock_has_it(services):  # noqa: F811
+def test_a_second_run_of_an_episode_is_refused_while_the_queue_or_a_lock_has_it(services, monkeypatch):  # noqa: F811
     from fstk.workflow.queue import QUEUED
 
     assert services.run_blocker(EP) == ""
     store = services.queue_store()
     store.add(str(EP), "delivery")
     assert any(i.status == QUEUED for i in store.items)
-    assert "already has a delivery in the queue" in services.run_blocker(EP)
+    assert "is already in the queue: delivery, waiting its turn, place 1 of 1" in services.run_blocker(EP)
     # a job of the episode whose lock a live process holds (another window, or the queue in this process)
     store.remove(next(i.id for i in store.items))
     jobdir = services.workspace(EP).job_dir("delivery-x")
@@ -344,7 +344,9 @@ def test_a_second_run_of_an_episode_is_refused_while_the_queue_or_a_lock_has_it(
 
     (jobdir / ".job.lock").write_text(f"pid={os.getpid()} host={socket.gethostname()} started_utc={utc_now_iso()} "
                                       f"purpose=job:delivery-x ptime={process_start_time():.3f}\n")
-    assert "already being worked on" in services.run_blocker(EP)
+    assert services.run_blocker(EP) == ""              # this process's own lock: its queue item speaks for it
+    monkeypatch.setattr("fstk.ui.services.os.getpid", lambda: 1)   # the lock is another program's
+    assert "being run by another FromStunToKill window or program" in services.run_blocker(EP)
 
 
 def test_show_in_folder_on_windows_quotes_only_the_path(tmp_path):

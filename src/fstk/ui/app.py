@@ -121,6 +121,11 @@ class PlanWorker(QObject):
             self.failed.emit(f"internal error: {exc!r}")
 
 
+#: Background threads that must outlive the window that started them (a closed window must not destroy a running
+#: QThread); each ends by itself when its work is done.
+_BACKGROUND: list[tuple[QThread, QObject]] = []
+
+
 class CatalogRefreshWorker(QObject):
     """Owner decision: re-check the Archive catalog when the snapshot is more than 30 days old."""
 
@@ -361,6 +366,7 @@ class MainWindow(QMainWindow):
         self.queue_panel.bridge.changed.connect(self._queue_changed)
         self.queue_panel.bridge.finished.connect(self._queue_finished)
         self.queue_panel.bridge.idle.connect(self._queue_idle)
+        self.queue_panel.bridge.event.connect(self._queue_event)
         from fstk.ui.machines_view import MachinesView
 
         self.machines_view = MachinesView(self.services.machines, problem=lambda: self.services.shared_problem)
@@ -369,6 +375,7 @@ class MainWindow(QMainWindow):
         self.tabs.currentChanged.connect(
             lambda i: self.tabs.widget(i) is self.queue_panel and self.machines_view.refresh())
         self.tabs.addTab(self.details, "Details")
+        QTimer.singleShot(0, self.sweep_stale_locks)         # before the queue resumes (3 s)
         if self.queue_runner.running and any(i.status in ("queued", "held") for i in self.queue_runner.store.items):
             QTimer.singleShot(3000, self._resume_queue)
         QTimer.singleShot(1500, self._check_volumes)
@@ -685,6 +692,41 @@ class MainWindow(QMainWindow):
             self.tick.stop()
         if episode == self.episode and self.thread is None:
             self.show_episode(episode)                  # its final state, and Restart is offered again
+        self._announce_queue_end(episode)
+
+    def _announce_queue_end(self, episode: str) -> None:
+        """A queue run of the episode on screen ended: the same banner a run in the window gave (waiting for you,
+        stopped at a step, or finished with the final file)."""
+        if episode != self.episode:
+            return
+        job = self.services.current_job(episode)
+        if not job:
+            return
+        try:
+            state = self.services.job_state(episode, job)
+        except (OSError, ValueError, FstkError):
+            return
+        steps = state.get("steps") or {}
+        waiting = [s for s, st in steps.items() if st.get("status") == "awaiting-review"]
+        failed = [s for s in worst_first(list(steps), lambda k: steps[k].get("status"))
+                  if steps[s].get("status") in ("failed", "blocked")]
+        if waiting:
+            self.set_banner(f"Waiting for you: {', '.join(self._name_of(w) for w in waiting)} — look at it and "
+                            "decide.", "warn", [("Review now", self.open_first_review)], kind="needs")
+            self.tabs.setCurrentWidget(self.review_page)
+        elif failed:
+            issue = "; ".join(steps[failed[0]].get("issues") or []).split("; see ")[0][:160]
+            self.set_banner(f"Stopped: {self._name_of(failed[0])} {STATUS_WORDS[steps[failed[0]]['status']]}"
+                            + (f": {issue}" if issue else "."), "bad", kind="needs")
+        elif steps and all(st.get("status") == "passed" for st in steps.values()):
+            final = self.services.final_file(episode) if any(
+                st.get("stage") == "remux" for st in steps.values()) else None
+            if final is not None and final.is_file():
+                self.append_log(f"final output: {final}")
+                self.set_banner(f"Finished: all {len(steps)} steps are done. Final output: {final.name}", "good",
+                                [("Show in folder", lambda p=final: self.reveal_file(p))])
+            else:
+                self.set_banner(f"Finished: all {len(steps)} steps are done.", "good")
 
     def _queue_idle(self) -> None:
         for i in range(self.episodes.count()):
@@ -1287,60 +1329,29 @@ class MainWindow(QMainWindow):
 
     def run_intake(self) -> None:
         LOG.info("action run-intake episode=%s", self.episode)
-        if not self.episode:
-            QMessageBox.information(self, "Select an episode", "Pick an episode in the list on the left first.")
-            return
-        if self.thread is not None:
-            if self.run_episode in (None, self.episode):
-                QMessageBox.information(self, "A run is going on",
-                                        "Wait for the current run to end, or select a different episode.")
-                return
-            self._queue_intake_beside_run(self.episode)
-            return
-        blocker = self.services.run_blocker(self.episode)
-        if blocker:
-            QMessageBox.information(self, "Already running", blocker)
-            return
-        try:
-            path = self.services.write_intake_plan(self.episode)
-        except FstkError as exc:
-            QMessageBox.warning(self, "Cannot plan intake", str(exc))
-            return
-        self.start_plan(str(path))
-
-    def _queue_intake_beside_run(self, episode: str) -> None:
-        """Start this episode's intake beside the run in this window. The queue runs it, so one heavy job still
-        goes at a time and one episode is never run twice at once; its download can start meanwhile."""
-        store = self.queue_runner.store
-        try:
-            store.add(episode, "intake")
-        except FstkError as exc:
-            QMessageBox.information(self, "Intake not started", str(exc))
-            return
-        if self.queue_runner.running:                   # another window already runs the queue; it will pick this up
-            self.append_log(f"{episode} intake added to the queue: it starts beside the current run")
-        else:
-            try:
-                self.queue_runner.start()
-            except FstkError as exc:                    # another window runs the queue but has not synced the flag
-                self.append_log(f"{episode} intake queued; the window running the queue starts it: {exc}")
-            else:
-                self.append_log(f"{episode} intake added to the queue: it starts beside the current run")
-        self.queue_panel.refresh()
+        self._run_episode_work("intake", self.services.write_intake_plan, "Cannot plan intake")
 
     def run_delivery(self) -> None:
         LOG.info("action run-delivery episode=%s", self.episode)
+        self._run_episode_work("delivery", self.services.write_delivery_plan, "Cannot plan delivery")
+
+    def _run_episode_work(self, kind: str, write_plan, cannot: str) -> None:
+        """Run intake / Run to delivery: the work takes its place in the queue (ADR 0009). An episode already in the
+        queue is not added twice: the message says where it is, and its progress is shown."""
         if not self.episode:
             QMessageBox.information(self, "Select an episode", "Pick an episode in the list on the left first.")
             return
         blocker = self.services.run_blocker(self.episode)
         if blocker:
-            QMessageBox.information(self, "Already running", blocker)
+            self.show_episode(self.episode)
+            self.tabs.setCurrentWidget(self.progress_panel)
+            QMessageBox.information(self, "Already in the queue" if "in the queue" in blocker else "Already running",
+                                    blocker)
             return
         try:
-            path = self.services.write_delivery_plan(self.episode)
+            path = write_plan(self.episode)
         except FstkError as exc:
-            QMessageBox.warning(self, "Cannot plan delivery", str(exc))
+            QMessageBox.warning(self, cannot, str(exc))
             return
         self.start_plan(str(path))
 
@@ -1351,45 +1362,65 @@ class MainWindow(QMainWindow):
             self.start_plan(path)
 
     def start_plan(self, path: str) -> bool:
-        """Run a plan now; while another run is going, queue it (it starts when that run ends). True if started."""
-        if self.thread is not None:
-            if path != self._running_plan and path not in self._queued_plans:
-                self._queued_plans.append(path)
-                self.append_log(f"queued {path}: it starts when the current run ends")
+        """Every run goes through the queue (ADR 0009): the plan takes its place there and starts at once when the
+        queue has room, otherwise when its turn comes. The episode's Progress tab follows it either way. True if it
+        starts now."""
+        from fstk.workflow.queue import RUNNING
+
+        try:
+            item, new = self.services.enqueue_plan(path)
+        except FstkError as exc:
+            QMessageBox.warning(self, "Cannot start", str(exc))
             return False
-        self._running_plan = path
-        self._begin_progress(path)
-        self.thread = QThread(self)
-        self.worker = PlanWorker(self.services, path, self.actor)
-        self.worker.moveToThread(self.thread)
-        self.thread.started.connect(self.worker.run)
-        self.worker.event.connect(self.on_event)
-        self.worker.finished.connect(self.on_finished)
-        self.worker.failed.connect(self.on_failed)
-        self.set_run_enabled(False)
-        self.progress_panel.set_running(True)
-        if self.banner.kind == "needs":
-            self.banner.setVisible(False)
-        self.append_log(f"running {path}")
-        self.thread.start()
-        self.update_progress()
-        return True
+        runner = self.queue_runner
+        if not runner.running:
+            try:
+                runner.start()
+            except FstkError as exc:                    # another window runs this queue: it picks the item up
+                self.append_log(f"{item.episode}: queued; the window running the queue starts it ({exc})")
+        store = runner.store
+        busy = [i for i in store.items if i.status == RUNNING and i.id != item.id]
+        now = item.status == RUNNING or (len(busy) < runner.max_active and not any(
+            i.episode == item.episode or (item.group and i.group == item.group) for i in busy))
+        if not new:
+            self.append_log(self.services.describe_queue_item(item))
+        elif now:
+            self.append_log(f"{item.episode}: {path} started (through the queue)")
+        else:
+            doing = ", ".join(f"{i.episode} {i.kind}" for i in busy) or "earlier items"
+            self.append_log(f"{item.episode}: queued; it starts when {doing} leaves room (Queue tab)")
+            self.set_banner(f"{item.episode} is queued: it starts when {doing} leaves room. Its place is on the Queue "
+                            "tab.", "info")
+        self.queue_panel.refresh()
+        if item.episode != self.episode:
+            self.select_episode(item.episode)
+        elif self.episode:
+            self.show_episode(self.episode)
+        self.tabs.setCurrentWidget(self.progress_panel)
+        self.tick.start()
+        return now
 
     def check_catalog_age(self) -> None:
         if self.catalog_thread is not None:
             return
-        self.catalog_thread = QThread(self)
+        # The thread is not the window's: a window closed while the Archive answers slowly must not destroy a
+        # running thread (Qt aborts: "QThread: Destroyed while thread is still running"). It ends itself when the
+        # check is done, and is kept alive until then.
+        self.catalog_thread = QThread()
         self.catalog_worker = CatalogRefreshWorker(self.services)
         self.catalog_worker.moveToThread(self.catalog_thread)
         self.catalog_thread.started.connect(self.catalog_worker.run)
+        self.catalog_worker.done.connect(self.catalog_thread.quit)
+        self.catalog_worker.failed.connect(self.catalog_thread.quit)
         self.catalog_worker.done.connect(self._catalog_done)
         self.catalog_worker.failed.connect(self._catalog_failed)
+        _BACKGROUND.append((self.catalog_thread, self.catalog_worker))
         self.catalog_thread.start()
 
     def _catalog_end(self) -> None:
         if self.catalog_thread:
             self.catalog_thread.quit()
-            self.catalog_thread.wait()
+            self.catalog_thread.wait(5000)
         self.catalog_thread = None
 
     @Slot(str)
@@ -1486,6 +1517,18 @@ class MainWindow(QMainWindow):
         box.setInformativeText("Open Settings → Folders to pick a drive with more room. This message is shown once "
                                "per folder; the same advice stays in Settings → Folders.")
         box.exec()
+
+    def sweep_stale_locks(self) -> list[str]:
+        """Remove locks left by a closed or crashed app (nothing holds them), saying which in the log."""
+        try:
+            removed = self.services.sweep_stale_locks()
+        except Exception:
+            LOG.exception("stale lock sweep")
+            return []
+        for lock in removed:
+            LOG.warning("removed a stale lock: %s", lock)
+            self.append_log(f"removed a lock left by a closed app: {lock}")
+        return removed
 
     def _resume_queue(self) -> None:
         """The queue was running when the app last closed: carry on with what is waiting."""
@@ -1593,15 +1636,35 @@ class MainWindow(QMainWindow):
             LOG.warning("run did not stop within 120 s; closing anyway (saved state is kept)")
         event.accept()
 
-    def cancel_run(self) -> None:
+    def _shown_engine(self):
+        """The engine of the run the Progress tab shows: this window's own, or the queue's for this episode."""
         if self.worker and self.worker.engine:
-            self.worker.engine.cancel.set()
-            self.worker.engine.resume()                  # a paused run must wake up to cancel
+            return self.worker.engine
+        item = self._live_queue_item(self.episode)
+        if item is None:
+            return None
+        entry = self.queue_runner.active.get(item.id)
+        return entry[1] if entry else None
+
+    def _live_queue_item(self, episode: str | None):
+        """The queue item running this episode in this window's queue, else None."""
+        from fstk.workflow.queue import RUNNING
+
+        if not episode:
+            return None
+        item = next((i for i in self.queue_runner.store.items if i.episode == episode and i.status == RUNNING), None)
+        return item if item is not None and item.id in self.queue_runner.active else None
+
+    def cancel_run(self) -> None:
+        engine = self._shown_engine()
+        if engine is not None:
+            engine.cancel.set()
+            engine.resume()                              # a paused run must wake up to cancel
         self.append_log("cancel requested")
 
     def toggle_pause(self) -> None:
         LOG.info("action pause-toggle")
-        engine = self.worker.engine if self.worker else None
+        engine = self._shown_engine()
         if engine is None:
             return
         from fstk.tools.process import PAUSE
@@ -1799,15 +1862,52 @@ class MainWindow(QMainWindow):
             view.note = note                               # kept by every refresh of the panel
             self.progress_panel.set_tracker(view)
             return
+        live_item = self._live_queue_item(episode)
+        live_tracker = self.queue_runner.trackers.get(live_item.id) if live_item is not None else None
+        if live_tracker is not None and (self._picked_job is None or self._picked_job == live_item.job):
+            # the queue runs this episode in this window: its own tracker is the live truth, from the first moment
+            from fstk.tools.process import PAUSE
+
+            runs = self.services.runs(episode)
+            if runs:
+                self.progress_panel.set_runs([(j, label + (" · running in the queue" if j == live_item.job else ""))
+                                              for j, label in runs], live_item.job)
+            self.watch.stop()
+            self.progress_panel.allow_restart = False
+            self.tracker = live_tracker
+            self.progress_panel.set_tracker(live_tracker)
+            self.progress_panel.set_running(True, paused=PAUSE.is_paused)
+            self.progress_panel.detail.setText(f"running in the queue ({live_item.kind})")
+            return
         runs = self.services.runs(episode)
         if not runs:
             self.progress_panel.set_runs([], None)
-            self.progress_panel.set_tracker(None)
+            waiting = self.services.queue_item(episode)
+            plan = None
+            if waiting is not None and waiting.plan and Path(waiting.plan).is_file():
+                with contextlib.suppress(FstkError, OSError, ValueError):
+                    from fstk.workflow.engine import load_plan
+
+                    plan = load_plan(waiting.plan)
+            if plan is None:
+                self.progress_panel.set_tracker(None)
+                return
+            view = ProgressTracker(plan, timings=self.services.timings())   # its steps, before it starts
+            view.note = "waiting in the queue" if waiting.status != "running" else "starting in the queue"
+            self.tracker = view
+            self.progress_panel.set_tracker(view)
             return
         jobs = [j for j, _label in runs]
         if self._picked_job not in jobs:
             self._picked_job = None
-        job = self._picked_job or jobs[0]
+        current = self.services.current_job(episode)
+        current = current if current in jobs else jobs[0]
+        job = self._picked_job or current
+        queued_item = self.services.queue_item(episode)
+        if queued_item is not None and queued_item.job:
+            mark = {"running": " · running in the queue", "queued": " · next in the queue",
+                    "held": " · waiting in the queue"}.get(queued_item.status, " · in the queue")
+            runs = [(j, label + (mark if j == queued_item.job else "")) for j, label in runs]
         self.progress_panel.set_runs(runs, job)
         state = self.services.job_state(episode, job)
         queued = self.services.queue_item(episode)
@@ -1815,8 +1915,10 @@ class MainWindow(QMainWindow):
         live_queue = self.queue_runner.trackers.get(queued.id) if in_queue else None
         if live_queue is not None:
             # the queue runs it in this process: its own tracker is the live truth (steps, %, messages)
+            from fstk.tools.process import PAUSE
+
             self.watch.stop()
-            self.progress_panel.set_running(False)       # Pause/Cancel belong to the Queue tab's item
+            self.progress_panel.set_running(True, paused=PAUSE.is_paused)   # Pause/Cancel drive the queue's run
             self.progress_panel.allow_restart = False
             self.tracker = live_queue
             self.progress_panel.set_tracker(live_queue)
@@ -1837,7 +1939,7 @@ class MainWindow(QMainWindow):
                 self.progress_panel.detail.setText("running")
         else:
             self.watch.stop()
-        self.progress_panel.allow_restart = not live and job == jobs[0]
+        self.progress_panel.allow_restart = not live and job == current
         plan = self.services.job_plan(episode, job)
         if plan:
             view = ProgressTracker(plan, timings=self.services.timings())
@@ -1856,7 +1958,7 @@ class MainWindow(QMainWindow):
         if self.thread is not None or not self.episode:
             return
         runs = [j for j, _ in self.services.runs(self.episode)]
-        self._picked_job = None if (not runs or job == runs[0]) else job
+        self._picked_job = None if (not runs or job == self.services.current_job(self.episode)) else job
         self.show_episode(self.episode)
 
     def _step_state(self, step_id: str) -> tuple[str, dict]:
@@ -1889,21 +1991,23 @@ class MainWindow(QMainWindow):
 
     def update_progress(self) -> None:
         shown = self.progress_panel.refresh()
-        snap = self.tracker.snapshot() if self.thread is not None and self.tracker is not None else shown
+        queue_live = self.thread is None and self._live_queue_item(self.episode) is not None
+        live = self.thread is not None or queue_live
+        snap = self.tracker.snapshot() if live and self.tracker is not None else shown
         if snap is None:
             return
         run_ep = self.run_episode or self.episode or ""
         name = (f"{run_ep.split(':')[-1]} — {snap.overall:.0%} — "
-                f"{snap.headline(self.progress_panel.step_label)}") if self.thread else ""
+                f"{snap.headline(self.progress_panel.step_label)}") if live else ""
         self.setWindowTitle(f"{name} · FromStunToKill" if name else f"FromStunToKill — {self.services.profile.machine}")
-        self._taskbar_update(snap)
+        self._taskbar_update(snap, live)
 
-    def _taskbar_update(self, snap) -> None:
+    def _taskbar_update(self, snap, live: bool | None = None) -> None:
         from fstk.ui import taskbar
 
         if self._taskbar is None:
             self._taskbar = taskbar.TaskbarProgress(int(self.winId()))
-        if self.thread is None:
+        if not (self.thread is not None if live is None else live):
             self._taskbar.set(taskbar.NOPROGRESS)
         elif snap.paused:
             self._taskbar.set(taskbar.PAUSED, snap.overall)
@@ -1919,6 +2023,30 @@ class MainWindow(QMainWindow):
         self.tray.showMessage(title, text, QSystemTrayIcon.MessageIcon.Information, 15000)
 
     @Slot(dict)
+    @Slot(str, object)
+    def _queue_event(self, item_id: str, event: dict) -> None:
+        """A step event of a queue run (now every run): logged, notified and shown like a run of the window was.
+        The queue's own tracker already has it."""
+        kind = event.get("kind", "")
+        item = next((i for i in self.queue_runner.store.items if i.id == item_id), None)
+        ep = item.episode if item is not None else ""
+        if kind == "progress":
+            return                                       # the Progress tab shows these; the log keeps the steps
+        if kind == "step-passed" and ep == self.episode and self.progress_panel.tracker is self.tracker:
+            self.progress_panel.update_final_file()
+        name = self._name_of(event.get("step"))
+        short = ep.split(":")[-1]
+        if kind == "step-awaiting-review":
+            self.notify("Needs your review", f"{short}: {name} is ready for you")
+        elif kind in ("step-failed", "step-blocked"):
+            self.notify(f"{name} {STATUS_WORDS[kind.removeprefix('step-')]}",
+                        f"{short}: {'; '.join(event.get('issues') or [])}"[:200])
+        extra = event.get("issues") or event.get("detail") or ""
+        level = "error" if kind == "step-failed" else "warn" if kind in ("step-blocked", "step-stale") else "info"
+        self.append_log(f"{short} {kind} {event.get('step', '')} {extra}".strip(), level)
+        if ep == self.episode and kind != "verifying":
+            self.update_progress()
+
     def on_event(self, event: dict) -> None:
         if self.tracker is not None:
             self.tracker.on_event(event)

@@ -491,3 +491,39 @@ def test_stripping_its_own_project_does_not_make_the_step_stale(env):
     state = run(env, [step], "own-1", ffmpeg=ff, orc=FakeOrc())   # same job again: reused, not stale
     again = state["steps"]["render"]
     assert again["status"] == "passed" and again["finished_utc"] == first["finished_utc"], again
+
+
+class ShortMasterFF(FakeFF):
+    """The master on disk is the file of a render stopped part way (Flex S02E07: 7,685 of 83,132 frames)."""
+
+    def packet_index(self, path, cancel=None):
+        n = FRAMES // 10 if Path(path).name.endswith("stack-master.mkv") and not getattr(self, "rendered", False) \
+            else FRAMES
+        return {"pts": list(range(n)), "size": [1000] * n, "key": [True] * n, "time_base": "1/1000"}
+
+
+def test_a_failed_render_never_leaves_a_file_under_the_masters_name(env):
+    prof, ws, _ = env
+    state = run(env, [REF, RENDER], "f1", orc=FakeOrc(render_frames=999), ffmpeg=FakeFF())
+    assert state["steps"]["render"]["status"] == "failed"
+    master = prof.root("prores", EP) / "S01E20-stack-master.mkv"
+    assert not master.exists() and master.with_name("S01E20-stack-master.partial.mkv").exists()
+    state = run(env, [REF, RENDER], "f2", orc=FakeOrc(), ffmpeg=FakeFF())            # the next run renders afresh
+    assert state["steps"]["render"]["status"] == "passed", state["steps"]["render"].get("issues")
+    assert master.exists() and not master.with_name("S01E20-stack-master.partial.mkv").exists()
+    render = prof.root("stack", EP) / "stack-full-ds9-s01e20-lossless.orcprj"
+    assert "S01E20-stack-master.mkv" in render.read_text() and ".partial" not in render.read_text()
+    assert not render.with_name(render.stem + ".partial.orcprj").exists()
+
+
+def test_an_unfinished_master_from_a_stopped_render_is_moved_aside_and_rendered_again(env):
+    prof, ws, _ = env
+    run(env, [REF], "s0", orc=FakeOrc())
+    master = prof.root("prores", EP) / "S01E20-stack-master.mkv"
+    master.parent.mkdir(parents=True, exist_ok=True)
+    master.write_bytes(b"cut off")
+    state = run(env, [REF, RENDER], "s1", orc=FakeOrc(), ffmpeg=ShortMasterFF())
+    assert state["steps"]["render"]["status"] == "passed", state["steps"]["render"].get("issues")
+    aside = master.with_name("S01E20-stack-master.previous-attempt.mkv")
+    assert aside.read_bytes() == b"cut off" and master.read_bytes() != b"cut off"
+    assert ws.store.load().artifact("stack_master")["name"] == master.name
