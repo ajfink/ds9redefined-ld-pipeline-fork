@@ -120,6 +120,9 @@ def test_retime_places_dvd_51_and_subtitles_on_the_ld_timeline(env):
     assert abs(rmap["ld_fill_seconds"] - 15 / da.FPS) < 0.05
     ver = json.loads((prof.root("reports", EP) / "retime-audio-verification.json").read_text())
     assert ver["status"] == "PASS" and abs(ver["median_offset_ms"]) < 5
+    chart = prof.root("reports", EP) / "retime-audio-verification.png"
+    assert chart.is_file() and chart.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n" and ver["chart"] == chart.name
+    assert "follows the LD audio" in ver["review_summary"]
     five = FFmpeg("ffmpeg", "ffprobe").probe(prof.root("audio", EP) / m.artifact("retimed_51")["name"]).only("audio")
     assert five.raw["channels"] == 6 and int(five.raw["duration_ts"]) == round(FRAMES * 1001 / 24000 * 48000)
     srt = (prof.root("subs", EP) / m.artifact("retimed_srt")["name"]).read_text()

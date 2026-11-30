@@ -31,6 +31,7 @@ from fstk.core.fsio import atomic_write_bytes, atomic_write_json, read_json
 from fstk.core.hashing import sha256_file
 from fstk.core.timeutil import utc_now_iso, utc_stamp
 from fstk.media import dvd_audio as da
+from fstk.media.retime_chart import headline, render_chart
 from fstk.media.retime_map import build_map, retime_srt
 from fstk.media.retime_render import RATE, render_51
 from fstk.tools import process
@@ -93,6 +94,8 @@ class DvdRetime(Stage):
     writes = ("retime.srt_cues", "deliverable.mux_tracks", "deliverable.tracks")
     writes_artifacts = ("retimed_51", "retimed_srt", "retime_map")
     resource = "compute"
+    review = "retime-audio"
+    review_when = "only when the retimed 5.1 does not line up with the LD audio (the chart shows where)"
 
     def plan(self, ctx, params):
         m = ctx.manifest
@@ -104,10 +107,11 @@ class DvdRetime(Stage):
                  "verify": ctx.root("reports") / "retime-audio-verification.json"}
         if names["verify"].exists():
             names["verify"] = ctx.root("reports") / f"retime-audio-verification-{run}.json"
+        names["chart"] = names["verify"].with_suffix(".png")
         srt_src = ctx.artifact_path("srt_source", m) if m.artifact("srt_source") else None
         inputs = [ctx.artifact_path(k, m) for k in ("dvd", "ld_native", "ld_synced", "audio_timing_report")]
         return StepPlan(self.id, params, inputs=inputs + ([srt_src] if srt_src else []),
-                        outputs=[names["fiveone"], names["map"], names["verify"]],
+                        outputs=[names["fiveone"], names["map"], names["verify"], names["chart"]],
                         summary="map DVD→LD by audio, render 5.1, retime subtitles, self-check",
                         data={**{k: str(v) for k, v in names.items()}, "run": run,
                               "srt_source": str(srt_src) if srt_src else None,
@@ -181,7 +185,9 @@ class DvdRetime(Stage):
             edge_rows.append({"label": f"edit@{sw['out_s']:.1f}s", "expected_start_s": sw["out_s"],
                               "expected_end_s": sw["out_s"] + sw["ld_only_s"], "status": "PASS" if ok else "FAIL",
                               "before": before, "after": after, "switch": sw})
-        rows = [r for r in chunk_offsets(ld_out, five, times, chunk_s=VERIFY["chunk_s"]) if r["corr"] >= VERIFY["min_corr"]]
+        measured = chunk_offsets(ld_out, five, times, chunk_s=VERIFY["chunk_s"])
+        rows = [r for r in measured if r["corr"] >= VERIFY["min_corr"]]
+        skipped = [r["t_s"] for r in measured if r["corr"] < VERIFY["min_corr"]]
         offs = np.array([r["offset_ms"] for r in rows]) if rows else np.array([np.inf])
         median = float(np.median(offs))
         within = float(np.mean(np.abs(offs) <= VERIFY["within_ms"]))
@@ -190,13 +196,18 @@ class DvdRetime(Stage):
         verify = {"schema": "fstk-retime-verification-v1", "episode": str(ctx.episode), "status": "PASS" if ok else "FAIL",
                   "method": "retimed 5.1 downmix vs delivered LD audio, 10 s envelope correlation",
                   "thresholds": VERIFY, "chunks": rows, "median_offset_ms": median, "within_fraction": within,
-                  "gaps": edge_rows, "created_utc": utc_now_iso()}
+                  "gaps": edge_rows, "skipped_chunks": skipped, "created_utc": utc_now_iso()}
+        _tone, summary = headline(verify)
+        verify["review_summary"] = summary
+        verify["chart"] = Path(d["chart"]).name
         atomic_write_json(d["verify"], verify)
-        if not ok:
-            raise ArtifactError(f"retimed 5.1 does not line up with the LD audio (median {median:+.1f} ms, "
-                                f"{within:.0%} within {VERIFY['within_ms']:.0f} ms, "
-                                f"{sum(r['status'] != 'PASS' for r in edge_rows)} edit(s) failing); see {d['verify']}")
+        render_chart(verify, d["chart"])
+        # A mismatch is something to look at, not a reason to stop: the chart shows where, the person approves (the
+        # delivery's QC still lists the edits that did not line up) or rejects and the retime is run again.
         out = StepOutput(report=Path(d["verify"]))
+        out.needs_review = not ok
+        if not ok:
+            out.notes.append(summary)
         out.artifacts["retimed_51"] = {"root": "audio", "name": Path(d["fiveone"]).name}
         out.artifacts["retime_map"] = {"root": "reports", "name": Path(d["map"]).name}
         tracks = ["ld", "51"]
@@ -212,7 +223,7 @@ class DvdRetime(Stage):
     def verify(self, ctx, plan, output):
         rep = read_json(plan.data["verify"])
         r = output.data["render"]
-        issues = [] if rep.get("status") == "PASS" else ["verification report is not PASS"]
+        issues = [] if rep.get("status") in ("PASS", "FAIL") else ["verification report has no verdict"]
         if r["samples"] != r["target_samples"]:
             issues.append(f"5.1 has {r['samples']} samples; the output needs {r['target_samples']}")
         if r["samples"] != plan.data["frames"] * 1001 * RATE // 24000:

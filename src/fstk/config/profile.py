@@ -455,8 +455,10 @@ class Profile:
             return Path(value)
         raise ConfigError(f"unknown root {name!r}")
 
-    def downloads_dir(self, episode: EpisodeId) -> Path:
-        base = self.sources.get("downloads_root")
+    def downloads_dir(self, episode: EpisodeId, base: str | Path | None = None) -> Path:
+        """The folder this machine downloads the episode's captures to: under ``base`` (this episode's own choice)
+        or else under the profile's ``downloads_root``."""
+        base = base or self.sources.get("downloads_root")
         if not base:
             raise ConfigError("sources.downloads_root is not set in the machine profile: set it in Settings → Folders "
                               "to the folder that holds the LaserDisc capture folders (e.g. DS9-S01E20-LaserDisc-Copies), "
@@ -464,6 +466,14 @@ class Profile:
         name = self.downloads_template.format(series=episode.series, episode=episode.code,
                                               code=episode.code)
         return Path(base) / name
+
+    def episode_downloads(self, episode: EpisodeId, sources: dict | None) -> Path:
+        """Where one episode's captures are: a folder of captures it was pointed at, else a download folder under the
+        parent this episode chose (``downloads_base``), else under the profile's downloads root."""
+        sources = sources or {}
+        if sources.get("downloads_override"):
+            return Path(str(sources["downloads_override"]))
+        return self.downloads_dir(episode, sources.get("downloads_base") or None)
 
 
 def _is_absolute(path: Path | str, os_name: str) -> bool:

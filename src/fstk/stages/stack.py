@@ -52,8 +52,7 @@ MAX_REFERENCE_PASSES = 3
 
 
 def _downloads(ctx, manifest) -> Path:
-    override = manifest.doc["sources"].get("downloads_override")
-    return Path(override) if override else ctx.profile.downloads_dir(ctx.episode)
+    return ctx.profile.episode_downloads(ctx.episode, manifest.doc["sources"])
 
 
 def _capture_paths(ctx, manifest) -> dict[str, Path]:

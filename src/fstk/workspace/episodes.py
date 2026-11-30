@@ -75,9 +75,13 @@ def existing_for_catalog(profile, entry: CatalogEntry) -> EpisodeId | None:
 
 
 def create_from_catalog(profile, entry: CatalogEntry, *, actor: str, catalog_summary: dict | None = None,
-                        allow_parallel: bool = False, existing: str = "error") -> ManifestStore:
+                        allow_parallel: bool = False, existing: str = "error",
+                        downloads_base: str | Path | None = None) -> ManifestStore:
     """Add the catalog episode. ``existing`` as for ``create_from_local``: ``inherit`` keeps the project and points
-    it at this Archive item; ``replace`` deletes the project record (never media) and starts a new one."""
+    it at this Archive item; ``replace`` deletes the project record (never media) and starts a new one.
+
+    ``downloads_base`` is a folder this episode's captures download into (a folder named like every other capture
+    folder is made inside it), so one episode can go to a roomy drive without changing the app's downloads folder."""
     if not entry.selectable:
         raise FstkError(f"{entry.series}:{entry.code} cannot be started from the catalog: {entry.reason}")
     if existing not in ("error", "inherit", "replace"):
@@ -86,6 +90,7 @@ def create_from_catalog(profile, entry: CatalogEntry, *, actor: str, catalog_sum
     store = store_for(profile, ep)
     sources = {"captures": [], "archive_item": entry.identifier, "archive_url": entry.url,
                "title_source": "catalog capture filenames (unconfirmed)",
+               **({"downloads_base": str(downloads_base)} if downloads_base else {}),
                "catalog": {"identifier": entry.identifier, "capture_labels": list(entry.capture_labels),
                            "raw_efm_count": entry.raw_efm_count, "selected_bytes": entry.selected_bytes,
                            "warnings": list(entry.warnings),
@@ -97,6 +102,9 @@ def create_from_catalog(profile, entry: CatalogEntry, *, actor: str, catalog_sum
             kept = dict(m.doc.get("sources") or {})
             kept.update({k: sources[k] for k in ("archive_item", "archive_url", "catalog")})
             kept.pop("downloads_override", None)           # the Archive item, not an older local folder
+            kept.pop("downloads_base", None)
+            if downloads_base:
+                kept["downloads_base"] = str(downloads_base)
             m.set_sources(kept)
         return store
     if store.exists() and existing == "replace":

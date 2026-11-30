@@ -27,8 +27,7 @@ GIB = 1024 ** 3
 
 
 def downloads_folder(ctx, manifest) -> Path:
-    override = manifest.doc["sources"].get("downloads_override")
-    return Path(override) if override else ctx.profile.downloads_dir(ctx.episode)
+    return ctx.profile.episode_downloads(ctx.episode, manifest.doc["sources"])
 
 
 def _has_archive_item(ctx, manifest):

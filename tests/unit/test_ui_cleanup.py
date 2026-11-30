@@ -345,3 +345,24 @@ def test_a_second_run_of_an_episode_is_refused_while_the_queue_or_a_lock_has_it(
     (jobdir / ".job.lock").write_text(f"pid={os.getpid()} host={socket.gethostname()} started_utc={utc_now_iso()} "
                                       f"purpose=job:delivery-x ptime={process_start_time():.3f}\n")
     assert "already being worked on" in services.run_blocker(EP)
+
+
+def test_show_in_folder_on_windows_quotes_only_the_path(tmp_path):
+    from fstk.ui.reveal import reveal_command
+
+    f = tmp_path / "My Episode" / "S02E05 final.mkv"
+    f.parent.mkdir()
+    f.write_bytes(b"x")
+    program, args, native = reveal_command(f, "win32")
+    assert program == "explorer.exe" and args == []
+    assert native == f'/select,"{f!s}"'.replace("/", "\\", 0) or native.startswith('/select,"')
+    assert native.endswith('S02E05 final.mkv"')
+
+
+def test_show_in_folder_falls_back_to_the_nearest_folder_that_exists(tmp_path):
+    from fstk.ui.reveal import reveal_command
+
+    gone = tmp_path / "unplugged" / "deep" / "final.mkv"
+    program, args, _ = reveal_command(gone, "linux")
+    assert args == [str(tmp_path)]
+    assert reveal_command(gone, "darwin")[1] == [str(tmp_path)]

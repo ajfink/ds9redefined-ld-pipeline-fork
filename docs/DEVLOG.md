@@ -1873,3 +1873,23 @@ Progress tab for that episode showed an old/interrupted job. Two causes, both in
   equal scores were broken by time). The residual list is now spread evenly over the episode (`spread`), and
   `pick_moments` spreads equal-rank candidates over the episode.
 - Tests added for each. Suite 725 passed, 1 skipped.
+
+## CP91 — retime chart + review, per-episode download folder, Show-in-folder fix
+- **Retime verification you can look at.** `media/retime_chart.py` draws `retime-audio-verification[-run].png`: offset of the
+  retimed 5.1 from the LD audio along the episode (±20 ms band, median, every edit marked red/green, the stretches
+  just before/after an edit enlarged, out-of-scale dots pinned with their value) and, below, how alike the two sounds
+  were. A mismatch no longer fails the step: `dvd-retime` now has a `retime-audio` review (held only when the check
+  fails), with the chart and a plain summary (says when everything except the edit is fine). Downstream audio waits for
+  the approval, video steps run on, QC still lists the edits that did not line up. The retime takes about a minute, so
+  the review is waiting long before the multi-hour video steps finish (S02E08 failed twice with 5 h of video each).
+  The report now also lists `skipped_chunks` (too unlike to trust).
+- **Download folder per episode.** The catalog picker has "Download to…" / "Use the app's folder": the choice is stored
+  as `sources.downloads_base` on that episode only (`Profile.episode_downloads`: override > base > app root); intake,
+  stack, space gate and Remove follow it, Remove treats it as fstk's own download (the chosen-capture-folder rule is only
+  for folders the person pointed at). Shows free space and the episode's size. Existing project + "Keep" can change it.
+- **Show in folder (Windows).** `explorer /select,"path"` needs the quote around the path only; Qt quoted the whole
+  argument when the path had a space and Explorer fell back to Documents. `ui/reveal.py` passes native arguments, and falls
+  back to the nearest existing folder.
+- Proposal doc (not built): machine scheduling and Emissary.
+- Tests: chart/headline, retime PASS run writes the chart, download base (profile, project, removal, picker),
+  reveal command. Suite 734 passed.

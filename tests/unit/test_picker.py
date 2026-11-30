@@ -102,3 +102,24 @@ def test_local_folder_dialog_finds_episode_folders_below_a_share(tmp_path, qtbot
     qtbot.addWidget(dlg2)
     dlg2.scan()
     assert "cannot be reached" in dlg2.status.text()
+
+
+def test_picker_downloads_one_episode_to_its_own_folder(services, qtbot, tmp_path):
+    from fstk.ui.picker import EpisodePicker
+
+    dlg = EpisodePicker(services, actor="op")
+    qtbot.addWidget(dlg)
+    big = tmp_path / "bigdrive"
+    big.mkdir()
+    assert not dlg.dl_default.isEnabled()
+    dlg.search.setText("DS9 season 1 episode 20")
+    dlg.tree.setCurrentItem(_find(dlg.tree, "S01E20"))
+    dlg.set_download_base(str(big))
+    text = dlg.dl_label.text()
+    assert str(big) in text and "this episode only" in text and "918.5 GiB" in text and "free" in text
+    dlg.accept_selection()
+    sources = services.profile  # the app's folder is untouched
+    assert str(big) not in str(sources.sources.get("downloads_root"))
+    ep = services.episodes()[0]
+    manifest = services.profile.episode_state_dir(ep) / "manifest" / "manifest.json"
+    assert str(big) in manifest.read_text()

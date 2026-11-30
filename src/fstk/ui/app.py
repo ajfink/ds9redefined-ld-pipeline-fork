@@ -30,7 +30,7 @@ import time
 from pathlib import Path
 from typing import ClassVar
 
-from PySide6.QtCore import QDir, QObject, QProcess, Qt, QThread, QTimer, QUrl, Signal, Slot
+from PySide6.QtCore import QObject, QProcess, Qt, QThread, QTimer, QUrl, Signal, Slot
 from PySide6.QtGui import QAction, QDesktopServices, QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
@@ -763,6 +763,7 @@ class MainWindow(QMainWindow):
         self._needs_you(episode)
 
     REVIEW_NAMES: ClassVar[dict[str, str]] = {"dvd-alignment": "DVD alignment", "cadence-review": "Film cadence",
+                    "retime-audio": "Retimed 5.1 audio",
                     "delivery": "Delivery A/V check"}
 
     @Slot(int)
@@ -1939,14 +1940,10 @@ class MainWindow(QMainWindow):
 
     def reveal_file(self, path: Path) -> None:
         """Open the folder holding ``path``, with the file selected where the system can do that."""
-        import sys
+        from fstk.ui.reveal import reveal
 
-        if sys.platform == "win32":
-            QProcess.startDetached("explorer", [f"/select,{QDir.toNativeSeparators(str(path))}"])
-        elif sys.platform == "darwin":
-            QProcess.startDetached("open", ["-R", str(path)])
-        else:
-            QDesktopServices.openUrl(QUrl.fromLocalFile(str(path.parent)))
+        LOG.info("action reveal-file path=%s", path)
+        reveal(path)
 
     @Slot(str)
     def on_failed(self, message: str) -> None:

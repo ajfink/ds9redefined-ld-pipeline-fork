@@ -9,12 +9,15 @@ and an episode another machine handed to this one can be adopted here.
 """
 from __future__ import annotations
 
+from pathlib import Path
+
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDialog,
+    QFileDialog,
     QHBoxLayout,
     QHeaderView,
     QLabel,
@@ -78,6 +81,20 @@ class EpisodePicker(QDialog):
         self.local_btn.clicked.connect(self.from_local)
         close.clicked.connect(self.reject)
 
+        default_dl = str(self.services.profile.sources.get("downloads_root") or "")
+        self.dl_base = ""                                     # this episode's own choice ("" = the app's folder)
+        self.dl_label = QLabel()
+        self.dl_label.setWordWrap(True)
+        self.dl_choose = QPushButton("Download to…")
+        self.dl_choose.clicked.connect(self.choose_download_folder)
+        self.dl_default = QPushButton("Use the app's folder")
+        self.dl_default.clicked.connect(lambda: self.set_download_base(""))
+        self.dl_default_path = default_dl
+        dlrow = QHBoxLayout()
+        dlrow.addWidget(self.dl_label, 1)
+        dlrow.addWidget(self.dl_choose)
+        dlrow.addWidget(self.dl_default)
+        self.set_download_base("")
         from fstk.ui.tips import apply_tips
 
         apply_tips(self, {
@@ -90,6 +107,10 @@ class EpisodePicker(QDialog):
             "create_btn": "Create a workspace for the selected episode. Nothing is downloaded until intake runs, "
                           "and only after the free-space check.",
             "open_btn": "Open the existing workspace of the selected episode.",
+            "dl_choose": "Pick the folder this episode's captures are downloaded into (a folder named like the "
+                         "others is made inside it). Only this episode: the app's downloads folder in Settings "
+                         "does not change. The downloads are large; pick a drive with room.",
+            "dl_default": "Download this episode into the app's downloads folder again.",
             "local_btn": "Use captures you already have in a folder or on a network share, instead of downloading.",
             "adopt_btn": "Take over an episode another computer handed off (shared workspace).",
         })
@@ -112,6 +133,7 @@ class EpisodePicker(QDialog):
         layout = QVBoxLayout(self)
         layout.addLayout(top)
         layout.addWidget(split, 1)
+        layout.addLayout(dlrow)
         layout.addLayout(buttons)
         self.populate()
 
@@ -205,6 +227,7 @@ class EpisodePicker(QDialog):
                   "Creating a workspace downloads nothing; the intake plan checks live Archive",
                   "metadata, MD5s and free space before any transfer."]
         self.detail.setPlainText("\n".join(lines))
+        self.update_download_label()
 
     # ---------------------------------------------------------------- actions
     def accept_selection(self) -> None:
@@ -222,13 +245,45 @@ class EpisodePicker(QDialog):
                     existing = self.ask_existing(ep)
                     if not existing:
                         return
-                self.chosen = self.services.create_from_catalog(e, actor=self.actor, existing=existing)
+                self.chosen = self.services.create_from_catalog(e, actor=self.actor, existing=existing,
+                                                                downloads_base=self.dl_base)
             else:
                 return
         except FstkError as exc:
             QMessageBox.warning(self, "Cannot create workspace", str(exc))
             return
         self.accept()
+
+    # ------------------------------------------------------------ download folder
+    def choose_download_folder(self) -> None:
+        start = self.dl_base or self.dl_default_path
+        folder = QFileDialog.getExistingDirectory(self, "Download this episode's captures into", start)
+        if folder:
+            self.set_download_base(folder)
+
+    def set_download_base(self, folder: str) -> None:
+        self.dl_base = folder
+        self.dl_default.setEnabled(bool(folder))
+        self.update_download_label()
+
+    def update_download_label(self) -> None:
+        import shutil
+
+        where = self.dl_base or self.dl_default_path
+        if not where:
+            self.dl_label.setText("Download folder: not set. Choose one, or set the app's folder in Settings → Folders.")
+            return
+        probe = Path(where)
+        while not probe.exists() and probe.parent != probe:
+            probe = probe.parent
+        try:
+            free = f"{shutil.disk_usage(probe).free / 1024 ** 3:,.0f} GiB free there"
+        except OSError:
+            free = "free space unknown"
+        data = self.selected()
+        need = f", this episode needs {(data[0].selected_bytes or 0) / 1024 ** 3:.1f} GiB" if data else ""
+        kind = "this episode only" if self.dl_base else "the app's folder"
+        self.dl_label.setText(f"Download to: {where} ({kind}; {free}{need})")
 
     def adopt_selection(self) -> None:
         data = self.selected()

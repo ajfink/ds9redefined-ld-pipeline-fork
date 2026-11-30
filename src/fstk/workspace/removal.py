@@ -62,6 +62,7 @@ class RemovalPlan:
     files: list[Item] = field(default_factory=list)
     captures: list[Item] = field(default_factory=list)
     captures_note: str = ""                      # why the captures are not offered, or what to know about them
+    download_parents: list[Path] = field(default_factory=list)   # where fstk may have downloaded captures to
 
     def items(self, scope: str | set[str] | frozenset[str]) -> list[Item]:
         parts = parts_of(scope)
@@ -173,7 +174,8 @@ def plan_removal(profile, episode: EpisodeId, manifest=None) -> RemovalPlan:
             plan.captures.append(_item("LaserDisc captures (your folder)", mine, chosen=True))
     else:
         try:
-            folder = profile.downloads_dir(episode)
+            folder = profile.episode_downloads(episode, sources)
+            plan.download_parents = [folder.parent]
         except FstkError:
             plan.captures_note = "No downloads folder is set in the profile, so there is nothing fstk downloaded."
         else:
@@ -302,7 +304,8 @@ def remove_episode(profile, episode: EpisodeId, scope, manifest=None, *, actor: 
             allowed.append((item, item.path))
             continue
         else:
-            base = Path(profile.sources["downloads_root"])
+            roots = [Path(profile.sources["downloads_root"])] if profile.sources.get("downloads_root") else []
+            base = next((r for r in [*roots, *plan.download_parents] if _inside(item.path, r)), roots[0] if roots else item.path)
         if not _inside(item.path, base):
             raise FstkError(f"refusing to delete {item.path}: it is not inside {base}")
         allowed.append((item, base))
