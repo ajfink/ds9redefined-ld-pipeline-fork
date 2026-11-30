@@ -146,12 +146,17 @@ class QueuePanel(QWidget):
         self.table.setColumnWidth(4, 150)
         self.table.setColumnWidth(6, 140)
         self.table.itemSelectionChanged.connect(self._update_buttons)
-        lay.addWidget(self.table, 1)
+        self._queue_area = QWidget()                      # the table (or the empty hint); a pane may go below it
+        qa = QVBoxLayout(self._queue_area)
+        qa.setContentsMargins(0, 0, 0, 0)
+        qa.addWidget(self.table, 1)
+        lay.addWidget(self._queue_area, 1)
+        self._lay = lay
         self.empty_hint = QLabel("The queue is empty. Use “Add to queue” to line up intake, delivery or a re-encode "
                                  "for one or more episodes; Start queue runs them one after another, unattended.")
         self.empty_hint.setWordWrap(True)
         self.empty_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        lay.addWidget(self.empty_hint, 1)
+        qa.addWidget(self.empty_hint, 1)
 
         from fstk.ui.tips import apply_tips
 
@@ -173,6 +178,14 @@ class QueuePanel(QWidget):
         self.refresh()
 
     # ------------------------------------------------------------------ view
+    def attach_below(self, widget: QWidget, *, splitter_args: dict | None = None) -> None:
+        """Put ``widget`` (the Machines table) under the queue, with a draggable edge between them."""
+        from fstk.ui.panes import splitter
+
+        self._lay.removeWidget(self._queue_area)
+        self.split = splitter(Qt.Orientation.Vertical, [self._queue_area, widget], **(splitter_args or {}))
+        self._lay.addWidget(self.split, 1)
+
     def _selected(self):
         rows = self.table.selectionModel().selectedRows() if self.table.selectionModel() else []
         if not rows:

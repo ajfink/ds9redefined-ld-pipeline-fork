@@ -133,6 +133,9 @@ class EpisodePicker(QDialog):
         split.addWidget(self.detail)
         split.setStretchFactor(0, 3)
         split.setStretchFactor(1, 2)
+        from fstk.ui.panes import style
+
+        style(split)
         buttons = QHBoxLayout()
         buttons.addWidget(QLabel(f"Catalog snapshot {str(summary['generated_at_utc'])[:10]} · "
                                  f"{summary['selectable']} startable episodes"))

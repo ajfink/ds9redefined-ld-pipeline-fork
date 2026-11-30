@@ -890,7 +890,7 @@ class Services:
 
     # ---------------------------------------------------------------- settings
     APP_PREFS: ClassVar[dict[str, Any]] = {"operator": "", "notifications": True, "catalog_refresh_days": 30, "log_level": "INFO",
-                 "priority": "below_normal", "progress_columns": {}}
+                 "priority": "below_normal", "progress_columns": {}, "pane_sizes": {}}
 
     def app_prefs(self) -> dict[str, Any]:
         return {**self.APP_PREFS, **(self.profile.ui or {})}
@@ -908,6 +908,8 @@ class Services:
             raise FstkError(f"process priority must be one of {PRIORITIES}")
         if not isinstance(merged["progress_columns"], dict):
             raise FstkError("progress column widths must be a mapping of column name to width")
+        if not isinstance(merged["pane_sizes"], dict):
+            raise FstkError("pane sizes must be a mapping of pane name to sizes")
         if not (1 <= int(merged["catalog_refresh_days"]) <= 365):
             raise FstkError("catalog check interval must be 1–365 days")
         self.profile.ui = {k: merged[k] for k in self.APP_PREFS}

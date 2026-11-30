@@ -47,7 +47,6 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QPushButton,
     QScrollArea,
-    QSplitter,
     QSystemTrayIcon,
     QTabWidget,
     QToolButton,
@@ -317,13 +316,25 @@ class MainWindow(QMainWindow):
         self.review_controls = QWidget()
         rc = QVBoxLayout(self.review_controls)
         rc.setContentsMargins(0, 0, 0, 0)
-        rc.addWidget(self.reviews)
-        rc.addWidget(self.review_headline)
-        rc.addWidget(self.review_timeline)
-        rc.addWidget(self.review_spots, 5)
-        rc.addWidget(self.review_scroll, 5)
-        rc.addWidget(self.review_how)
-        rc.addWidget(self.review_detail, 2)
+        from fstk.ui.panes import splitter
+
+        middle = QWidget()                                # what the review shows
+        ml = QVBoxLayout(middle)
+        ml.setContentsMargins(0, 0, 0, 0)
+        ml.addWidget(self.review_headline)
+        ml.addWidget(self.review_timeline)
+        ml.addWidget(self.review_spots, 5)
+        ml.addWidget(self.review_scroll, 5)
+        notes = QWidget()                                 # how to judge it, and the details
+        nl = QVBoxLayout(notes)
+        nl.setContentsMargins(0, 0, 0, 0)
+        nl.addWidget(self.review_how)
+        nl.addWidget(self.review_detail, 1)
+        self.review_split = splitter(
+            Qt.Orientation.Vertical, [self.reviews, middle, notes], name="reviews", sizes=[120, 380, 160],
+            stretch=[1, 4, 2], min_px=50, load=lambda: self.services.app_prefs().get("pane_sizes") or {},
+            save=lambda sizes: self._remember_panes(sizes))
+        rc.addWidget(self.review_split, 1)
         rc.addLayout(review_buttons)
         review_page = QWidget()
         rl = QVBoxLayout(review_page)
@@ -370,7 +381,9 @@ class MainWindow(QMainWindow):
         from fstk.ui.machines_view import MachinesView
 
         self.machines_view = MachinesView(self.services.machines, problem=lambda: self.services.shared_problem)
-        self.queue_panel.layout().addWidget(self.machines_view)
+        self.queue_panel.attach_below(self.machines_view, splitter_args={
+            "name": "queue", "sizes": [320, 220], "stretch": [3, 2],
+            "load": lambda: self.services.app_prefs().get("pane_sizes") or {}, "save": self._remember_panes})
         self.tabs.addTab(self.queue_panel, "Queue")
         self.tabs.currentChanged.connect(
             lambda i: self.tabs.widget(i) is self.queue_panel and self.machines_view.refresh())
@@ -442,15 +455,13 @@ class MainWindow(QMainWindow):
         cl.addWidget(self.banner)
         cl.addWidget(self.tabs, 1)
 
-        self.split = QSplitter(Qt.Orientation.Vertical)
-        top = QSplitter(Qt.Orientation.Horizontal)
-        top.addWidget(self.episodes)
-        top.addWidget(centre)
-        top.setStretchFactor(1, 4)
-        top.setSizes([230, 1050])
-        self.split.addWidget(top)
-        self.split.addWidget(self.log)
-        self.split.setStretchFactor(0, 4)
+        from fstk.ui.panes import splitter
+
+        panes = {"load": lambda: self.services.app_prefs().get("pane_sizes") or {}, "save": self._remember_panes}
+        top = splitter(Qt.Orientation.Horizontal, [self.episodes, centre], name="episodes", sizes=[230, 1050],
+                       stretch=[0, 4], min_px=140, **panes)
+        self.split = splitter(Qt.Orientation.Vertical, [top, self.log], name="log", stretch=[4, 1], min_px=60, **panes)
+        self.main_split = top
         outer = QWidget()
         ol = QVBoxLayout(outer)
         ol.setContentsMargins(0, 0, 0, 0)
@@ -1681,6 +1692,15 @@ class MainWindow(QMainWindow):
             engine.pause()
         self.progress_panel.set_running(True, paused=PAUSE.is_paused)
         self.update_progress()
+
+    def _remember_panes(self, sizes: dict) -> None:
+        """Keep where the person put a pane's edge (one splitter's sizes at a time)."""
+        try:
+            current = dict(self.services.app_prefs().get("pane_sizes") or {})
+            current.update(sizes)
+            self.services.save_app_prefs({"pane_sizes": current})
+        except Exception:
+            LOG.exception("could not remember the pane sizes")
 
     def _remember_progress_columns(self, widths: dict) -> None:
         """Keep the Progress table's column widths the person chose for the next session."""

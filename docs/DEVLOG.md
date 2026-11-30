@@ -2005,3 +2005,12 @@ Progress tab for that episode showed an old/interrupted job. Two causes, both in
   right 4, bottom 0 → 480 lines.
 - Tests: queue holding/carry-on, restart running flag, band/half-line/caption, dark episode, registration + SAR +
   cross-check. Suite 779 passed (the exit-time segfault is back).
+
+## CP99 — resizable panes
+- Owner: every pane resizes with the usual drag-the-edge behaviour. `ui/panes.py`: `splitter(...)` / `style(...)` —
+  7 px handle, invisible at rest, a soft band on hover/press, resize cursor, "Drag to resize" tip, panes cannot be
+  dragged to nothing, positions remembered (`pane_sizes` app setting, saved 0.6 s after a drag settles).
+- Main window: episode list | episode area ("episodes"), main | log ("log"). Queue tab: queue | Machines ("queue",
+  `QueuePanel.attach_below`). Reviews tab: list | what it shows | how to judge + details ("reviews"). The picker and
+  the delivery review window's existing splitters get the same handle.
+- Test: handles findable on all four, a dragged edge is remembered by a new window. Suite 780 passed.

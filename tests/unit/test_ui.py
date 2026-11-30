@@ -764,3 +764,29 @@ def test_run_starts_the_queue_after_a_restart_with_its_running_flag_saved(servic
     w.start_plan(str(review_plan(tmp_path)))
     qtbot.waitUntil(lambda: "rv" in services.jobs("S01E20") and queue_idle(w), timeout=20000)
     assert services.job_state("S01E20", "rv")["steps"]["r"]["status"] == "awaiting-review"
+
+
+@pytest.mark.gui
+def test_panes_have_a_findable_edge_and_remember_where_it_was_put(services, qtbot):
+    """Owner 2026-11-30: every pane resizes by dragging its edge; where it was put survives a restart."""
+    from PySide6.QtCore import Qt
+
+    from fstk.ui.app import MainWindow
+    from fstk.ui.panes import HANDLE_PX
+
+    w = MainWindow(services, actor="op")
+    qtbot.addWidget(w)
+    w.resize(1400, 900)
+    w.show()
+    for s in (w.main_split, w.split, w.queue_panel.split, w.review_split):
+        assert s.handleWidth() == HANDLE_PX and not s.childrenCollapsible()
+        assert s.handle(1).cursor().shape() in (Qt.CursorShape.SplitHCursor, Qt.CursorShape.SplitVCursor)
+    w.main_split.setSizes([400, 1000])
+    w.main_split.splitterMoved.emit(400, 1)                  # as a drag does
+    qtbot.waitUntil(lambda: "episodes" in (services.app_prefs().get("pane_sizes") or {}), timeout=3000)
+    kept = services.app_prefs()["pane_sizes"]["episodes"]
+    w2 = MainWindow(services, actor="op")
+    qtbot.addWidget(w2)
+    w2.resize(1400, 900)
+    w2.show()
+    assert abs(w2.main_split.sizes()[0] - kept[0]) <= 2

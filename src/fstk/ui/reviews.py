@@ -607,6 +607,9 @@ class DeliveryReview(QDialog):
         split.addWidget(self.tabs)
         split.setStretchFactor(0, 3)
         split.setStretchFactor(1, 2)
+        from fstk.ui.panes import style
+
+        style(split)
         top = QHBoxLayout()
         top.addWidget(QLabel("QC report:"))
         top.addWidget(self.reports, 1)
