@@ -93,12 +93,17 @@ class StageContext:
             return VapourSynth.from_profile(self.profile, log_dir=self.log_dir)
         raise WorkflowError(f"unknown tool adapter {name!r}")
 
-    def report(self, fraction: float | None = None, message: str = "") -> None:
+    def report(self, fraction: float | None = None, message: str = "", *, start: float | None = None) -> None:
+        """``start``: the share of the work already done when this run began (a resumed download). The time left
+        is then worked out from what this run has done since, not from what was already on disk."""
         from fstk.tools.process import PAUSE
 
         PAUSE.wait_while_paused(self.cancel)
         if self.progress:
-            self.progress(message, fraction)
+            if start is None:
+                self.progress(message, fraction)
+            else:
+                self.progress(message, fraction, start=start)
 
     def check_cancel(self) -> None:
         from fstk.tools.process import PAUSE

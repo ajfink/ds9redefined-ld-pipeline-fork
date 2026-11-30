@@ -153,6 +153,7 @@ class ArchiveClient:
     # ------------------------------------------------------------------ one file
     def fetch(self, identifier: str, f: RemoteFile, dest_dir: Path, *,
               progress: Callable[[str, int, int], None] | None = None, cancel=None,
+              checking: Callable[[str, int, int], None] | None = None,
               verified_before: float | None = None) -> str:
         """Download/resume/verify one file. Returns "verified", "already-verified" or "previously-verified".
 
@@ -172,9 +173,15 @@ class ArchiveClient:
             return "previously-verified"
         digest = hashlib.md5()
         if have:
+            read = 0
             with path.open("rb") as stream:
                 while block := stream.read(CHUNK):
                     digest.update(block)
+                    read += len(block)
+                    if checking:
+                        checking(f.name, read, f.size)
+                    if cancel is not None and cancel.is_set():
+                        raise ToolError(f"download cancelled; partial data retained for resume: {path}")
         if have == f.size:
             got = digest.hexdigest()
             if got != f.md5:
@@ -235,7 +242,8 @@ class ArchiveClient:
 
     # ------------------------------------------------------------------ whole item
     def download_item(self, sel: Selection, dest_dir: Path, *, source_url: str,
-                      progress: Callable[[str, int, int], None] | None = None, cancel=None) -> Path:
+                      progress: Callable[[str, int, int], None] | None = None, cancel=None,
+                      checking: Callable[[str, int, int], None] | None = None) -> Path:
         dest_dir.mkdir(parents=True, exist_ok=True)
         status_path = dest_dir / "download-status.json"
         verified_path = dest_dir / "download-verified.csv"
@@ -257,7 +265,7 @@ class ArchiveClient:
                     prior_ok[(r["Name"], int(r["Bytes"]), r["MD5"].lower())] = when
         try:
             for f in sel.files:
-                self.fetch(sel.identifier, f, dest_dir, progress=progress, cancel=cancel,
+                self.fetch(sel.identifier, f, dest_dir, progress=progress, cancel=cancel, checking=checking,
                            verified_before=prior_ok.get((f.name, f.size, f.md5.lower())))
                 new = not verified_path.exists()
                 with verified_path.open("a", newline="", encoding="utf-8") as stream:

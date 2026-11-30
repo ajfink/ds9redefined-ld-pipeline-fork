@@ -191,3 +191,13 @@ def test_previously_verified_unchanged_files_are_not_rehashed(server, tmp_path):
     os.utime(p, (when - 10, when - 10))
     c.download_item(sel, tmp_path, source_url="x")                # whole item: nothing fetched again
     assert all("/metadata/" in r[0] for r in server.requests[before:]) or len(server.requests) == before
+
+
+def test_resumed_download_reports_the_check_of_what_is_on_disk(server, tmp_path):
+    c = server.client()
+    sel = c.selection(IDENT)
+    f = sel.files[0]
+    c.fetch(IDENT, f, tmp_path)
+    seen = []
+    c.fetch(IDENT, f, tmp_path, checking=lambda n, have, size: seen.append((n, have, size)))
+    assert seen and seen[-1] == (f.name, f.size, f.size)

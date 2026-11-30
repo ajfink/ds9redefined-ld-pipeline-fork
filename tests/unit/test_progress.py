@@ -131,3 +131,14 @@ def test_pause_does_not_count_as_working_time():
     t.on_event({"kind": "resumed"})
     assert not t.snapshot().paused
     assert abs(t.step_eta("b") - 100) < 1e-6            # still 100 s elapsed at 50%: ETA unaffected by the pause
+
+
+def test_resumed_step_time_left_ignores_what_was_already_done():
+    clk = Clock()
+    t = ProgressTracker(plan(), clock=clk)
+    t.on_event({"kind": "step-start", "step": "b"})
+    t.on_event({"kind": "progress", "step": "b", "fraction": 0.5, "start_fraction": 0.5})
+    clk.t += 100
+    t.on_event({"kind": "progress", "step": "b", "fraction": 0.6, "start_fraction": 0.5})
+    # 10 % in 100 s from a start of 50 %: 40 % left is 400 s (not 67 s as if all 60 % had been done in 100 s)
+    assert abs(t.step_eta("b") - 400) < 1e-6

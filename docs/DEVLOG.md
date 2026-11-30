@@ -2019,3 +2019,9 @@ Progress tab for that episode showed an old/interrupted job. Two causes, both in
 - "Use the app's folder" is now "Download to default".
 - New "Begin download" button, right of "Download to…" and "Download to default"; greyed until an episode is selected (for a linked pair, until a valid pair is). It creates or opens the workspace and starts that episode's intake through the queue.
 - Tests: `test_begin_download_needs_a_selection_and_asks_the_app_to_start_intake`.
+
+## CP101 — Resumed download: progress and time left match what is happening
+- Cause (S02E10, Flex): after a restart the Download step counted only files it had already reported, so the bar started near 0 % although most bytes were on disk, and re-reading a file already on disk (MD5) reported nothing, so the line showed the previous file's "2.31/2.31 GiB" while the app was really checking another.
+- Intake now starts the bar from the bytes already on disk, and shows "Checking <file> already on disk (x/y GiB read)" while it re-reads (cancel works during the check).
+- Progress events carry `start_fraction`; the time left uses only what this run has done since it started, so resumed work does not make the estimate absurdly short.
+- Tests: `test_resumed_step_time_left_ignores_what_was_already_done`, `test_resumed_download_reports_the_check_of_what_is_on_disk`.

@@ -158,6 +158,7 @@ class StepProgress:
     stage: str
     status: str = "pending"
     fraction: float | None = None
+    start_fraction: float = 0.0                  # already done when this run began (resumed work), not counted in the rate
     message: str = ""
     started: float | None = None                 # monotonic
     finished: float | None = None
@@ -288,12 +289,15 @@ class ProgressTracker:
         now = self.clock()
         if kind == "step-start":
             step.status, step.started, step.finished, step.fraction = RUNNING, now, None, None
+            step.start_fraction = 0.0
             step.message, step.detail, step.took, step.ran = "", "", None, True
         elif kind == "progress":
             frac = event.get("fraction")
             if step.status != RUNNING:
                 step.status, step.started = RUNNING, step.started or now
             step.fraction = None if frac is None else min(max(float(frac), 0.0), 1.0)
+            if event.get("start_fraction") is not None:
+                step.start_fraction = min(max(float(event["start_fraction"]), 0.0), 1.0)
             step.message = event.get("message", "") or step.message
         elif kind == "step-kept":                        # an upstream re-run gave the same result: not redone
             step.status, step.fraction = "passed", 1.0
@@ -324,9 +328,10 @@ class ProgressTracker:
         if step.status != RUNNING or step.fraction is None:
             return None
         elapsed = step.elapsed(now) or 0.0
-        if step.fraction < MIN_FRACTION_FOR_ETA or elapsed < MIN_SECONDS_FOR_ETA:
+        gained = step.fraction - step.start_fraction          # what this run has done itself
+        if gained < MIN_FRACTION_FOR_ETA or elapsed < MIN_SECONDS_FOR_ETA:
             return None
-        return elapsed * (1.0 - step.fraction) / step.fraction
+        return elapsed * (1.0 - step.fraction) / gained
 
     def step_eta(self, sid: str) -> float | None:
         return self._eta_step(self.steps[sid], self.clock())

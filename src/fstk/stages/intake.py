@@ -87,14 +87,24 @@ class ArchiveDownload(Stage):
         d = plan.data
         client = ctx.tool("archive")
         sel = Selection(d["identifier"], d["title"], tuple(RemoteFile(**f) for f in d["selection"]))
+        total = max(1, d["total"])
+        dest = Path(d["dest"])
         done: dict[str, int] = {}
+        for f in d["selection"]:                          # a resumed run starts from what is already on disk
+            p = dest / f["name"]
+            done[f["name"]] = min(p.stat().st_size, f["size"]) if p.is_file() else 0
+        start = sum(done.values()) / total
 
         def progress(name: str, have: int, size: int) -> None:
             done[name] = have
-            ctx.report(sum(done.values()) / max(1, d["total"]), f"{name} {have / GIB:.2f}/{size / GIB:.2f} GiB")
+            ctx.report(sum(done.values()) / total, f"{name} {have / GIB:.2f}/{size / GIB:.2f} GiB", start=start)
+
+        def checking(name: str, have: int, size: int) -> None:
+            ctx.report(start, f"Checking {name} already on disk ({have / GIB:.2f}/{size / GIB:.2f} GiB read)",
+                       start=start)
 
         manifest = client.download_item(sel, Path(d["dest"]), source_url=f"https://archive.org/details/{d['identifier']}",
-                                        progress=progress, cancel=ctx.cancel)
+                                        progress=progress, checking=checking, cancel=ctx.cancel)
         out = StepOutput()
         out.sources_update = {"archive_item_verified": True,
                               "download": {"manifest": str(manifest), "verified_utc": utc_now_iso(),
