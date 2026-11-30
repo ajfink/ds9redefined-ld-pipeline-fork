@@ -1948,3 +1948,13 @@ Progress tab for that episode showed an old/interrupted job. Two causes, both in
   out). Later revisions are "… - LD-r2.mkv". Files already delivered keep their names.
 - Leftovers: earlier deliveries in either naming are found (`remux.is_final_output`); other episodes' files never.
 - Settings text updated. Tests: naming, remux stage, leftovers. Suite 767 passed.
+
+## CP96 — end-of-run crash on Legion; machine name in debug bundles
+- Legion S02E08 QC re-run finished, then "TypeError: cannot unpack non-iterable bool object": CP91's `reveal` unpacked
+  `QProcess.startDetached()`, which returns a plain bool on that PySide6 build. `reveal.started` accepts either.
+- Debug bundles are named `fstk-debug-<machine>-<time>.zip` (`diagnostics.bundle_name`; app and `fstk bundle`).
+- Fresh S02E08 retime with CP94: PASS, median −5.5 ms, 100 % within 20 ms, all 7 edits line up; refine_gaps found the
+  −55 ms step before 19:57 (sub-segment 1237.25–1246.75 s wav) and the LD-only fill moved from 4:20.6 to 4:18.1.
+- Flex S02E05 analysed (see the session reply / next CP): a window run of the same episode, started before the
+  duplicate-run guard reached Flex, invalidated the queue job's cadence output at close; on restart the queue job
+  started again from cadence. S02E07's cancelled stack render left a partial master under the final name.

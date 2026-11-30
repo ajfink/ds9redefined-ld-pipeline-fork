@@ -37,6 +37,12 @@ def _existing_folder(path: Path) -> Path:
     return p
 
 
+def started(result) -> bool:
+    """``QProcess.startDetached()`` gives a bool on some PySide6 builds and ``(bool, pid)`` on others (Legion
+    2026-11-30: unpacking the bool raised TypeError at the end of a run)."""
+    return bool(result[0]) if isinstance(result, tuple) else bool(result)
+
+
 def reveal(path: Path) -> bool:
     """Open the folder holding ``path`` with the file selected where the system can do it. True if something opened."""
     program, args, native = reveal_command(path)
@@ -44,8 +50,7 @@ def reveal(path: Path) -> bool:
         proc = QProcess()
         proc.setProgram(program)
         proc.setNativeArguments(native)
-        started, _pid = proc.startDetached()
-        if started:
+        if started(proc.startDetached()):
             return True
     elif QProcess.startDetached(program, args):
         return True

@@ -26,7 +26,6 @@ import logging
 import os
 import socket
 import sys
-import time
 from pathlib import Path
 from typing import ClassVar
 
@@ -1251,9 +1250,9 @@ class MainWindow(QMainWindow):
 
     def save_bundle(self) -> None:
         from fstk.config.profile import default_app_home
-        from fstk.diagnostics import build_bundle
+        from fstk.diagnostics import build_bundle, bundle_name
 
-        default = default_app_home() / "bundles" / f"fstk-debug-{time.strftime('%Y%m%d-%H%M%S')}.zip"
+        default = default_app_home() / "bundles" / bundle_name(self.services.profile)
         path, _ = QFileDialog.getSaveFileName(self, "Save debug bundle", str(default), "Zip (*.zip)")
         if not path:
             return

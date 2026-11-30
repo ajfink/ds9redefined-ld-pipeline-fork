@@ -112,6 +112,17 @@ def episode_dirs(profile) -> list[Path]:
     return sorted(c for s in root.iterdir() if s.is_dir() for c in s.iterdir() if c.is_dir()) if root.is_dir() else []
 
 
+def bundle_name(profile, when: float | None = None) -> str:
+    """"fstk-debug-LenovoFlex-20261130-101142.zip": the machine's name first, so bundles from several machines saved
+    to one shared folder are told apart at a glance (owner, 2026-11-30)."""
+    import re
+    import time
+
+    machine = re.sub(r"[^A-Za-z0-9._-]+", "-", str(getattr(profile, "machine", "") or "")).strip("-.").removesuffix(".local")
+    stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(when))
+    return f"fstk-debug-{machine}-{stamp}.zip" if machine else f"fstk-debug-{stamp}.zip"
+
+
 def build_bundle(profile, out: str | Path, *, episodes: list[str] | None = None, logs_dir: Path | None = None) -> dict[str, Any]:
     """Write the zip. ``episodes`` are canonical ids (``DS9:S01E20``); None = every episode with saved state."""
     redact = redactor()

@@ -366,3 +366,24 @@ def test_show_in_folder_falls_back_to_the_nearest_folder_that_exists(tmp_path):
     program, args, _ = reveal_command(gone, "linux")
     assert args == [str(tmp_path)]
     assert reveal_command(gone, "darwin")[1] == [str(tmp_path)]
+
+
+def test_show_in_folder_copes_with_either_startdetached_result():
+    """Legion 2026-11-30: this PySide6 build's QProcess.startDetached() returns a bool, not (bool, pid); the
+    end-of-run reveal raised TypeError ("cannot unpack non-iterable bool object")."""
+    from fstk.ui.reveal import started
+
+    assert started(True) and started((True, 123))
+    assert not started(False) and not started((False, 0))
+
+
+def test_debug_bundles_carry_the_machine_name():
+    from types import SimpleNamespace
+
+    from fstk.diagnostics import bundle_name
+
+    assert bundle_name(SimpleNamespace(machine="LenovoFlex"), 0).startswith("fstk-debug-LenovoFlex-")
+    assert bundle_name(SimpleNamespace(machine="Andrews-MacBook-Pro-2.local"), 0).startswith(
+        "fstk-debug-Andrews-MacBook-Pro-2-")
+    name = bundle_name(None, 0)
+    assert name.startswith("fstk-debug-") and name.count("-") == 3

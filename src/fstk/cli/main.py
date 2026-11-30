@@ -10,7 +10,6 @@ import getpass
 import json
 import socket
 import sys
-import time
 from pathlib import Path
 from typing import Any
 
@@ -308,10 +307,10 @@ def cmd_status(args) -> int:
 
 def cmd_bundle(args) -> int:
     from fstk.config.profile import default_app_home
-    from fstk.diagnostics import build_bundle
+    from fstk.diagnostics import build_bundle, bundle_name
 
-    out = Path(args.out) if args.out else default_app_home() / "bundles" / f"fstk-debug-{time.strftime('%Y%m%d-%H%M%S')}.zip"
     profile = None if args.no_profile else _profile(args)
+    out = Path(args.out) if args.out else default_app_home() / "bundles" / bundle_name(profile)
     res = build_bundle(profile, out, episodes=[args.episode] if args.episode else None)
     _print(args, res, f"wrote {res['path']} ({res['files']} files, {res['bytes'] / 1e6:.1f} MB)")
     return 0
