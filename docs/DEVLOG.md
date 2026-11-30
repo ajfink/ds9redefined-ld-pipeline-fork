@@ -1852,7 +1852,8 @@ Progress tab for that episode showed an old/interrupted job. Two causes, both in
 - The 1 s timer now runs while a queue item runs too (`_tick`): it refreshes the labels of running episodes
   once a second (a 4 MB download block is not a reason to re-read every job), while the panel follows the
   queue's events directly. `_done` keeps the timer going when a queue item is still running; the queue going
-  idle stops it.
+  idle stops it. A waiting item's saved result is labelled "waiting in the queue", so an old finished run is
+  not mistaken for work that is going on.
 - Tests: `test_ui.py::test_episode_status_follows_the_queue` (waiting → running 42% → failed → stopped →
   waiting) and `::test_the_progress_tab_follows_a_queue_run_live` (the queue's tracker is shown, 42% → 75%
   bars, label says "running intake 42%", Pause hidden, Restart refused; after a review the saved result is

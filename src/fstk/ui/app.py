@@ -1744,6 +1744,8 @@ class MainWindow(QMainWindow):
             view.load_state(state, live=live)
             if in_queue:
                 view.note = f"running in the queue ({queued.kind})"
+            elif queued is not None and queued.status in ("queued", "held"):
+                view.note = "waiting in the queue"       # its saved result is shown, but it is not running yet
             self.tracker = view
             self.progress_panel.set_tracker(view)
         else:

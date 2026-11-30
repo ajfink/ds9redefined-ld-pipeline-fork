@@ -172,6 +172,7 @@ def test_the_progress_tab_follows_a_queue_run_live(services, qtbot):
     w = MainWindow(services, actor="op")
     qtbot.addWidget(w)
     assert "waiting in queue" in w.episodes.item(0).text()
+    assert "waiting in the queue" in w.progress_panel.detail.text()   # the saved result, not a run
 
     tracker = ProgressTracker(plan)
     tracker.on_event({"kind": "step-start", "step": "a"})
