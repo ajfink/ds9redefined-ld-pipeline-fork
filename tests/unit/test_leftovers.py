@@ -66,6 +66,22 @@ def test_removal_keeps_everything_the_manifest_names(env):
         assert p.exists() == (k not in GONE), k
 
 
+def test_earlier_deliveries_in_the_new_and_the_old_naming_are_leftovers(env):
+    """Owner 2026-11-30: deliveries are named "Deep Space 9 - S01E20 - <title> - LD.mkv"; earlier ones (either name)
+    are still found once a later one is approved. Another episode's file in the same folder is never listed."""
+    prof, ws, files = env
+    out = files["final"].parent
+    new_old = out / "Deep Space 9 - S01E20 - In the Hands of the Prophets - LD.mkv"
+    approved = out / "Deep Space 9 - S01E20 - In the Hands of the Prophets - LD-r2.mkv"
+    stranger = out / "Deep Space 9 - S01E21 - The Emissary - LD.mkv"
+    for p in (new_old, approved, stranger):
+        p.write_bytes(b"x" * 10)
+    with ws.store.transaction(by="t", reason="test: the newly named delivery is approved") as m:
+        m.set_artifact("final", root="out", name=approved.name)
+    found = {x.path for x in find_leftovers(prof, EP, ws.store.load())}
+    assert new_old in found and files["final"] in found and approved not in found and stranger not in found
+
+
 def test_nothing_goes_while_a_job_runs(env, monkeypatch):
     prof, ws, files = env
     monkeypatch.setattr("fstk.workspace.removal.running_jobs", lambda *a: ["delivery-x (pid 1)"])

@@ -1940,3 +1940,11 @@ Progress tab for that episode showed an old/interrupted job. Two causes, both in
 - Tests: QC acceptance (approved, other run, changed, rejected), two-step edits (60 ms + 2.1 s, −0.3 + −2.8 s,
   0.3 + 1.0 s), no extra segment for a plain edit, LD-only fill placement. Suite 765 passed.
 - Next: re-run S02E08's retime on Legion; if the chart is green, re-run QC (or approve as is and re-run QC only).
+
+## CP95 — delivered file naming: "<Series> - <SxxEyy> - <Title> - LD.mkv"
+- Owner: "Deep Space 9 - S02E08 - Necessary Evil - LD.mkv" replaces "S02E08-23.976-final-output.mkv" for future
+  deliveries. `remux.final_stem` (series from `SERIES_FILE_NAMES`: Deep Space 9, Voyager, The Next Generation; title
+  from the manifest; characters Windows/macOS refuse are dropped, ":" → " -"; no title → the title part is left
+  out). Later revisions are "… - LD-r2.mkv". Files already delivered keep their names.
+- Leftovers: earlier deliveries in either naming are found (`remux.is_final_output`); other episodes' files never.
+- Settings text updated. Tests: naming, remux stage, leftovers. Suite 767 passed.

@@ -535,8 +535,9 @@ class SettingsDialog(QDialog):
         lay = QVBoxLayout(w)
         lay.addWidget(QLabel("Container: Matroska (.mkv)"))
         lay.addWidget(_note("Every codec offered under Video and Audio, the subtitles and the track titles fit "
-                            "in Matroska. Finished files are named <episode>-23.976-final-output.mkv; a re-encode or "
-                            "an A/V correction makes -r2, -r3 … and never overwrites an earlier file."))
+                            "in Matroska. Finished files are named “<series> - <SxxEyy> - <title> - LD.mkv” "
+                            "(Deep Space 9 - S02E08 - Necessary Evil - LD.mkv); a re-encode or an A/V correction "
+                            "makes … - LD-r2.mkv, -r3 … and never overwrites an earlier file."))
         lay.addWidget(_note("Changing Video or Audio settings after an episode is finished re-runs only "
                             "encode → remux → QC from the lossless master; nothing earlier is redone."))
         lay.addStretch(1)

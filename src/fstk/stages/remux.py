@@ -17,6 +17,24 @@ from fstk.media.remux import (
 
 from .base import ArtifactExists, Stage, StepOutput, StepPlan, ValueSet, register
 
+#: Series as written in the delivered file's name (owner, 2026-11-30: "Deep Space 9 - S02E08 - Necessary Evil - LD.mkv").
+SERIES_FILE_NAMES = {"DS9": "Deep Space 9", "VOY": "Voyager", "TNG": "The Next Generation"}
+_UNSAFE = str.maketrans({c: "" for c in '<>"/\\|?*'} | {":": " -"})
+
+
+def final_stem(episode, title: str | None) -> str:
+    """The delivered file's name without ".mkv": "<Series> - <SxxEyy> - <Title> - LD". Characters Windows or macOS
+    refuse in a file name are dropped (":" becomes " -"); without a title the title part is left out."""
+    series = SERIES_FILE_NAMES.get(episode.series, episode.series)
+    clean = " ".join(str(title or "").translate(_UNSAFE).split()).strip(" .")
+    return " - ".join(p for p in (series, episode.code, clean, "LD") if p)
+
+
+def is_final_output(name: str, code: str) -> bool:
+    """A delivered file of this episode, in the current naming or the earlier ``<code>-23.976-final-output``."""
+    return name.lower().endswith(".mkv") and (name.startswith(f"{code}-23.976-final-output")
+                                              or (f" - {code} - " in name and " - LD" in name))
+
 
 @register
 class Remux(Stage):
@@ -52,7 +70,7 @@ class Remux(Stage):
             raise GateError(str(exc)) from None
         tracks = audio_tracks(settings, has_51=want_51)
         # A/V-check reruns make new versions; nothing is ever overwritten.
-        stem = f"{ctx.episode.code}-23.976-final-output"
+        stem = final_stem(ctx.episode, m.title)
         version = 1
         out = ctx.root("out") / f"{stem}.mkv"
         while out.exists() or out.with_name(out.stem + ".tmp.mkv").exists():

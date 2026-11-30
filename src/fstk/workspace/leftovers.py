@@ -90,7 +90,9 @@ def find_leftovers(profile, episode: EpisodeId, manifest) -> list[Leftover]:
     if out_root is not None and any(k.parent == out_root.resolve(strict=False) for k in keep):
         code = episode.code
         audio_root = next((r for n, r in roots if n == "audio"), None)
-        for p in sorted(out_root.glob(f"{code}*.mkv")):
+        from fstk.stages.remux import is_final_output
+
+        for p in sorted(q for q in out_root.glob("*.mkv") if q.name.startswith(code) or is_final_output(q.name, code)):
             if p in found or p.resolve(strict=False) in keep:
                 continue
             found[p] = Leftover(p, "an earlier revision the approved output replaced", p.stat().st_size)
