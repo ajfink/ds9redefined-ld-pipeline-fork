@@ -4,6 +4,7 @@ Shared by the ``fstk episode dvd`` command and the DVD dialog in the app, so bot
 """
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 from fstk.core.errors import FstkError
@@ -12,19 +13,36 @@ VIDEO_EXTENSIONS = frozenset({".mkv", ".mp4", ".m4v", ".mov", ".ts", ".m2ts", ".
 _SKIP = 5000                  # a runaway search of a huge share stops listing here
 
 
+_CODES = re.compile(r"s(\d{1,2})\s*e(\d{1,3})(?:\s*-\s*e?(\d{1,3}))?", re.IGNORECASE)
+
+
+def names_episode(name: str, code: str) -> bool:
+    """The file name carries this episode's code, alone ("S01E03") or in a range of a file holding several
+    ("Deep Space 9 - S01E01-2 - Emissary.mkv" holds S01E01 and S01E02; also "S01E01-E02")."""
+    want = _CODES.fullmatch(code.replace(" ", ""))
+    if want is None:
+        return code.casefold() in name.casefold()
+    season, ep = int(want.group(1)), int(want.group(2))
+    for m in _CODES.finditer(name):
+        first = int(m.group(2))
+        last = int(m.group(3)) if m.group(3) else first
+        if int(m.group(1)) == season and first <= ep <= max(first, last):
+            return True
+    return False
+
+
 def find_dvd(dvd_root: Path, code: str, *, any_video: bool = False) -> list[Path]:
     """Video files under ``dvd_root`` whose name carries the episode code (S01E20), case-insensitive.
 
     ``any_video`` lists every video file instead (to pick one whose name does not carry the code).
     """
-    pat = code.casefold().replace(" ", "")
     try:
         if not dvd_root.is_dir():
             return []
         hits: list[Path] = []
         for p in dvd_root.rglob("*"):
             if p.suffix.lower() in VIDEO_EXTENSIONS and p.is_file() \
-                    and (any_video or pat in p.name.casefold().replace(" ", "")):
+                    and (any_video or names_episode(p.name, code)):
                 hits.append(p)
                 if len(hits) >= _SKIP:
                     break

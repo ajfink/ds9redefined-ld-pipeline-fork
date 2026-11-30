@@ -104,3 +104,16 @@ def test_the_queue_runs_part_two_after_part_one(tmp_path):
     assert [i.episode for i in store.eligible(set())] == [str(P1), "DS9:S01E03"]
     again = QueueStore(tmp_path / "queue.json")
     assert [i.group for i in again.items][:2] == ["pair:DS9:S01E01+DS9:S01E02"] * 2
+
+
+def test_a_dvd_file_holding_both_parts_is_found_for_either(tmp_path):
+    from fstk.workspace.dvd import find_dvd, names_episode
+
+    for name in ("Deep Space 9 - S01E01-2 - Emissary.mkv", "Deep Space 9 - S01E03 - Past Prologue.mkv",
+                 "Deep Space 9 - S01E04 - A Man Alone.mkv"):
+        (tmp_path / name).write_bytes(b"x")
+    assert [p.name for p in find_dvd(tmp_path, "S01E02")] == ["Deep Space 9 - S01E01-2 - Emissary.mkv"]
+    assert [p.name for p in find_dvd(tmp_path, "S01E01")] == ["Deep Space 9 - S01E01-2 - Emissary.mkv"]
+    assert [p.name for p in find_dvd(tmp_path, "S01E03")] == ["Deep Space 9 - S01E03 - Past Prologue.mkv"]
+    assert names_episode("x S01E01-E02 y.mkv", "S01E02") and not names_episode("x S01E10.mkv", "S01E01")
+    assert not names_episode("S02E01-2.mkv", "S01E02")

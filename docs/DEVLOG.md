@@ -1906,3 +1906,18 @@ Progress tab for that episode showed an old/interrupted job. Two causes, both in
   300 s back for Part II's recap/title. Synthetic tests: Part II lines up there; Part I unaffected by the trailing DVD.
 - Not yet checked on real discs: Part I's LD audio clock and retime with the DVD continuing past the LD.
 - Suite 743 passed.
+
+## CP93 — machines in the shared workspace (scheduling option 1), combined-DVD file names
+- `workspace/machines.py`: every running app writes `devices/<DEVICE>-<ID>/machine.json` in the shared folder once a
+  minute (off the window thread): idle / running (episode, kind, step, ETA from the progress tracker), its waiting
+  queue items, and its own stage medians from `timings.json`. Stale after 5 min ("not heard from since …").
+- Queue tab: a Machines table (state, doing, until about, waiting, last heard; "Free now: …"), read in the
+  background (`ui/machines_view.load_async`, result delivered on the window thread). Picker: one-line summary.
+- Episode › Hand off… is now a window listing every machine with what it is doing, when it is free, and how long the
+  rest of this episode's intake/delivery would take there (`services.remaining_stages`, `handoff_estimates`: the next
+  plan minus the newest job's passed steps, summed from that machine's medians; stages it never ran are named, not
+  guessed). One click hands off; nothing is scheduled automatically.
+- DVD search finds a file holding several episodes for any of them (`dvd.names_episode`: "S01E01-2", "S01E01-E02");
+  the owner's Emissary DVD is `V:\DS9S1D1\Deep Space 9 - S01E01-2 - Emissary.mkv`.
+- Tests: machines status/estimate/services/view/hand-off window, combined DVD names. Suite 750 passed (+ the known
+  flaky black-frame test). The intermittent Qt abort in test_trim → test_ui_cleanup → test_ui also happens on CP92 code.

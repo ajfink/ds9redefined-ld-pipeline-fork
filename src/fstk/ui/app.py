@@ -362,7 +362,13 @@ class MainWindow(QMainWindow):
         self.queue_panel.bridge.changed.connect(self._queue_changed)
         self.queue_panel.bridge.finished.connect(self._queue_finished)
         self.queue_panel.bridge.idle.connect(self._queue_idle)
+        from fstk.ui.machines_view import MachinesView
+
+        self.machines_view = MachinesView(self.services.machines, problem=lambda: self.services.shared_problem)
+        self.queue_panel.layout().addWidget(self.machines_view)
         self.tabs.addTab(self.queue_panel, "Queue")
+        self.tabs.currentChanged.connect(
+            lambda i: self.tabs.widget(i) is self.queue_panel and self.machines_view.refresh())
         self.tabs.addTab(self.details, "Details")
         if self.queue_runner.running and any(i.status in ("queued", "held") for i in self.queue_runner.store.items):
             QTimer.singleShot(3000, self._resume_queue)
@@ -405,6 +411,19 @@ class MainWindow(QMainWindow):
         self.code_watch.setInterval(120_000)
         self.code_watch.timeout.connect(self.check_code_updated)
         self.code_watch.start()
+        from fstk.workspace.machines import EVERY_S
+
+        self.machine_beat = QTimer(self)                   # tells the other machines what this one is doing
+        self.machine_beat.setInterval(EVERY_S * 1000)
+        self.machine_beat.timeout.connect(self.publish_machine_status)
+        self.machine_beat.timeout.connect(
+            lambda: self.tabs.currentWidget() is self.queue_panel and self.machines_view.refresh())
+        self.machine_beat.start()
+        self.machine_first = QTimer(self)                  # the first report soon after start (dies with the window)
+        self.machine_first.setSingleShot(True)
+        self.machine_first.setInterval(2000)
+        self.machine_first.timeout.connect(self.publish_machine_status)
+        self.machine_first.start()
 
         centre = QWidget()
         cl = QVBoxLayout(centre)
@@ -1123,7 +1142,10 @@ class MainWindow(QMainWindow):
         return h
 
     def ask_handoff(self) -> None:
-        from PySide6.QtWidgets import QInputDialog
+        """Hand the episode to another machine, choosing with what each is doing and how long the rest of the work
+        would take there (from its own timings) in front of you."""
+        from fstk.ui.machines_view import HandoffDialog
+        from fstk.workspace.machines import MachineStatus, estimate
 
         if not self.episode:
             return
@@ -1132,12 +1154,20 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "No other machine", self.services.shared_problem or
                                     "No other device has joined the shared workspace yet.")
             return
-        device, ok = QInputDialog.getItem(self, "Hand off", f"Hand {self.episode} to:", peers, 0, False)
-        if not ok:
+        try:
+            kind, rows = self.services.handoff_estimates(self.episode)
+            stages = self.services.remaining_stages(self.episode)[1]
+        except (FstkError, OSError) as exc:
+            QMessageBox.warning(self, "Hand off", str(exc))
             return
-        note, ok = QInputDialog.getText(self, "Hand off", "Note for the other machine (what's done, what's next):")
-        if ok:
-            self.handoff_to(device, note)
+        known = {ms.device for ms, _ in rows}
+        for device in peers:                              # a machine that has not reported yet is still a choice
+            if device not in known:
+                ms = MachineStatus(device=device, machine=device.rsplit("-", 1)[0], stale=True)
+                rows.append((ms, estimate(stages, {})))
+        dlg = HandoffDialog(self.episode, kind, rows, parent=self)
+        if dlg.exec() and dlg.chosen:
+            self.handoff_to(dlg.chosen, dlg.note.text())
 
     # ---------------------------------------------------------------- episodes
     def open_picker(self) -> None:
@@ -1468,6 +1498,61 @@ class MainWindow(QMainWindow):
         else:
             self.append_log("queue resumed: it was running when the app closed")
         self.queue_panel.refresh()
+
+    def machine_jobs(self) -> tuple[list, list]:
+        """(running, waiting) work of this machine for its shared status: the window's own run and the queue's."""
+        from datetime import UTC, datetime, timedelta
+
+        from fstk.workflow.queue import HELD, QUEUED, RUNNING
+        from fstk.workspace.machines import Job
+
+        def eta(tracker) -> tuple[str, str]:
+            try:
+                snap = tracker.snapshot()
+            except Exception:
+                return "", ""
+            when = ((datetime.now(UTC) + timedelta(seconds=snap.overall_eta)).isoformat()
+                    if snap.overall_eta is not None else "")
+            return when, (snap.current[0].id if snap.current else "")
+
+        running, queued = [], []
+        if self.thread is not None and self.run_episode and self.tracker is not None:
+            when, step = eta(self.tracker)
+            kind = str(self.tracker.plan.get("job", "run")).split("-", 1)[0]
+            running.append(Job(self.run_episode, kind, step, when, "window"))
+        runner = getattr(self, "queue_runner", None)
+        if runner is not None:
+            for it in list(runner.store.items):
+                if it.status == RUNNING and it.episode != self.run_episode:
+                    tracker = runner.trackers.get(it.id)
+                    when, step = eta(tracker) if tracker is not None else ("", "")
+                    running.append(Job(it.episode, it.kind, step, when, "queue"))
+                elif it.status in (QUEUED, HELD):
+                    queued.append(Job(it.episode, it.kind, "", "", "queue"))
+        return running, queued
+
+    def publish_machine_status(self) -> None:
+        """Write this machine's status to the shared folder, off the window thread (the share may be slow)."""
+        import threading
+
+        if getattr(self, "_publishing", False):
+            return
+        try:
+            running, queued = self.machine_jobs()
+        except Exception:
+            LOG.exception("machine status: could not collect this machine's work")
+            return
+        self._publishing = True
+
+        def work() -> None:
+            try:
+                self.services.publish_machine_status(running, queued)
+            except Exception:
+                LOG.exception("machine status: could not publish")
+            finally:
+                self._publishing = False
+
+        threading.Thread(target=work, name="machine-status", daemon=True).start()
 
     def closeEvent(self, event) -> None:
         """Closing mid-run stops it cleanly: tools are ended, unfinished files removed, state saved."""

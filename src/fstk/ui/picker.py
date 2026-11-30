@@ -142,9 +142,18 @@ class EpisodePicker(QDialog):
         layout = QVBoxLayout(self)
         layout.addLayout(top)
         layout.addWidget(split, 1)
+        self.machines_line = QLabel("")
+        self.machines_line.setWordWrap(True)
+        self.machines_line.setToolTip("What each computer in the shared workspace is doing (each reports once a "
+                                      "minute). To move an episode to a free one: Episode › Hand off….")
+        layout.addWidget(self.machines_line)
         layout.addLayout(dlrow)
         layout.addLayout(buttons)
         self.populate()
+        if getattr(services, "profile", None) is not None and services.profile.shared_root:
+            from fstk.ui.machines_view import load_async, summary_line
+
+            load_async(services.machines, lambda rows: self.machines_line.setText(summary_line(rows)), self)
 
     # ---------------------------------------------------------------- tree
     def populate(self) -> None:

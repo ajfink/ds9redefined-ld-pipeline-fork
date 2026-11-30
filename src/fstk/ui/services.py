@@ -1205,6 +1205,60 @@ class Services:
 
         return Timings(self.profile.data_root / "timings.json")
 
+    # ---------------------------------------------------------------- machines (shared workspace)
+    def publish_machine_status(self, running: list, queued: list) -> bool:
+        """Write this machine's status (idle / running what until when, its queue, its stage medians) into the
+        shared folder for the other machines. False when the shared workspace is off or unreachable."""
+        from fstk.workspace import machines
+
+        tree = self.shared_tree()
+        if tree is None:
+            return False
+        t = self.timings()
+        medians = {stage: t.median(stage) for stage in t.data if t.median(stage)}
+        try:
+            machines.publish(tree.devices, device=tree.device, machine=self.profile.machine, os_name=self.profile.os,
+                             running=running, queued=queued, medians=medians)
+        except OSError:
+            return False
+        return True
+
+    def machines(self) -> list:
+        """Every machine's last status, this one first (``workspace.machines.MachineStatus``)."""
+        from fstk.workspace import machines
+
+        tree = self.shared_tree()
+        return machines.read_all(tree.devices, me=tree.device) if tree is not None else []
+
+    def remaining_stages(self, episode: str | EpisodeId) -> tuple[str, list[str]]:
+        """("intake" | "delivery", the stages still to run): the next run's plan minus the steps its newest job of
+        that kind already passed."""
+        from fstk.workflow.plans import delivery_plan, intake_plan
+
+        ep = episode if isinstance(episode, EpisodeId) else EpisodeId.parse(str(episode))
+        m = self.workspace(ep).store.load()
+        kind = "delivery" if self.intake_done(ep) else "intake"
+        try:
+            plan = (delivery_plan(m) if kind == "delivery"
+                    else intake_plan(ep, download=bool((m.doc.get("sources") or {}).get("archive_item"))))
+        except FstkError:
+            return kind, []
+        passed: set[str] = set()
+        newest = [j for j in self.jobs(ep) if j.startswith(kind + "-")]
+        if newest:
+            with contextlib.suppress(OSError, ValueError):
+                state = self.job_state(ep, sorted(newest)[-1])
+                passed = {sid for sid, st in state.get("steps", {}).items() if st.get("status") == "passed"}
+        return kind, [st["stage"] for st in plan["steps"] if st["id"] not in passed]
+
+    def handoff_estimates(self, episode: str | EpisodeId) -> tuple[str, list[tuple[Any, Any]]]:
+        """(kind, [(MachineStatus, Estimate)]) for every machine: how long the episode's remaining work would take
+        there, from that machine's own stage medians."""
+        from fstk.workspace import machines
+
+        kind, stages = self.remaining_stages(episode)
+        return kind, [(ms, machines.estimate(stages, ms.medians)) for ms in self.machines()]
+
 
 def describe_field(key: str) -> str:
     fd = field_def(key)
