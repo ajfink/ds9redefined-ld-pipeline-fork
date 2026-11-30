@@ -325,8 +325,11 @@ def subtitle_timeline(srt_text: str | None, duration_s: float, recorded_cues: in
 
 
 # --------------------------------------------------------------------------- retime gaps
-def retime_gap_status(report: dict | None, has_fiveone: bool) -> tuple[str, str]:
-    """Sub-resolution/legacy gap evidence stays visibly non-PASS (v38 verbatim)."""
+def retime_gap_status(report: dict | None, has_fiveone: bool, accepted: dict | None = None) -> tuple[str, str]:
+    """Sub-resolution/legacy gap evidence stays visibly non-PASS (v38 verbatim).
+
+    ``accepted``: the person's approval of the ``retime-audio`` review, bound to this very report (``actor``, ``utc``,
+    ``note``). Edits that did not line up are then a WARN that says who accepted them, never a PASS."""
     if not has_fiveone:
         return "SKIP", "no retimed DVD 5.1 track in this deliverable"
     if report is None:
@@ -342,6 +345,12 @@ def retime_gap_status(report: dict | None, has_fiveone: bool) -> tuple[str, str]
         return "WARN", f"{limited} sub-resolution gap(s) remain LIMIT/unverified; see verification report"
     if status == "FAIL" or any(row.get("status") == "FAIL" for row in gaps):
         failed = sum(row.get("status") == "FAIL" for row in gaps)
+        if accepted:
+            who = str(accepted.get("actor") or "the operator").split("@")[0]
+            when = str(accepted.get("utc") or "")[:10]
+            note = str(accepted.get("note") or "").strip()
+            return "WARN", (f"{failed} retime edit(s) did not line up; accepted by {who} on {when}"
+                            + (f": {note!r}" if note else "") + " (retime-audio review)")
         return "FAIL", f"{failed} retime output gap(s) disagree with the plan"
     return "ERROR", f"unsupported retime output-gap verification status: {status!r}"
 

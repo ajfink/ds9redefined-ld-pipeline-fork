@@ -21,7 +21,7 @@ The picture act curves are only used upstream to predict where to search.
 """
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 
 import numpy as np
 
@@ -31,6 +31,13 @@ SCAN_WINDOW_S = 3.0
 SCAN_STEP_S = 0.25
 SCAN_SEARCH_S = 0.05
 MIN_CORR = 0.6
+#: Gap refinement (S02E08 2026-11-30): between the last matched window of one segment and the first of the next
+#: (12 s apart) an edit can be two steps: 60 ms a few seconds before a 2.1 s cut, 300 ms before a 2.8 s fill. One
+#: switch cannot express that, and the retimed 5.1 sat 60 / 300 ms off for those seconds. The gap is scanned with
+#: 3 s windows every ``SCAN_STEP_S`` for the DVD lag against each neighbour's line (±``SUB_SEARCH_S``); a run of
+#: at least ``SUB_MIN_S`` whose lag agrees within ``JUMP_MS`` and matches neither neighbour becomes its own segment.
+SUB_SEARCH_S = 0.5
+SUB_MIN_S = 1.5
 
 
 @dataclass
@@ -74,6 +81,7 @@ class RetimeMap:
     lines: list[Line]
     pieces: list[Piece]
     switches: list[dict]
+    sub_segments: list[dict] = field(default_factory=list)   # short segments found inside an edit (refine_gaps)
 
     def out_of_wav(self, wav: float) -> float:
         return self.clock_intercept_s + self.clock_slope * wav - self.delta_s
@@ -97,7 +105,7 @@ class RetimeMap:
         return {"clock_intercept_s": self.clock_intercept_s, "clock_slope": self.clock_slope, "delta_s": self.delta_s,
                 "total_s": self.total_s, "lines": [asdict(x) for x in self.lines],
                 "pieces": [asdict(p) | ({"ratio": p.ratio} if p.source == "dvd" else {}) for p in self.pieces],
-                "switches": self.switches,
+                "switches": self.switches, "sub_segments": self.sub_segments,
                 "dvd_seconds": sum(p.out_end_s - p.out_start_s for p in self.pieces if p.source == "dvd"),
                 "ld_fill_seconds": sum(p.out_end_s - p.out_start_s for p in self.pieces if p.source == "ld")}
 
@@ -176,6 +184,10 @@ def _lag(ld_env, dvd_env, hop: float, wav_c: float, dvd_c: float, search: float)
 def locate_switch(a: Line, b: Line, ld_env: np.ndarray, dvd_env: np.ndarray, hop: float) -> tuple[float, dict]:
     """LD WAV time where line ``b`` takes over from line ``a`` (fine scan between their windows).
 
+    For an LD-only edit (``b`` behind ``a``: the DVD lacks material the LD has) the stretch where neither line
+    matches is the LD-only material itself, and the cut is at its start; the fill covers it (S02E08 2026-11-30: a
+    2.8 s fill cut 2.25 s late put DVD sound from after the gap there).
+
     A step no larger than the match's own search (``SCAN_SEARCH_S`` each way) cannot be told apart by "which line
     matches better": each match slides onto the best lag and both score the same. For those the scan measures the
     lag itself and asks which line predicts it (S02E02: a one-frame, 33 ms step at 31:03 was placed ~10 s early by
@@ -195,12 +207,18 @@ def locate_switch(a: Line, b: Line, ld_env: np.ndarray, dvd_env: np.ndarray, hop
     else:
         za = np.array([_match(ld_env, dvd_env, hop, c, a.dvd(c)) for c in cs])
         zb = np.array([_match(ld_env, dvd_env, hop, c, b.dvd(c)) for c in cs])
+        # LD-only material: where neither line matches the DVD has nothing for it, so there is no evidence either
+        # way (a difference of two poor matches is noise, and used to pick a cut anywhere in that stretch)
         z = np.nan_to_num(zb - za)
+        if step < 0:
+            z = np.where(np.fmax(za, zb) >= MIN_CORR, z, 0.0)
     # best split: before it a explains better, after it b does
     cost = [np.sum(np.maximum(z[:k], 0)) + np.sum(np.maximum(-z[k:], 0)) for k in range(len(z) + 1)]
     k = int(np.argmin(cost))
     best = [i for i, c in enumerate(cost) if c <= cost[k] + 1e-9]
-    if len(best) > 1:                       # a flat stretch (silence/black): cut at the quietest LD point
+    if len(best) > 1 and step < 0 and method == "score":
+        k = best[0]                         # LD-only material: the fill starts where the first line stops matching
+    elif len(best) > 1:                     # a flat stretch (silence/black): cut at the quietest LD point
         qs = []
         for i in best:
             c = cs[min(i, len(cs) - 1)]
@@ -217,10 +235,58 @@ def locate_switch(a: Line, b: Line, ld_env: np.ndarray, dvd_env: np.ndarray, hop
     return w, {"scan_points": len(cs), "clear": clear, "method": method}
 
 
+def refine_gaps(lines: list[Line], ld_env: np.ndarray, dvd_env: np.ndarray, hop: float) -> tuple[list[Line], list[dict]]:
+    """Insert a segment wherever the audio between two segments' windows sits at a third, steady offset (see
+    ``SUB_SEARCH_S``). Returns the lines and what was inserted."""
+    out: list[Line] = []
+    found: list[dict] = []
+    for i, a in enumerate(lines):
+        out.append(a)
+        if i + 1 >= len(lines):
+            break
+        b = lines[i + 1]
+        cs = np.arange(a.wav_end, b.wav_start + 1e-9, SCAN_STEP_S)
+        level: list[float | None] = []
+        for c in cs:
+            value = None
+            for ln in (a, b):
+                lag, corr = _lag(ld_env, dvd_env, hop, c, ln.dvd(c), SUB_SEARCH_S)
+                if not (np.isfinite(lag) and corr >= MIN_CORR) or abs(abs(lag) - SUB_SEARCH_S) < 2 * hop:
+                    continue                                   # no match, or pinned on the search edge
+                d = ln.dvd(c) + lag - ln.beta * c              # this point's "alpha" (DVD offset)
+                if any(abs(d - other.alpha) * 1000 <= JUMP_MS for other in (a, b)):
+                    value = None                               # a neighbour explains it
+                    break
+                value = d
+            level.append(value)
+        best: tuple[int, int] | None = None
+        start = 0
+        while start < len(level):
+            if level[start] is None:
+                start += 1
+                continue
+            end = start
+            while end + 1 < len(level) and level[end + 1] is not None and \
+                    abs(level[end + 1] - float(np.median(level[start:end + 1]))) * 1000 <= JUMP_MS:
+                end += 1
+            if (cs[end] - cs[start]) >= SUB_MIN_S and (best is None or end - start > best[1] - best[0]):
+                best = (start, end)
+            start = end + 1
+        if best is not None:
+            s0, s1 = best
+            alpha = float(np.median(level[s0:s1 + 1]))
+            mid = Line(float(cs[s0]), float(cs[s1]), alpha, a.beta, s1 - s0 + 1, 0.0)
+            out.append(mid)
+            found.append({"wav_start_s": round(mid.wav_start, 3), "wav_end_s": round(mid.wav_end, 3),
+                          "offset_from_before_ms": round(1000 * (alpha - a.alpha), 1),
+                          "offset_from_after_ms": round(1000 * (alpha - b.alpha), 1), "points": mid.windows})
+    return out, found
+
+
 def build_map(windows: list[dict], *, intercept: float, slope: float, delta_s: float, total_s: float,
               ld_env: np.ndarray, dvd_env: np.ndarray, env_hop: float, dvd_duration_s: float) -> RetimeMap:
     """Pieces covering the output [0, total_s]: DVD material where the editions match, LD fill elsewhere."""
-    lines = lines_from_windows(windows)
+    lines, sub_segments = refine_gaps(lines_from_windows(windows), ld_env, dvd_env, env_hop)
 
     def out_of(w: float) -> float:
         return intercept + slope * w - delta_s
@@ -275,7 +341,7 @@ def build_map(windows: list[dict], *, intercept: float, slope: float, delta_s: f
     if pieces:
         pieces[0].out_start_s = max(pieces[0].out_start_s, 0.0)
         pieces[-1].out_end_s = min(pieces[-1].out_end_s, total_s)
-    return RetimeMap(intercept, slope, delta_s, total_s, lines, pieces, switches)
+    return RetimeMap(intercept, slope, delta_s, total_s, lines, pieces, switches, sub_segments)
 
 
 # ------------------------------------------------------------------------------ subtitles

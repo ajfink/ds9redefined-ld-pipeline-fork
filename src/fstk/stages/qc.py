@@ -88,6 +88,19 @@ def _deliverable_present(ctx, manifest):
     return p.is_file(), str(p) if p.is_file() else f"deliverable {key} missing: {p}"
 
 
+def retime_acceptance(ctx, report: Path) -> dict | None:
+    """The approval of the ``retime-audio`` review when it is current and covers exactly this verification report
+    (unchanged since it was approved); None otherwise (missing, rejected, stale, or about another run)."""
+    from fstk.evidence.approvals import ApprovalBook
+
+    try:
+        status = ApprovalBook(ctx.profile.episode_state_dir(ctx.episode) / "approvals").status(
+            "retime-audio", expected_evidence=[report])
+    except FstkError:
+        return None
+    return status.record if status.satisfied else None
+
+
 @register
 class QcReport(Stage):
     id = "qc-report"
@@ -414,7 +427,12 @@ class QcReport(Stage):
             if gap_report is not None and gap_report.get("episode") not in (None, ctx.episode.code, str(ctx.episode)):
                 gates.append(Gate("retime output gaps", "ERROR", "retime gap report episode identity mismatch"))
             else:
-                gates.append(Gate("retime output gaps", *retime_gap_status(gap_report, "51" in tracks)))
+                accepted = None
+                if gap_report is not None and gap_report.get("status") == "FAIL":
+                    accepted = retime_acceptance(ctx, gap_path)
+                    if accepted:
+                        evidence["retime_acceptance"] = accepted.get("_path", "")
+                gates.append(Gate("retime output gaps", *retime_gap_status(gap_report, "51" in tracks, accepted)))
                 review += retime_review_intervals(gap_report)
         notes = []
         size = inventory.metrics.get("size_bytes")

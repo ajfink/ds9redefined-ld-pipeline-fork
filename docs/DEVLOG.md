@@ -1921,3 +1921,22 @@ Progress tab for that episode showed an old/interrupted job. Two causes, both in
   the owner's Emissary DVD is `V:\DS9S1D1\Deep Space 9 - S01E01-2 - Emissary.mkv`.
 - Tests: machines status/estimate/services/view/hand-off window, combined DVD names. Suite 750 passed (+ the known
   flaky black-frame test). The intermittent Qt abort in test_trim → test_ui_cleanup → test_ui also happens on CP92 code.
+
+## CP94 — S02E08 QC failure: approved retime edits, two-step edits, LD-only fill placement
+- **QC respects the retime-audio approval.** S02E08 (Legion): the review was approved ("Good enough!") at 17:39 and
+  QC failed at 17:51 on the same two edits. `qc.retime_acceptance` reads the current `retime-audio` approval; when it
+  covers exactly the verification report QC reads (unchanged), `retime_gap_status(..., accepted)` gives WARN naming
+  who accepted it and the note; the edits stay in the review intervals. Missing / rejected / stale / another run's
+  report → FAIL as before.
+- **Edits made of two steps.** The S02E08 failures were real: out 19:45–19:55 measured −60 ms (an ordinary chunk
+  too), and the 10 s before 4:21 −300 ms; the steps after both edits were right. The windows `dvd-ld-audio` matches
+  are 12 s apart and both lay between the last window and the edit. `retime_map.refine_gaps` scans every gap between
+  segments (3 s windows, 0.25 s, ±0.5 s lag against both neighbours) and inserts a segment where ≥ 1.5 s sits at a
+  steady third offset; `build_map` then places two switches. Listed as `sub_segments` in the retime map.
+- **LD-only fills started late.** For an LD-only edit the stretch neither line matches is the LD-only material
+  itself; the score difference there is noise, and the cut landed anywhere in it (2.25 s late for a 2.8 s fill in
+  the test, DVD sound from after the gap playing there). Now no-evidence there and the cut is at its start
+  (within 0.5 s in 3 seeds × 3 lengths). DVD-only edits unchanged.
+- Tests: QC acceptance (approved, other run, changed, rejected), two-step edits (60 ms + 2.1 s, −0.3 + −2.8 s,
+  0.3 + 1.0 s), no extra segment for a plain edit, LD-only fill placement. Suite 765 passed.
+- Next: re-run S02E08's retime on Legion; if the chart is green, re-run QC (or approve as is and re-run QC only).

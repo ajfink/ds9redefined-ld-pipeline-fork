@@ -204,3 +204,49 @@ def test_qc_reads_the_verification_report_of_the_current_retime_not_a_stale_firs
     assert verification_report_for(tmp_path, "retime-map-20261125t075304.json").name == \
         "retime-audio-verification.json"
     assert verification_report_for(tmp_path, None).name == "retime-audio-verification.json"
+
+
+def test_retime_edits_the_operator_accepted_are_a_warning_not_a_failure(tmp_path):
+    """S02E08 2026-11-30: the retime-audio review was approved ("Good enough!") and QC then failed the delivery on
+    the same two edits. An approval bound to this very report makes it a WARN naming who accepted it; a report that
+    changed since, or a rejection, still fails."""
+    from types import SimpleNamespace
+
+    from fstk.config.profile import SCHEMA, Profile
+    from fstk.core.identity import EpisodeId
+    from fstk.evidence.approvals import ApprovalBook
+    from fstk.qc.gates import retime_gap_status
+    from fstk.stages.qc import retime_acceptance
+
+    rep = {"status": "FAIL", "gaps": [{"label": "edit@260.6s", "status": "FAIL"}, {"label": "x", "status": "PASS"},
+                                      {"label": "edit@1196.6s", "status": "FAIL"}]}
+    assert retime_gap_status(rep, True)[0] == "FAIL"
+    status, detail = retime_gap_status(rep, True, {"actor": "andrew@Legion", "utc": "2026-11-30T17:39:38",
+                                                   "note": "Good enough!"})
+    assert status == "WARN" and detail.startswith("2 retime edit(s) did not line up; accepted by andrew on 2026-11-30")
+    assert "'Good enough!'" in detail
+    assert retime_gap_status({**rep, "status": "PASS", "gaps": []}, True, {"actor": "a"})[0] == "PASS"
+
+    prof = Profile.from_dict({"schema": SCHEMA, "machine": "T", "os": "linux", "data_root": str(tmp_path / "d"),
+                              "media_root": str(tmp_path / "m")})
+    ep = EpisodeId.parse("DS9:S02E08")
+    ctx = SimpleNamespace(profile=prof, episode=ep)
+    report = tmp_path / "retime-audio-verification-20261130t173753.json"
+    report.write_text('{"status": "FAIL"}')
+    other = tmp_path / "retime-audio-verification-20261130t113630.json"
+    other.write_text('{"status": "FAIL"}')
+    book = ApprovalBook(prof.episode_state_dir(ep) / "approvals")
+    assert retime_acceptance(ctx, report) is None                                   # nothing decided yet
+    book.record(review="retime-audio", decision="APPROVED", note="Good enough!", actor="andrew@Legion",
+                evidence=[report])
+    assert retime_acceptance(ctx, report)["note"] == "Good enough!"
+    assert retime_acceptance(ctx, other) is None                                    # approved another run's report
+    report.write_text('{"status": "FAIL", "changed": true}')
+    assert retime_acceptance(ctx, report) is None                                   # changed since it was approved
+    report.write_text('{"status": "FAIL"}')
+    import time
+
+    time.sleep(0.01)
+    book.record(review="retime-audio", decision="REJECTED", note="the edit at 4:21 is audible", actor="andrew@Legion",
+                evidence=[report])
+    assert retime_acceptance(ctx, report) is None
