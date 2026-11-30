@@ -117,3 +117,27 @@ def test_a_dvd_file_holding_both_parts_is_found_for_either(tmp_path):
     assert [p.name for p in find_dvd(tmp_path, "S01E03")] == ["Deep Space 9 - S01E03 - Past Prologue.mkv"]
     assert names_episode("x S01E01-E02 y.mkv", "S01E02") and not names_episode("x S01E10.mkv", "S01E01")
     assert not names_episode("S02E01-2.mkv", "S01E02")
+
+
+def test_a_stopped_item_holds_only_what_was_queued_behind_it(tmp_path):
+    """Flex S02E07 2026-11-30: the delivery that failed at 10:11 held the intake and the restarted delivery queued at
+    11:44, and nothing ran. A stopped item still holds work queued behind it before it stopped (intake, then
+    delivery); work added after it stopped does not wait for it; the same job carries on in the stopped item."""
+    from fstk.workflow.queue import FAILED, QUEUED
+
+    store = QueueStore(tmp_path / "queue.json")
+    first = store.add("DS9:S02E07", "intake")
+    chained = store.add("DS9:S02E07", "delivery")              # queued behind the intake before it stopped
+    first.status, first.finished_utc = FAILED, "2099-01-01T00:00:00+00:00"   # it stopped after both were queued
+    assert store.eligible(set()) == [] and chained.status == HELD and store.holder(chained) is first
+    chained.status = "done"
+    first.finished_utc = "2026-11-30T10:11:07+00:00"            # the 10:11 failure; new work comes after it
+    later, new = store.add_plan("DS9:S02E07", tmp_path / "intake2.json", "intake-ds9-s02e07-20261130t194434")
+    assert new and store.holder(later) is None and store.eligible(set()) == [later]
+    again, new = store.add_plan("DS9:S02E07", tmp_path / "intake3.json", "intake-ds9-s02e07-x")
+    assert not new and again is later                          # an intake is already waiting
+    first.job = "delivery-ds9-s02e07-20261130t043815"
+    first.kind = "delivery"
+    later.status = "done"
+    carried, new = store.add_plan("DS9:S02E07", tmp_path / "d.json", "delivery-ds9-s02e07-20261130t043815")
+    assert new and carried is first and first.status == QUEUED and first.plan == str(tmp_path / "d.json")

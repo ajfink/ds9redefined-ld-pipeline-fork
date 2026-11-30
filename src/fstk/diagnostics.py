@@ -149,7 +149,8 @@ def build_bundle(profile, out: str | Path, *, episodes: list[str] | None = None,
         if profile is not None:
             add_text("profile.json", json.dumps(profile.to_dict(), indent=2, default=str))
             ledger = (profile.path.parent if profile.path else profile.data_root) / "space-ledger.json"
-            for extra in (ledger, profile.data_root / "timings.json"):
+            for extra in (ledger, profile.data_root / "timings.json", profile.data_root / "queue.json",
+                          profile.data_root / "queue-runner.lock"):
                 if extra.is_file():
                     add_file(f"state/{extra.name}", extra, MAX_SMALL_BYTES)
         ld = logs_dir or log_dir()

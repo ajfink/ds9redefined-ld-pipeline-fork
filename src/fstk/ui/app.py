@@ -1373,17 +1373,23 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Cannot start", str(exc))
             return False
         runner = self.queue_runner
-        if not runner.running:
-            try:
-                runner.start()
-            except FstkError as exc:                    # another window runs this queue: it picks the item up
-                self.append_log(f"{item.episode}: queued; the window running the queue starts it ({exc})")
+        try:
+            # always: the saved "running" flag survives a restart, but this window's dispatcher may not be going yet
+            # (Mac/Flex 2026-11-30: Run said "started" and nothing ran)
+            runner.start()
+        except FstkError as exc:                        # another window runs this queue: it picks the item up
+            self.append_log(f"{item.episode}: queued; the window running the queue starts it ({exc})")
         store = runner.store
         busy = [i for i in store.items if i.status == RUNNING and i.id != item.id]
-        now = item.status == RUNNING or (len(busy) < runner.max_active and not any(
+        waits_for = store.holder(item)
+        now = item.status == RUNNING or (waits_for is None and len(busy) < runner.max_active and not any(
             i.episode == item.episode or (item.group and i.group == item.group) for i in busy))
         if not new:
             self.append_log(self.services.describe_queue_item(item))
+        elif waits_for is not None:
+            self.append_log(f"{item.episode}: queued behind its {waits_for.kind} ({waits_for.status}) on the Queue tab")
+            self.set_banner(f"{item.episode} is queued behind its {waits_for.kind} ({waits_for.status}); it starts "
+                            "when that one is done. See the Queue tab.", "info")
         elif now:
             self.append_log(f"{item.episode}: {path} started (through the queue)")
         else:

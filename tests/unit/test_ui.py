@@ -745,3 +745,22 @@ def test_restart_from_here_icon_confirms_then_reruns(services, tmp_path, qtbot, 
     monkeypatch.setattr(QMessageBox, "exec", answer("Continue"))
     p.restart_buttons["a"].click()
     assert calls == [(str(EP), "jr", "a", "op")] and started == ["p.json"]
+
+
+
+@pytest.mark.gui
+def test_run_starts_the_queue_after_a_restart_with_its_running_flag_saved(services, tmp_path, qtbot):
+    """Mac/Flex 2026-11-30: the queue's saved "running" flag survived the restart, nothing was waiting, so the window
+    never started its dispatcher; Run then said "started" and nothing ran."""
+    from fstk.ui.app import MainWindow
+
+    store = services.queue_store()
+    with store.lock:
+        store.running = True
+        store.save()
+    w = MainWindow(services, actor="op")
+    qtbot.addWidget(w)
+    assert w.queue_runner.running and not w.queue_runner.busy()
+    w.start_plan(str(review_plan(tmp_path)))
+    qtbot.waitUntil(lambda: "rv" in services.jobs("S01E20") and queue_idle(w), timeout=20000)
+    assert services.job_state("S01E20", "rv")["steps"]["r"]["status"] == "awaiting-review"

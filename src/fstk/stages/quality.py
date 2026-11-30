@@ -33,6 +33,7 @@ CHROMA_DENOISE = {"strength": 0.5, "limit": 2.0}
 FRAME_DEFECT_CAP = 0.02         # a frame with > 2 % flagged pixels is a flash/scene event, not a dropout
 MAX_DEFECT_HEIGHT = 14
 SAMPLE_COUNT = 36
+GEOMETRY_SAMPLE_COUNT = 120   # frames kept for the crop measurement (top band, side edges); cheap: every frame is read
 METRIC_STRIDE = 24
 GRAIN_SAMPLE_FLOOR = 4
 
@@ -93,7 +94,7 @@ class VideoQuality(Stage):
     # ------------------------------------------------------------------ the pass
     def _scan(self, ctx, vs, script: Path, d: dict, info: dict):
         frames = int(info["frames"])
-        want = set(sample_indices(frames))
+        want = set(sample_indices(frames)) | set(sample_indices(frames, GEOMETRY_SAMPLE_COUNT))
         samples_y: dict[int, np.ndarray] = {}
         metrics = {"grain": [], "chroma": [], "cross": []}
         found = 0
@@ -150,6 +151,9 @@ class VideoQuality(Stage):
         samples_y, metrics, found, fixes, residual, flagged = self._scan(ctx, vs, base, d, info)
         ctx.report(0.82, "levels, geometry, decisions")
 
+        main = set(sample_indices(info["frames"]))
+        geometry_ys = [samples_y[i] for i in sorted(samples_y)]
+        samples_y = {i: y for i, y in samples_y.items() if i in main}   # levels and the DVD as before (36 frames)
         ys = list(samples_y.values())
         ld_levels = measure.level_stats(ys)
         report: dict = {"schema": SCHEMA, "created_utc": utc_now_iso(), "episode": str(ctx.episode),
@@ -162,24 +166,37 @@ class VideoQuality(Stage):
         # ---- DVD as a measuring reference (levels, active area): never a pixel source
         dvd_luma, dvd_sar = {}, None
         if d["dvd"]:
-            dvd_luma, dvd_sar, skipped = self._dvd_samples(ctx, vs, ff, sorted(samples_y), d)
+            dvd_luma, dvd_sar, skipped = self._dvd_samples(ctx, vs, ff, sorted(samples_y), d, ld=samples_y)
             report["levels"]["dvd_samples"] = {"taken": len(dvd_luma), "skipped": skipped}
         if dvd_luma:
             report["levels"]["dvd"] = measure.level_stats(list(dvd_luma.values()))
             report["levels"]["compare"] = measure.compare_levels(ld_levels, report["levels"]["dvd"])
 
-        # ---- crop + aspect lock
-        crop = geometry.active_crop(ys)
+        # ---- crop + aspect lock (owner 2026-11-30: the top band and the side bars, FINDING-LD-TOP-BAND-AND-SIDE-BARS)
+        crop, crop_detail = geometry.ld_crop(geometry_ys)
+        report["geometry_detail"] = crop_detail
         src = ff.probe(Path(ctx.artifact_path("stack_master", m))).only("video")
         master_sar = Fraction(*[int(x) for x in (src.raw.get("sample_aspect_ratio") or "1:1").split(":")])
-        dvd_dar = None
+        dvd_dar, registration = None, None
         if dvd_luma and dvd_sar:
             dcrop = geometry.active_crop(list(dvd_luma.values()))
-            dw, dh = dcrop.size(*next(iter(dvd_luma.values())).shape[::-1])
+            dvd_h, dvd_w = next(iter(dvd_luma.values())).shape
+            dw, dh = dcrop.size(dvd_w, dvd_h)
             dvd_dar = Fraction(dw, dh) * dvd_sar
-            report["geometry_dvd"] = {"crop": dcrop.as_dict(), "dar_measured": float(dvd_dar)}
+            registration = geometry.combine_registrations(
+                [geometry.register(samples_y[f], dvd_luma[f]) for f in sorted(dvd_luma) if f in samples_y])
+            report["geometry_dvd"] = {"crop": dcrop.as_dict(), "dar_measured": float(dvd_dar),
+                                      "registration": registration}
+            if registration is not None:
+                checks = geometry.dvd_cross_check(crop, int(info["width"]), int(info["height"]), registration,
+                                                  dcrop, dvd_w, dvd_h)
+                report["geometry_dvd"]["checks"] = checks
+                geometry_flags = [f"{c['side']}: {c['note']} ({c['difference']:+} px)" for c in checks
+                                  if c["status"] != "PASS"]
+                report["geometry_dvd"]["flags"] = geometry_flags
         lock = geometry.lock_geometry(master_w=int(info["width"]), master_h=int(info["height"]),
-                                      master_sar=master_sar, ld_crop=crop, dvd_dar=dvd_dar)
+                                      master_sar=master_sar, ld_crop=crop, dvd_dar=dvd_dar,
+                                      registration=registration, dvd_sar=dvd_sar)
         report["geometry"] = lock
 
         # ---- hybrid cadence plan (advisory: lists video-origin stretches that 5->4 decimation would judder)
@@ -210,6 +227,8 @@ class VideoQuality(Stage):
 
         out = StepOutput(report=Path(d["report"]))
         out.data["issues"] = proof["issues"]
+        for flag in (report.get("geometry_dvd") or {}).get("flags") or []:
+            out.notes.append(f"crop against the DVD: {flag}")
         out.measure("quality.crop", lock["crop"])
         out.measure("quality.sar", lock["sar"])
         out.measure("quality.dar", lock["dar"])
@@ -235,7 +254,7 @@ class VideoQuality(Stage):
         info["plate_tests"] = doc.get("plate_tests", {})
         return info
 
-    def _dvd_samples(self, ctx, vs, ff, indices: list[int], d: dict):
+    def _dvd_samples(self, ctx, vs, ff, indices: list[int], d: dict, ld: dict | None = None):
         """Aligned DVD luma at the sampled output frames (8-bit codes), the DVD's sample aspect ratio, and the
         samples that could not be taken (with why: they are reported, not dropped silently)."""
         import numpy as np
@@ -275,7 +294,8 @@ class VideoQuality(Stage):
             except Exception as exc:
                 skipped.append(f"frame {f} (DVD frame {centre}): {str(exc).splitlines()[0][:160]}")
                 continue
-            out[f] = arr[len(arr) // 2].astype(np.float32)
+            frames_ = [a.astype(np.float32) for a in arr]
+            out[f] = frames_[_closest(ld[f], frames_)] if ld is not None and f in ld else frames_[len(frames_) // 2]
         return out, sar, skipped
 
     def _prove(self, ctx, vs, base: Path, finish: Path, info: dict, fixes, lock: dict, denoised: bool) -> dict:
@@ -327,6 +347,20 @@ def _boxes(mask: np.ndarray):
         if inside.any():
             out.append(measure.Dropout(int(x), int(y), int(w), int(h), int(inside.sum()), 0.0))
     return out
+
+
+def _closest(ld, candidates: list) -> int:
+    """Which of the DVD frames around the predicted one shows the same picture as the LD frame (small grey NCC): the
+    registration and the level comparison want the very same picture, not its neighbour."""
+    import cv2
+    import numpy as np
+
+    def small(a):
+        a = cv2.resize(np.asarray(a, np.float32), (96, 64), interpolation=cv2.INTER_AREA)[4:-4, 6:-6]
+        a = a - a.mean()
+        return a / (np.sqrt((a * a).sum()) or 1.0)
+    ref = small(ld)
+    return int(np.argmax([float((small(c) * ref).sum()) for c in candidates]))
 
 
 def _summ(rows: list[dict], keys) -> dict:

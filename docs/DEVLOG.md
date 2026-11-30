@@ -1981,3 +1981,27 @@ Progress tab for that episode showed an old/interrupted job. Two causes, both in
 - Tests: episode lock, stale-lock sweep, current job (Flex scenario), stack partial/previous-attempt, queue-only runs
   (not twice, end banner, other episode joins), UI tests moved from "window thread" to "queue idle". Suite 774 passed,
   clean exit.
+
+## CP98 — queue never started after a restart; stopped items held new work; LD top band and side bars
+- **Run said "started" and nothing ran (Mac S02E09, Flex S02E07).** `QueueRunner.running` is the saved flag; after a
+  restart with nothing waiting the window's dispatcher was never started, and `start_plan` only called `start()` when
+  the flag was off. `start_plan` now always calls `runner.start()` (idempotent).
+- **A stopped item held new work forever (Flex S02E07).** The delivery that failed at 10:11 held the intake and the
+  restarted delivery queued at 11:44. `queue.holds`: a waiting/running item always holds later items of the episode
+  (or pair); a stopped one (failed, blocked, stopped, review) only holds what was queued before it stopped.
+  `QueueStore.holder` names it; `start_plan` says "queued behind its delivery (failed)" instead of "started".
+  `add_plan` carries a stopped item of the same job on in its place (Restart from here, Run again).
+- S02E07's 7,685-frame master: CP97 already moves it aside and renders again; the run never got that far.
+- Debug bundles include `queue.json` and `queue-runner.lock`.
+- **LD top band and side bars (FINDING-LD-TOP-BAND-AND-SIDE-BARS).** `geometry.ld_crop` replaces `active_crop` for
+  the LD: `edge_band` cuts leading rows that are black, data (line-21 captions) or the half-line (each row against
+  the row two away, per half, over the frames); `side_edges` finds each side's edge as the first column holding 90 %
+  of the plateau against the column 4 further in (median over frames with picture beside that edge; stretches widen
+  it only for a ≥3-column shift); all rounded to even towards the band/bar. 120 sampled frames for geometry (the
+  36 for levels and the DVD unchanged). With a DVD: each sample's DVD frame is the best match in its ±4 window,
+  `register` (OpenCV ECC) places the DVD on the LD, `lock_geometry` takes the SAR from the registration (DVD SAR ×
+  sy / sx) instead of forcing the DVD's DAR, and `dvd_cross_check` flags a trim that cuts picture the DVD shows.
+  S02E08's real frames: top 4 (rows 0 data, 1 captions, 2 half-line, 3 one row above the DVD's frame), left 4,
+  right 4, bottom 0 → 480 lines.
+- Tests: queue holding/carry-on, restart running flag, band/half-line/caption, dark episode, registration + SAR +
+  cross-check. Suite 779 passed (the exit-time segfault is back).

@@ -240,6 +240,12 @@ class QueueStore:
                     continue
                 if it.plan == plan or (kind != "run" and it.kind == kind):
                     return it, False
+            for it in self.items:                  # the same job stopped earlier: carry that item on, in its place
+                if it.episode == episode and it.status in ATTENTION and it.job == job:
+                    it.plan, it.status, it.detail, it.finished_utc = plan, QUEUED, "carries on where it stopped", ""
+                    it.added_utc = utc_now_iso()
+                    self.save()
+                    return it, True
             parts = None
             if self.pair_resolver is not None:
                 with contextlib.suppress(Exception):
@@ -307,9 +313,10 @@ class QueueStore:
         """Queued items that may start now, in queue order; marks items held behind an earlier one."""
         out: list[Item] = []
         with self.lock:
-            seen: dict[str, bool] = {}            # episode (or linked pair) → an earlier item is not done
+            seen: dict[str, list[Item]] = {}      # episode (or linked pair) → its earlier items that are not done
             for it in self.items:
-                earlier_open = seen.get(it.episode, False) or bool(it.group and seen.get(it.group, False))
+                earlier = seen.get(it.episode, []) + (seen.get(it.group, []) if it.group else [])
+                earlier_open = any(holds(e, it) for e in earlier)
                 if it.status in (QUEUED, HELD):
                     if earlier_open or it.episode in active_episodes or (it.group and it.group in active_episodes):
                         if earlier_open and it.status == QUEUED:
@@ -319,10 +326,34 @@ class QueueStore:
                             it.status = QUEUED
                         out.append(it)
                 if it.status != DONE:
-                    seen[it.episode] = True
+                    seen.setdefault(it.episode, []).append(it)
                     if it.group:
-                        seen[it.group] = True
+                        seen.setdefault(it.group, []).append(it)
         return out
+
+    def holder(self, item: Item) -> Item | None:
+        """The earlier item this one waits for (same episode or linked pair), or None."""
+        with self.lock:
+            for e in self.items:
+                if e is item:
+                    return None
+                if e.status != DONE and (e.episode == item.episode or (item.group and e.group == item.group)) \
+                        and holds(e, item):
+                    return e
+        return None
+
+
+def holds(earlier: Item, later: Item) -> bool:
+    """Whether ``earlier`` (of the same episode or pair) keeps ``later`` waiting. One that is waiting or running
+    always does. One that stopped for attention (failed, blocked, stopped, needs review) holds only what was queued
+    behind it before it stopped (intake then delivery); work added after it stopped is the person's next move and
+    must not wait for it forever (Flex S02E07 2026-11-30: a failed delivery from 10:11 held the new intake and the
+    restarted delivery, and nothing ran)."""
+    if earlier.status in (QUEUED, RUNNING, HELD):
+        return True
+    if earlier.status in ATTENTION:
+        return not earlier.finished_utc or (later.added_utc or "") < earlier.finished_utc
+    return False
 
 
 def outcome(state: dict[str, Any], cancelled: bool) -> tuple[str, str]:
