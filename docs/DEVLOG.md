@@ -1893,3 +1893,16 @@ Progress tab for that episode showed an old/interrupted job. Two causes, both in
 - Proposal doc (not built): machine scheduling and Emissary.
 - Tests: chart/headline, retime PASS run writes the chart, download base (profile, project, removal, picker),
   reveal command. Suite 734 passed.
+
+## CP92 — special extended episode (Emissary) as a linked pair (ADR 0008)
+- Picker: "Special extended episode" checkbox → multi-selection; "Create linked pair" for two consecutive episodes of
+  one season (`episodes.adjacent_pair`, `create_pair`). Emissary's parts are `pair_only` in the catalog
+  (`PAIR_ONLY_REASON`); selecting either one shows `PAIR_NOTE` in the details.
+- Each part is an ordinary project; `sources.pair` + `mode.format = two_part` link them. The DVD chosen for one part
+  is recorded for the other if it has none. The queue adds both parts for either one, grouped, Part I first; a part
+  whose partner was removed queues alone.
+- Part II's `dvd-alignment` requires Part I's accepted alignment (same DVD file) and searches the DVD from where
+  Part I's last act ends (`alignment.measure(dvd_start=)`, `shift_dvd`), offsets reported in whole-DVD frames, search
+  300 s back for Part II's recap/title. Synthetic tests: Part II lines up there; Part I unaffected by the trailing DVD.
+- Not yet checked on real discs: Part I's LD audio clock and retime with the DVD continuing past the LD.
+- Suite 743 passed.

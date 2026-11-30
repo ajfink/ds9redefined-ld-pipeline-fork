@@ -53,18 +53,19 @@ class Item:
     started_utc: str = ""
     finished_utc: str = ""
     detail: str = ""
+    group: str = ""          # a linked pair ("pair:DS9:S01E01+DS9:S01E02"): its items run one after the other
     # live only (not saved)
     progress: float = field(default=0.0, compare=False)
     step: str = field(default="", compare=False)
 
     def to_dict(self) -> dict[str, Any]:
         return {k: getattr(self, k) for k in ("id", "episode", "kind", "status", "plan", "job", "added_utc",
-                                              "started_utc", "finished_utc", "detail")}
+                                              "started_utc", "finished_utc", "detail", "group")}
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> Item:
         return cls(**{k: d.get(k, "") for k in ("id", "episode", "kind", "status", "plan", "job", "added_utc",
-                                                 "started_utc", "finished_utc", "detail")})
+                                                 "started_utc", "finished_utc", "detail", "group")})
 
 
 class QueueStore:
@@ -84,6 +85,8 @@ class QueueStore:
         self._sig: tuple[int, int] | None = None          # file stamp when we last read or wrote it
         self._synced: dict[str, dict[str, Any]] = {}      # id → saved fields as of that moment
         self._flags: tuple[bool, bool] = (False, False)   # (running, sleep_when_done) as of that moment
+        #: episode → its linked pair in story order (a special extended episode), else None; set by the app
+        self.pair_resolver: Callable[[str], list[str] | None] | None = None
         self._load()
 
     @property
@@ -193,14 +196,37 @@ class QueueStore:
 
     # -- edits
     def add(self, episode: str, kind: str) -> Item:
+        """Queue ``kind`` for the episode. For one part of a linked pair both parts are queued, Part I first, as one
+        group: Part II waits for Part I (its DVD alignment starts where Part I's ends). Returns the episode's item."""
         if kind not in KINDS:
             raise FstkError(f"unknown queue task {kind!r}")
+        parts = None
+        if self.pair_resolver is not None:
+            with contextlib.suppress(Exception):
+                parts = self.pair_resolver(episode)
+        if parts and episode in parts:
+            group = "pair:" + "+".join(parts)
+            with self.lock:
+                mine = None
+                for ep in parts:
+                    try:
+                        it = self._add_one(ep, kind, group)
+                    except FstkError:
+                        if ep == episode:
+                            raise
+                        continue
+                    if ep == episode:
+                        mine = it
+                return mine
+        return self._add_one(episode, kind, "")
+
+    def _add_one(self, episode: str, kind: str, group: str) -> Item:
         with self.lock:
             dup = next((i for i in self.items if i.episode == episode and i.kind == kind
                         and i.status in (QUEUED, RUNNING, HELD)), None)
             if dup:
                 raise FstkError(f"{episode} {kind} is already in the queue")
-            it = Item(secrets.token_hex(4), episode, kind, added_utc=utc_now_iso())
+            it = Item(secrets.token_hex(4), episode, kind, added_utc=utc_now_iso(), group=group)
             self.items.append(it)
             self.save()
             return it
@@ -251,11 +277,11 @@ class QueueStore:
         """Queued items that may start now, in queue order; marks items held behind an earlier one."""
         out: list[Item] = []
         with self.lock:
-            seen: dict[str, bool] = {}            # episode → an earlier item is not done
+            seen: dict[str, bool] = {}            # episode (or linked pair) → an earlier item is not done
             for it in self.items:
-                earlier_open = seen.get(it.episode, False)
+                earlier_open = seen.get(it.episode, False) or bool(it.group and seen.get(it.group, False))
                 if it.status in (QUEUED, HELD):
-                    if earlier_open or it.episode in active_episodes:
+                    if earlier_open or it.episode in active_episodes or (it.group and it.group in active_episodes):
                         if earlier_open and it.status == QUEUED:
                             it.status = HELD
                     else:
@@ -264,6 +290,8 @@ class QueueStore:
                         out.append(it)
                 if it.status != DONE:
                     seen[it.episode] = True
+                    if it.group:
+                        seen[it.group] = True
         return out
 
 
@@ -421,14 +449,19 @@ class QueueRunner:
             active_eps = set()
             for item_id in self.active:
                 with contextlib.suppress(FstkError):
-                    active_eps.add(self.store.get(item_id).episode)
+                    running = self.store.get(item_id)
+                    active_eps.add(running.episode)
+                    if running.group:
+                        active_eps.add(running.group)
             if self.store.running and len(self.active) < self.max_active:
                 for it in self.store.eligible(active_eps):
                     if len(self.active) >= self.max_active:
                         break
-                    if it.episode in active_eps:
+                    if it.episode in active_eps or (it.group and it.group in active_eps):
                         continue
                     active_eps.add(it.episode)
+                    if it.group:
+                        active_eps.add(it.group)
                     t = threading.Thread(target=self._run_item, args=(it,), name=f"queue-{it.episode}", daemon=True)
                     self.active[it.id] = (t, None)
                     it.status, it.started_utc, it.detail = RUNNING, utc_now_iso(), "starting"

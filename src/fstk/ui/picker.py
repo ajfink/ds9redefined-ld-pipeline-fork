@@ -14,6 +14,7 @@ from pathlib import Path
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QCheckBox,
     QComboBox,
     QDialog,
@@ -31,6 +32,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
+from fstk.catalog.index import PAIR_NOTE
 from fstk.core.errors import FstkError
 
 STATE_COLOURS = {"workspace": "#1565c0", "downloaded": "#2e7d32", "partial": "#ef6c00",
@@ -58,6 +60,8 @@ class EpisodePicker(QDialog):
         self.series.currentIndexChanged.connect(self.populate)
         self.only_local = QCheckBox("Only episodes on this machine")
         self.only_local.toggled.connect(self.populate)
+        self.extended = QCheckBox("Special extended episode")
+        self.extended.toggled.connect(self.set_extended)
 
         self.tree = QTreeWidget()
         self.tree.setHeaderLabels(["Episode", "Title", "Captures", "EFM", "GiB", "Local", "Other devices"])
@@ -65,6 +69,7 @@ class EpisodePicker(QDialog):
         header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
         self.tree.currentItemChanged.connect(self.show_entry)
+        self.tree.itemSelectionChanged.connect(self.selection_changed)
         self.tree.itemDoubleClicked.connect(lambda *_: self.accept_selection())
         self.detail = QPlainTextEdit()
         self.detail.setReadOnly(True)
@@ -107,6 +112,9 @@ class EpisodePicker(QDialog):
             "create_btn": "Create a workspace for the selected episode. Nothing is downloaded until intake runs, "
                           "and only after the free-space check.",
             "open_btn": "Open the existing workspace of the selected episode.",
+            "extended": "One story told in two episodes next to each other (Emissary, S01E01 + S01E02). Tick this, then "
+                        "select both parts (Ctrl-click). They become a linked pair: one DVD choice for both, run one "
+                        "after the other, and Part II is lined up on the DVD where Part I ends.",
             "dl_choose": "Pick the folder this episode's captures are downloaded into (a folder named like the "
                          "others is made inside it). Only this episode: the app's downloads folder in Settings "
                          "does not change. The downloads are large; pick a drive with room.",
@@ -119,6 +127,7 @@ class EpisodePicker(QDialog):
         top.addWidget(self.search, 1)
         top.addWidget(self.series)
         top.addWidget(self.only_local)
+        top.addWidget(self.extended)
         split = QSplitter(Qt.Orientation.Horizontal)
         split.addWidget(self.tree)
         split.addWidget(self.detail)
@@ -191,7 +200,60 @@ class EpisodePicker(QDialog):
         item = self.tree.currentItem()
         return item.data(0, ROLE_ENTRY) if item is not None else None
 
+    # ---------------------------------------------------------------- special extended episode (linked pair)
+    def set_extended(self, on: bool) -> None:
+        mode = QAbstractItemView.SelectionMode.ExtendedSelection if on else QAbstractItemView.SelectionMode.SingleSelection
+        self.tree.setSelectionMode(mode)
+        self.create_btn.setText("Create linked pair" if on else "Create workspace")
+        if not on:
+            current = self.tree.currentItem()
+            self.tree.clearSelection()
+            if current is not None:
+                current.setSelected(True)
+        self.selection_changed()
+
+    def pair_selection(self) -> list:
+        """The selected episodes (entry, status), in list order."""
+        return [d for d in (i.data(0, ROLE_ENTRY) for i in self.tree.selectedItems()) if d]
+
+    def pair_problem(self) -> str:
+        """Why the selection is not a linked pair ('' when it is one)."""
+        from fstk.workspace.episodes import adjacent_pair
+
+        chosen = self.pair_selection()
+        if len(chosen) != 2:
+            return f"Select two episodes next to each other ({len(chosen)} selected)."
+        try:
+            adjacent_pair(chosen[0][0], chosen[1][0])
+        except FstkError as exc:
+            return str(exc)
+        return ""
+
+    def selection_changed(self) -> None:
+        if not self.extended.isChecked():
+            return
+        problem = self.pair_problem()
+        self.create_btn.setEnabled(not problem)
+        self.open_btn.setEnabled(False)
+        self.adopt_btn.setEnabled(False)
+        chosen = sorted(self.pair_selection(), key=lambda d: (d[0].season, d[0].episode))
+        lines = ["Special extended episode (linked pair)", ""]
+        for n, (e, st) in enumerate(chosen, start=1):
+            lines.append(f"Part {n}: {e.series}:{e.code}  {e.title_hint}  "
+                         f"({(e.selected_bytes or 0) / 1024 ** 3:.1f} GiB, {st.state})")
+        if chosen:
+            total = sum((e.selected_bytes or 0) for e, _ in chosen) / 1024 ** 3
+            lines += ["", f"Both parts download {total:.1f} GiB."]
+        lines += ["", problem or ("Ready: each part becomes its own project, linked. The DVD you choose for one part "
+                                   "is used for both; the queue runs Part II after Part I; Part II is lined up on "
+                                   "the DVD where Part I ends.")]
+        self.detail.setPlainText("\n".join(lines))
+        self.update_download_label()
+
     def show_entry(self, item, *_):
+        if self.extended.isChecked():
+            self.selection_changed()
+            return
         data = item.data(0, ROLE_ENTRY) if item is not None else None
         self.create_btn.setEnabled(bool(data and data[0].selectable and data[1].state != "workspace"))
         self.open_btn.setEnabled(bool(data and data[1].state == "workspace"))
@@ -204,8 +266,13 @@ class EpisodePicker(QDialog):
         others = [p for p in rows if not p.mine]
         self.handed = self.services.handed_to_me(e.episode_id) if others and st.state != "workspace" else None
         self.adopt_btn.setEnabled(self.handed is not None)
-        lines = [f"{e.series}:{e.code}  {e.title_hint}", "",
-                 f"Archive item : {e.identifier}", f"URL          : {e.url}",
+        lines = [f"{e.series}:{e.code}  {e.title_hint}", ""]
+        if e.pair_only:
+            import re
+
+            story = re.sub(r",?\s*Part\s+[IVX\d]+$", "", e.title.strip(), flags=re.IGNORECASE) or e.title
+            lines += [PAIR_NOTE.format(title=story), ""]
+        lines += [f"Archive item : {e.identifier}", f"URL          : {e.url}",
                  f"Kind         : {e.kind}",
                  f"Captures     : {', '.join(e.capture_labels) or '—'}",
                  f"Raw EFM files: {'—' if e.raw_efm_count is None else e.raw_efm_count}",
@@ -221,7 +288,7 @@ class EpisodePicker(QDialog):
             lines += ["", f"Shared workspace: {self.services.shared_problem}"]
         if e.warnings:
             lines += ["", "Warnings:"] + [f"  • {w}" for w in e.warnings]
-        if not e.selectable:
+        if not e.selectable and not e.pair_only:
             lines += ["", f"Not startable: {e.reason}"]
         lines += ["", "Titles come from capture filenames; confirm against the captures/DVD.",
                   "Creating a workspace downloads nothing; the intake plan checks live Archive",
@@ -231,6 +298,9 @@ class EpisodePicker(QDialog):
 
     # ---------------------------------------------------------------- actions
     def accept_selection(self) -> None:
+        if self.extended.isChecked():
+            self.create_pair()
+            return
         data = self.selected()
         if not data:
             return
@@ -280,10 +350,36 @@ class EpisodePicker(QDialog):
             free = f"{shutil.disk_usage(probe).free / 1024 ** 3:,.0f} GiB free there"
         except OSError:
             free = "free space unknown"
-        data = self.selected()
-        need = f", this episode needs {(data[0].selected_bytes or 0) / 1024 ** 3:.1f} GiB" if data else ""
+        if self.extended.isChecked():
+            pair = self.pair_selection()
+            need = (f", the two parts need {sum((e.selected_bytes or 0) for e, _ in pair) / 1024 ** 3:.1f} GiB"
+                    if pair else "")
+        else:
+            data = self.selected()
+            need = f", this episode needs {(data[0].selected_bytes or 0) / 1024 ** 3:.1f} GiB" if data else ""
         kind = "this episode only" if self.dl_base else "the app's folder"
         self.dl_label.setText(f"Download to: {where} ({kind}; {free}{need})")
+
+    def create_pair(self) -> None:
+        if self.pair_problem():
+            return
+        chosen = self.pair_selection()
+        existing: dict[str, str] = {}
+        try:
+            for e, _st in chosen:
+                ep = self.services.existing_for_catalog(e)
+                if ep is not None:
+                    choice = self.ask_existing(ep)
+                    if not choice:
+                        return
+                    existing[str(ep)] = choice
+            first, _second = self.services.create_pair(chosen[0][0], chosen[1][0], actor=self.actor,
+                                                       existing=existing, downloads_base=self.dl_base)
+        except FstkError as exc:
+            QMessageBox.warning(self, "Cannot create the linked pair", str(exc))
+            return
+        self.chosen = first
+        self.accept()
 
     def adopt_selection(self) -> None:
         data = self.selected()

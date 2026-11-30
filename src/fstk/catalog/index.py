@@ -32,6 +32,13 @@ from .archive import CATALOG_SCHEMA, load_catalog, parse_episode_request, resolv
 
 PICKER_SERIES = ("DS9", "VOY", "TNG")
 PROCESSABLE_SERIES = ("DS9", "VOY")
+#: Why a two-part story is not startable on its own; it is startable as a linked pair ("Special extended episode").
+PAIR_ONLY_REASON = ("Emissary requires its dedicated two-part workflow and cannot use generic episode intake: tick "
+                    "“Special extended episode” and select Part I and Part II together.")
+#: Shown in the picker's details for each part of a story the DVD carries as one feature.
+PAIR_NOTE = ("Special extended episode: {title} is one story in two parts (S01E01 + S01E02), and the DVD has it as "
+             "one feature. Tick “Special extended episode” and select both parts; they become a linked pair: one DVD "
+             "choice for both, run one after the other, Part II lined up on the DVD where Part I ends.")
 _CAPTURE_SUFFIX = re.compile(r"-(?:L|M|P)\d+$", re.IGNORECASE)
 
 LOCAL_STATES = ("workspace", "downloaded", "partial", "remote", "lookup-only")
@@ -53,6 +60,11 @@ class CatalogEntry:
     warnings: tuple[str, ...]
     selectable: bool
     reason: str = ""
+
+    @property
+    def pair_only(self) -> bool:
+        """Not startable alone, but startable as one part of a linked pair."""
+        return not self.selectable and self.reason == PAIR_ONLY_REASON
 
     @property
     def code(self) -> str:
@@ -132,7 +144,7 @@ def _selection(catalog: dict, series: str, season: int, episode: int) -> tuple[b
     reason = ""
     if not selectable:
         if emissary:
-            reason = "Emissary requires its dedicated two-part workflow and cannot use generic episode intake."
+            reason = PAIR_ONLY_REASON
         elif result.get("status") == "combined-item-only":
             reason = "Listed only inside a combined item; not routed as a single-episode download."
         elif series == "TNG":

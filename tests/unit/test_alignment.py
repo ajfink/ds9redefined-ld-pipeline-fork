@@ -187,3 +187,36 @@ def test_an_opening_that_cannot_be_found_sends_the_alignment_to_review(episode):
     res = al.measure(other[:len(ld)], dvd, params=PARAMS)           # a different episode's LD
     assert not res.opening["found"] and res.decision == "NEEDS-REVIEW"
     assert any("opening pictures were not found" in r for r in res.reasons)
+
+
+def test_part_two_is_lined_up_on_the_dvd_where_part_one_ends():
+    """A story the DVD carries as one feature: Part I's picture, then Part II's. The LD of Part II starts with its own
+    front matter and then carries on from the DVD's Part II. Searched from where Part I ends, it lines up there,
+    reported in frames of the whole DVD; the ordinary search (from the DVD's start) cannot reach that far."""
+    part1 = programme(np.random.default_rng(31), lengths=(150, 170, 140, 160, 180, 150, 130))
+    part2 = programme(np.random.default_rng(32))
+    dvd = np.vstack([black(30), part1, black(20), part2])
+    front = programme(np.random.default_rng(33), lengths=(150, 130, 120))
+    ld = np.vstack([front, black(20), part2, black(40)])
+    start = 30 + len(part1)                                       # where Part I's picture ends on the DVD
+    res = al.measure(ld, dvd, params=PARAMS, dvd_start=start)
+    expected = (start + 20) - (len(front) + 20)                   # whole-DVD frame − LD frame for Part II
+    assert res.acts and np.allclose(res.acts[0].values, expected, atol=0.6)
+    assert res.opening.get("found") and res.opening["dvd_frame"] >= start and res.params["dvd_start"] == start
+    assert res.decision == "AUTO-ACCEPTED", res.reasons
+    assert al.offset_at(al.path_array(res), len(front) + 100) == expected
+    plain = al.measure(ld, dvd, params=PARAMS)
+    assert plain.decision != "AUTO-ACCEPTED"
+    with pytest.raises(ValueError, match="outside the DVD"):
+        al.measure(ld, dvd, params=PARAMS, dvd_start=len(dvd))
+
+
+def test_part_one_aligns_as_usual_when_the_dvd_goes_on_with_part_two():
+    part1 = programme(np.random.default_rng(31))
+    part2 = programme(np.random.default_rng(32))
+    dvd = np.vstack([black(30), part1, black(20), part2])
+    front = programme(np.random.default_rng(33), lengths=(150, 130, 120))
+    ld = np.vstack([front, black(20), part1, black(60)])
+    res = al.measure(ld, dvd, params=PARAMS)
+    assert res.decision == "AUTO-ACCEPTED", res.reasons
+    assert len(res.acts) == 1 and np.allclose(res.acts[0].values, 30 - (len(front) + 20), atol=0.6)

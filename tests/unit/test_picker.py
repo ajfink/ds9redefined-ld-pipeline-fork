@@ -59,7 +59,8 @@ def test_picker_blocks_lookup_only_and_emissary(services, qtbot):
     assert not dlg.create_btn.isEnabled() and "lookup-only" in dlg.detail.toPlainText()
     dlg.search.setText("DS9 S01E01")
     dlg.tree.setCurrentItem(_find(dlg.tree, "S01E01"))
-    assert not dlg.create_btn.isEnabled() and "two-part" in dlg.detail.toPlainText()
+    text = dlg.detail.toPlainText()
+    assert not dlg.create_btn.isEnabled() and "Special extended episode" in text and "S01E01 + S01E02" in text
 
 
 def test_picker_local_folder_and_main_window_integration(services, qtbot, tmp_path):
@@ -123,3 +124,46 @@ def test_picker_downloads_one_episode_to_its_own_folder(services, qtbot, tmp_pat
     ep = services.episodes()[0]
     manifest = services.profile.episode_state_dir(ep) / "manifest" / "manifest.json"
     assert str(big) in manifest.read_text()
+
+
+def test_special_extended_episode_creates_emissary_as_a_linked_pair(services, qtbot):
+    from fstk.ui.picker import EpisodePicker
+
+    dlg = EpisodePicker(services, actor="op")
+    qtbot.addWidget(dlg)
+    dlg.search.setText("DS9 S01")
+    e1, e2, e3 = (_find(dlg.tree, c) for c in ("S01E01", "S01E02", "S01E03"))
+    dlg.tree.setCurrentItem(e2)
+    assert "Special extended episode" in dlg.detail.toPlainText()    # the note on Part II too
+    dlg.extended.setChecked(True)
+    assert dlg.create_btn.text() == "Create linked pair"
+    dlg.tree.clearSelection()
+    e1.setSelected(True)
+    assert not dlg.create_btn.isEnabled() and "1 selected" in dlg.detail.toPlainText()
+    e3.setSelected(True)
+    assert not dlg.create_btn.isEnabled() and "next to each other" in dlg.detail.toPlainText()
+    e3.setSelected(False)
+    e2.setSelected(True)
+    text = dlg.detail.toPlainText()
+    assert dlg.create_btn.isEnabled() and "Part 1: DS9:S01E01" in text and "Part 2: DS9:S01E02" in text
+    assert "two parts need" in dlg.dl_label.text()
+    dlg.accept_selection()
+    assert dlg.chosen.canonical == "DS9:S01E01"
+    assert sorted(e.canonical for e in services.episodes()) == ["DS9:S01E01", "DS9:S01E02"]
+    assert services.pair_parts("DS9:S01E02") == ["DS9:S01E01", "DS9:S01E02"]
+    dlg.extended.setChecked(False)
+    assert dlg.create_btn.text() == "Create workspace"
+
+
+def test_a_part_whose_partner_was_removed_is_queued_on_its_own(services, qtbot):
+    from fstk.catalog.index import CatalogIndex
+    from fstk.core.identity import EpisodeId
+    from fstk.workspace.removal import remove_episode
+
+    index = CatalogIndex.load()
+    services.create_pair(index.find("DS9", 1, 1), index.find("DS9", 1, 2), actor="op")
+    remove_episode(services.profile, EpisodeId.parse("DS9:S01E01"), {"project"}, actor="op")
+    assert services.pair_parts("DS9:S01E02") is None
+    store = services.queue_store()
+    store.add("DS9:S01E02", "intake")
+    assert [i.episode for i in store.items] == ["DS9:S01E02"] and store.items[0].group == ""

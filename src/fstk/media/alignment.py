@@ -677,9 +677,35 @@ def decide(res: AlignmentResult) -> None:
     res.decision = "AUTO-ACCEPTED" if not reasons else "NEEDS-REVIEW"
 
 
+def shift_dvd(res: AlignmentResult, start: int) -> None:
+    """Re-express a result measured on ``dvd[start:]`` in frames of the whole DVD (offsets are DVD − master)."""
+    if not start:
+        return
+    res.offsets = np.where(res.matched, res.offsets + start, res.offsets).astype(res.offsets.dtype)
+    res.sub = res.sub + start
+    for a in res.acts:
+        a.values = [v + start for v in a.values]
+    op = res.opening
+    if op.get("found"):
+        op["dvd_frame"] = int(op["dvd_frame"]) + start
+        op["offset"] = int(op["offset"]) + start
+    for t in op.get("tried", []):
+        t["dvd_frame"] = int(t["dvd_frame"]) + start
+    res.params = {**res.params, "dvd_start": start}
+
+
 def measure(master: np.ndarray, dvd: np.ndarray, *, params: dict[str, Any] | None = None,
-            progress=None) -> AlignmentResult:
-    """Forward path → act model → frame-by-frame consistency → reverse check → decision."""
+            progress=None, dvd_start: int = 0) -> AlignmentResult:
+    """Forward path → act model → frame-by-frame consistency → reverse check → decision.
+
+    ``dvd_start``: the LD lines up with the DVD from this frame on (Part II of a story the DVD has as one feature
+    starts where Part I ends). Everything is measured on ``dvd[dvd_start:]`` and reported in whole-DVD frames."""
+    if dvd_start:
+        if not 0 < dvd_start < len(dvd) - 1000:
+            raise ValueError(f"DVD start frame {dvd_start} is outside the DVD ({len(dvd)} frames)")
+        res = measure(master, dvd[dvd_start:], params=params, progress=progress)
+        shift_dvd(res, dvd_start)
+        return res
     fwd = align(master, dvd, params=params, progress=progress)
     fit_acts(fwd)
     if progress:

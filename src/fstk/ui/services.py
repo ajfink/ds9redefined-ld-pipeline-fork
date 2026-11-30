@@ -160,6 +160,13 @@ class Services:
         return create_from_catalog(self.profile, entry, actor=actor, catalog_summary=self.catalog().summary(),
                                    existing=existing, downloads_base=downloads_base or None).load().episode
 
+    def create_pair(self, first, second, *, actor: str, existing: dict | None = None,
+                    downloads_base: str = "") -> tuple[EpisodeId, EpisodeId]:
+        from fstk.workspace.episodes import create_pair
+
+        return create_pair(self.profile, first, second, actor=actor, catalog_summary=self.catalog().summary(),
+                           existing=existing, downloads_base=downloads_base or None)
+
     def existing_for_local(self, folder: str | Path) -> EpisodeId | None:
         from fstk.workspace.episodes import existing_for_local
 
@@ -260,10 +267,19 @@ class Services:
         return bool(change_sources(self.profile, {"dvd_root": str(folder) if folder else None}))
 
     def set_dvd(self, episode: str | EpisodeId, file: str | Path | None, actor: str) -> str | None:
-        """Record the DVD file for this episode, or ``None`` for "no DVD (LD-only route)"."""
-        from fstk.workspace.dvd import record_dvd
+        """Record the DVD file for this episode, or ``None`` for "no DVD (LD-only route)". For a linked pair (a special
+        extended episode) the other part gets the same choice when it has none yet: the DVD carries both parts."""
+        from fstk.workspace.dvd import dvd_status, record_dvd
+        from fstk.workspace.episodes import partner_of
 
-        return record_dvd(self.workspace(episode).store, actor, file)
+        store = self.workspace(episode).store
+        out = record_dvd(store, actor, file)
+        partner = partner_of(store.load())
+        if partner is not None:
+            other = self.workspace(partner).store
+            if other.exists() and dvd_status(other.load())["state"] == "unset":
+                record_dvd(other, actor, file)
+        return out
 
     # ---------------------------------------------------------------- DVD opening packs
     def opening_pack_target(self, episode: str | EpisodeId) -> Path:
@@ -796,7 +812,18 @@ class Services:
 
         if getattr(self, "_queue_store", None) is None:
             self._queue_store = QueueStore(self.profile.data_root / "queue.json")
+            self._queue_store.pair_resolver = self.pair_parts
         return self._queue_store
+
+    def pair_parts(self, episode: str | EpisodeId) -> list[str] | None:
+        """The linked pair this episode belongs to, in story order (a special extended episode), else None."""
+        from fstk.workspace.episodes import pair_of
+
+        store = self.workspace(episode).store
+        link = pair_of(store.load()) if store.exists() else None
+        if not link or not all(self.workspace(p).store.exists() for p in link["parts"]):
+            return None                                     # the other part was removed: run this one on its own
+        return list(link["parts"])
 
     def queue_plan(self, episode: str, kind: str) -> Path:
         """The plan a queue item runs, written when it starts (so it sees what earlier work measured)."""

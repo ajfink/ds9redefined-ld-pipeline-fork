@@ -31,12 +31,46 @@ from fstk.core.timeutil import utc_now_iso, utc_stamp
 from fstk.media import alignment as al
 from fstk.media import alignment_visual as vis
 
-from .base import ArtifactExists, Stage, StepOutput, StepPlan, ValueIs, register
+from .base import ArtifactExists, Custom, Stage, StepOutput, StepPlan, ValueIs, register
 
 GRID = Fraction(30000, 1001)
 DESC_SCHEMA = "fstk-video-descriptors-v1"
 REPORT_SCHEMA = "fstk-dvd-alignment-v1"
 TUNABLE = tuple(al.DEFAULTS)
+
+
+#: Part II of a linked pair: the LD may open with a recap and its own title card before the DVD carries on, so the
+#: search reaches further back than an ordinary episode's LD-only front (about 50 s; the default reaches 100 s).
+PART_TWO_MIN_OFFSET = -9000
+
+
+def part_one_end(ctx, manifest) -> tuple[int | None, str]:
+    """For Part II of a linked pair on the same DVD file as Part I: the DVD frame where Part I's picture ends
+    (``None`` and why when Part I is not aligned yet). ``(0, "")`` for anything else: the whole DVD is searched."""
+    from fstk.workspace.episodes import pair_of, partner_of, store_for
+
+    link = pair_of(manifest)
+    if not link or int(link.get("part", 1)) != 2:
+        return 0, ""
+    first = partner_of(manifest)
+    store = store_for(ctx.profile, first)
+    if not store.exists():
+        return 0, ""
+    other = store.load()
+    mine, theirs = manifest.artifact("dvd") or {}, other.artifact("dvd") or {}
+    if not theirs.get("path") or Path(str(theirs["path"])) != Path(str(mine.get("path", ""))):
+        return 0, ""                                        # each part has its own DVD file: nothing to continue from
+    acts = (other.get("video.dvd_alignment") or {}).get("acts") or []
+    if not acts:
+        return None, f"{first} (Part I) needs an accepted DVD alignment first: Part II starts on the DVD where it ends"
+    last = acts[-1]
+    end = float(last["end_frame"]) + float(np.interp(float(last["end_frame"]), last["knots"], last["values"]))
+    return round(end), f"Part I ends at DVD frame {round(end)}"
+
+
+def _part_one_aligned(ctx, manifest):
+    start, why = part_one_end(ctx, manifest)
+    return start is not None, why or "not the second part of a linked pair"
 
 
 def _source_id(path: Path) -> dict:
@@ -76,7 +110,8 @@ class DvdAlignment(Stage):
     description = ("Sequential 48×36 descriptors of the stack master and DVD; continuity-constrained "
                    "alignment with an unmatched state; dense and reverse checks; auto-accepted when "
                    "every check passes, otherwise held for review.")
-    requires = (ValueIs("mode.dvd_reference_available", True), ArtifactExists("dvd"), ArtifactExists("stack_master"))
+    requires = (ValueIs("mode.dvd_reference_available", True), ArtifactExists("dvd"), ArtifactExists("stack_master"),
+                Custom("linked Part I aligned", _part_one_aligned))
     writes = ("video.dvd_alignment", "video.dvd_origin_master_frame")
     writes_artifacts = ("master_descriptors", "dvd_descriptors", "align_npy", "alignment_report",
                         "alignment_summary", "alignment_sheet")
@@ -116,11 +151,17 @@ class DvdAlignment(Stage):
         outputs += list(names.values())
         inputs = [master, dvd] + [Path(d["path"]) for d in desc.values() if d["reused"]]
         tuned = {k: params[k] for k in TUNABLE if k in params}
+        dvd_start, why = part_one_end(ctx, m)
+        if dvd_start is None:
+            raise GateError(why)
+        if dvd_start and "min_offset" not in tuned:
+            tuned["min_offset"] = PART_TWO_MIN_OFFSET
         return StepPlan(self.id, params, inputs=inputs, outputs=outputs,
                         input_scope={str(master): SCOPE_HEAD_TAIL, str(dvd): SCOPE_HEAD_TAIL},
                         summary=("descriptors: " + ", ".join(f"{r} {'reused' if d['reused'] else 'decode'}"
                                                              for r, d in desc.items())),
                         data={"master": str(master), "dvd": str(dvd), "desc": desc, "params": tuned,
+                              "dvd_start": dvd_start, "dvd_start_note": why,
                               **{k: str(v) for k, v in names.items()}})
 
     # ------------------------------------------------------------------ run
@@ -161,7 +202,9 @@ class DvdAlignment(Stage):
         ctx.check_cancel()
         dvd = self._descriptors(ctx, "dvd", Path(d["dvd"]), d["desc"]["dvd"], 0.25, 0.1)
         ctx.check_cancel()
-        res = al.measure(master, dvd, params=d["params"],
+        if d.get("dvd_start"):
+            ctx.report(0.35, f"linked Part II: searching the DVD from frame {d['dvd_start']} ({d.get('dvd_start_note')})")
+        res = al.measure(master, dvd, params=d["params"], dvd_start=int(d.get("dvd_start") or 0),
                          progress=lambda f, msg: ctx.report(0.35 + 0.6 * f, msg))
         path = al.path_array(res)
         if len(path) < 2 or not res.acts:

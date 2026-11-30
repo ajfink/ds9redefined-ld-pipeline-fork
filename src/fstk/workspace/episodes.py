@@ -76,13 +76,13 @@ def existing_for_catalog(profile, entry: CatalogEntry) -> EpisodeId | None:
 
 def create_from_catalog(profile, entry: CatalogEntry, *, actor: str, catalog_summary: dict | None = None,
                         allow_parallel: bool = False, existing: str = "error",
-                        downloads_base: str | Path | None = None) -> ManifestStore:
+                        downloads_base: str | Path | None = None, as_pair_part: bool = False) -> ManifestStore:
     """Add the catalog episode. ``existing`` as for ``create_from_local``: ``inherit`` keeps the project and points
     it at this Archive item; ``replace`` deletes the project record (never media) and starts a new one.
 
     ``downloads_base`` is a folder this episode's captures download into (a folder named like every other capture
     folder is made inside it), so one episode can go to a roomy drive without changing the app's downloads folder."""
-    if not entry.selectable:
+    if not entry.selectable and not (as_pair_part and entry.pair_only):
         raise FstkError(f"{entry.series}:{entry.code} cannot be started from the catalog: {entry.reason}")
     if existing not in ("error", "inherit", "replace"):
         raise FstkError(f"unknown choice for an existing project: {existing!r}")
@@ -173,3 +173,66 @@ def create_from_local(profile, folder: str | Path, *, actor: str, allow_parallel
     store.create(m, by=actor, reason=f"created from local folder {scan['source_dir']}")
     _publish(profile, ep)
     return store
+
+
+# ------------------------------------------------------------------------ linked pairs
+def adjacent_pair(first: CatalogEntry, second: CatalogEntry) -> tuple[CatalogEntry, CatalogEntry]:
+    """The two entries in story order if they are next to each other (same series and season, consecutive
+    episodes) and each can be started as part of a pair; raises FstkError saying why not."""
+    a, b = sorted((first, second), key=lambda e: (e.series, e.season, e.episode))
+    if a.series != b.series or a.season != b.season or b.episode != a.episode + 1:
+        raise FstkError(f"a special extended episode is two episodes next to each other in the same season; "
+                        f"{a.series}:{a.code} and {b.series}:{b.code} are not")
+    for e in (a, b):
+        if not (e.selectable or e.pair_only):
+            raise FstkError(f"{e.series}:{e.code} cannot be started from the catalog: {e.reason}")
+    return a, b
+
+
+def pair_title(a: CatalogEntry, b: CatalogEntry) -> str:
+    """"Emissary" from "Emissary, Part I" and "Emissary, Part II"; else both titles."""
+    import re
+
+    ta, tb = (re.sub(r",?\s*Part\s+[IVX\d]+$", "", t.strip(), flags=re.IGNORECASE) for t in (a.title, b.title))
+    return ta if ta and ta == tb else f"{a.title} / {b.title}"
+
+
+def create_pair(profile, first: CatalogEntry, second: CatalogEntry, *, actor: str, catalog_summary: dict | None = None,
+                existing: dict | None = None, downloads_base: str | Path | None = None) -> tuple[EpisodeId, EpisodeId]:
+    """Add two consecutive episodes as one linked story (a "special extended episode", e.g. Emissary S01E01+E02).
+
+    Each part stays an ordinary project with its own captures and its own steps. The link (``sources.pair``) makes
+    the DVD choice of one part apply to the other, the queue run Part II after Part I, and Part II's DVD alignment
+    start on the DVD where Part I's ends (the DVD carries the story as one feature). ``existing`` maps an episode
+    that already has a project here to "inherit" or "replace" (see ``create_from_catalog``)."""
+    a, b = adjacent_pair(first, second)
+    existing = existing or {}
+    parts = [str(a.episode_id), str(b.episode_id)]
+    title = pair_title(a, b)
+    for entry in (a, b):
+        if existing_for_catalog(profile, entry) is not None and str(entry.episode_id) not in existing:
+            raise FstkError(f"{entry.episode_id} already has a workspace; choose to keep or replace it")
+    for n, entry in enumerate((a, b), start=1):
+        store = create_from_catalog(profile, entry, actor=actor, catalog_summary=catalog_summary,
+                                    existing=existing.get(str(entry.episode_id), "error"),
+                                    downloads_base=downloads_base, as_pair_part=True)
+        link = {"parts": parts, "part": n, "title": title}
+        with store.transaction(by=actor, reason=f"linked with {parts[2 - n]} as {title} (part {n} of 2)",
+                               stage="intake") as m:
+            src = dict(m.doc.get("sources") or {})
+            src["pair"] = link
+            m.set_sources(src)
+            m.set("mode.format", "two_part", by=actor, note=f"special extended episode {title}, part {n} of 2")
+        _publish(profile, entry.episode_id)
+    return a.episode_id, b.episode_id
+
+
+def pair_of(manifest) -> dict | None:
+    """The episode's link (``{"parts": [first, second], "part": 1|2, "title": ...}``), or None."""
+    link = ((manifest.doc.get("sources") if manifest is not None else None) or {}).get("pair")
+    return link if isinstance(link, dict) and len(link.get("parts") or []) == 2 else None
+
+
+def partner_of(manifest) -> EpisodeId | None:
+    link = pair_of(manifest)
+    return EpisodeId.parse(link["parts"][2 - int(link["part"])]) if link else None
