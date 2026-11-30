@@ -100,5 +100,18 @@ def check_colour_tags(stream: dict, *, expect_dar: str | None = None, expect_sar
     for key, want in (("sample_aspect_ratio", expect_sar), ("display_aspect_ratio", expect_dar)):
         if want:
             got = stream.get(key)
-            rows.append({"check": key, "value": got, "expected": want, "status": "PASS" if got == want else "FAIL"})
+            same = got == want or (key == "sample_aspect_ratio" and _same_ratio(got, want, SAR_TOLERANCE))
+            rows.append({"check": key, "value": got, "expected": want, "status": "PASS" if same else "FAIL"})
     return rows
+
+
+SAR_TOLERANCE = 1e-4          # the muxer re-reduces a signalled SAR to bounded integers (1563:1847 → 8591:10152)
+
+
+def _same_ratio(got, want, tolerance: float) -> bool:
+    """Two ``n:d`` ratios that are equal within ``tolerance`` (relative); the DAR check stays exact."""
+    try:
+        a, b = (Fraction(*[int(x) for x in str(v).split(":")]) for v in (got, want))
+    except (ValueError, ZeroDivisionError, TypeError):
+        return False
+    return b != 0 and abs(float(a / b) - 1.0) <= tolerance

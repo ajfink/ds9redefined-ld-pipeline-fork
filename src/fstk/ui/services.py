@@ -364,6 +364,23 @@ class Services:
         out.sort(reverse=True)
         return [(job, label) for _c, job, label in out]
 
+    def run_blocker(self, episode: str | EpisodeId) -> str:
+        """Why a new run of this episode must not start now ('' if it may): a job of it is running (here, in another
+        window or on another computer) or an item for it waits in the queue. Two jobs of one episode would race on
+        the same files (Flex 2026-11-30: Run to delivery was pressed while the queue was 66 % through its encode)."""
+        from fstk.workflow.queue import QUEUED, RUNNING
+        from fstk.workspace.removal import running_jobs
+
+        ep = episode if isinstance(episode, EpisodeId) else EpisodeId.parse(str(episode))
+        running = running_jobs(self.profile, ep)
+        if running:
+            return f"{ep} is already being worked on: {'; '.join(running)}. Wait for it to finish, or cancel it first."
+        item = self.queue_item(ep)
+        if item is not None and item.status in (RUNNING, QUEUED):
+            return (f"{ep} already has a {item.kind} in the queue ({'running' if item.status == RUNNING else 'waiting'})."
+                    " Wait for it, or remove it from the queue first.")
+        return ""
+
     def queue_item(self, episode: str | EpisodeId):
         """The queue item that speaks for this episode now, or None.
 

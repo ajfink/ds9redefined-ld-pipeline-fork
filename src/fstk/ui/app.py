@@ -1267,6 +1267,10 @@ class MainWindow(QMainWindow):
                 return
             self._queue_intake_beside_run(self.episode)
             return
+        blocker = self.services.run_blocker(self.episode)
+        if blocker:
+            QMessageBox.information(self, "Already running", blocker)
+            return
         try:
             path = self.services.write_intake_plan(self.episode)
         except FstkError as exc:
@@ -1298,6 +1302,10 @@ class MainWindow(QMainWindow):
         LOG.info("action run-delivery episode=%s", self.episode)
         if not self.episode:
             QMessageBox.information(self, "Select an episode", "Pick an episode in the list on the left first.")
+            return
+        blocker = self.services.run_blocker(self.episode)
+        if blocker:
+            QMessageBox.information(self, "Already running", blocker)
             return
         try:
             path = self.services.write_delivery_plan(self.episode)
@@ -1594,7 +1602,10 @@ class MainWindow(QMainWindow):
         self.pack_worker = CallWorker(lambda: self.services.save_opening_pack(episode, force=force, cancel=cancel))
         self.pack_worker.moveToThread(self.pack_thread)
         self.pack_thread.started.connect(self.pack_worker.run)
-        self.pack_worker.done.connect(lambda res: self._pack_done(episode, res))
+        self.pack_episode = episode
+        # A bound method of this window, not a lambda: a lambda has no thread of its own, so Qt ran it on the pack
+        # thread, which then waited on itself and showed a dialog from the wrong thread (Mac abort, 2026-11-29).
+        self.pack_worker.done.connect(self._pack_done_slot)
         self.pack_worker.failed.connect(self._pack_failed)
         self.pack_thread.start()
 
@@ -1603,6 +1614,10 @@ class MainWindow(QMainWindow):
             self.pack_thread.quit()
             self.pack_thread.wait()
         self.pack_thread = None
+
+    @Slot(object)
+    def _pack_done_slot(self, res) -> None:
+        self._pack_done(getattr(self, "pack_episode", "") or self.episode, res)
 
     def _pack_done(self, episode: str, res: dict) -> None:
         self._pack_end()

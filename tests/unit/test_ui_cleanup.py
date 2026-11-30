@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -299,3 +300,48 @@ def test_an_episode_can_be_removed_while_another_one_runs(services, qtbot, monke
         assert opened == ["DS9:S01E19"] and shown                   # the running episode itself is refused
     finally:
         w.thread, w._running_plan = None, None
+
+
+@pytest.mark.gui
+def test_the_opening_pack_result_is_handled_on_the_window_thread(services, qtbot, monkeypatch):  # noqa: F811
+    """Mac 2026-11-29: the result handler ran on the pack's own thread, which waited on itself and then opened a
+    dialog off the GUI thread: Qt aborted the app in the middle of a delivery."""
+    import threading
+
+    from fstk.ui.app import MainWindow
+
+    w = MainWindow(services, actor="op")
+    qtbot.addWidget(w)
+    seen = []
+    monkeypatch.setattr(MainWindow, "episode", property(lambda self: "DS9:S01E19"))
+    monkeypatch.setattr(services, "opening_pack_target", lambda ep: Path("/nonexistent/pack.npz"))
+    monkeypatch.setattr(services, "save_opening_pack",
+                        lambda ep, force=False, cancel=None: {"written": True, "pack": "p", "why": ""})
+    monkeypatch.setattr(MainWindow, "_pack_done", lambda self, ep, res: seen.append(threading.current_thread()))
+    w.save_opening_pack()
+    qtbot.waitUntil(lambda: bool(seen), timeout=5000)
+    assert seen == [threading.main_thread()]
+    w._pack_end()
+
+
+def test_a_second_run_of_an_episode_is_refused_while_the_queue_or_a_lock_has_it(services):  # noqa: F811
+    from fstk.workflow.queue import QUEUED
+
+    assert services.run_blocker(EP) == ""
+    store = services.queue_store()
+    store.add(str(EP), "delivery")
+    assert any(i.status == QUEUED for i in store.items)
+    assert "already has a delivery in the queue" in services.run_blocker(EP)
+    # a job of the episode whose lock a live process holds (another window, or the queue in this process)
+    store.remove(next(i.id for i in store.items))
+    jobdir = services.workspace(EP).job_dir("delivery-x")
+    jobdir.mkdir(parents=True)
+    import os
+    import socket
+
+    from fstk.core.fsio import process_start_time
+    from fstk.core.timeutil import utc_now_iso
+
+    (jobdir / ".job.lock").write_text(f"pid={os.getpid()} host={socket.gethostname()} started_utc={utc_now_iso()} "
+                                      f"purpose=job:delivery-x ptime={process_start_time():.3f}\n")
+    assert "already being worked on" in services.run_blocker(EP)

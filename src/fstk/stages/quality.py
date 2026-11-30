@@ -47,6 +47,14 @@ def pix_name(fmt: str | None) -> str:
     return {"YUV422P10": "yuv422p10le", "YUV420P10": "yuv420p10le"}.get(fmt or "", "")
 
 
+def spread(items: list, limit: int) -> list:
+    """At most ``limit`` items spread evenly over the list (order kept). The first ``limit`` of 192,603 left-over
+    dropouts all lay in the opening 12 s, so the report's "worst moments" never left the first minute (S02E06)."""
+    if len(items) <= limit:
+        return list(items)
+    return [items[i * (len(items) - 1) // max(limit - 1, 1)] for i in range(limit)]
+
+
 @register
 class VideoQuality(Stage):
     id = "video-quality"
@@ -194,7 +202,7 @@ class VideoQuality(Stage):
         atomic_write_bytes(script_out, text.encode("utf-8"))
         proof = self._prove(ctx, vs, base, script_out, info, fixes, lock, bool(denoise))
         report["proof"] = proof
-        report["dropouts"] = {"found": found, "concealed": len(fixes), "residual": residual[:500],
+        report["dropouts"] = {"found": found, "concealed": len(fixes), "residual": spread(residual, 500),
                               "residual_count": len(residual), "flash_frames_skipped": flagged[:200]}
         tsv = "frame\tsrc\tdx\tdy\tx\ty\tw\th\tcost\n" + "".join(f.tsv() + "\n" for f in fixes)
         atomic_write_bytes(Path(d["fixes"]), tsv.encode("utf-8"))

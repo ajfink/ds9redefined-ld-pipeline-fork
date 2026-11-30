@@ -1862,3 +1862,14 @@ Progress tab for that episode showed an old/interrupted job. Two causes, both in
   teardown abort.
 - Restart the app (both machines) to pick this up; the running app still holds the old code.
 
+
+## CP90 — review of the 2026-11-30 morning runs (Legion S02E08, Flex S02E05, Mac S02E06)
+- Mac crash: the opening-pack result was handled by a lambda on the worker thread, so Qt widgets were touched off the
+  window thread (abort). Now a bound `@Slot` (`_pack_done_slot`) with the episode kept in `pack_episode`.
+- Same episode started twice (Flex, Legion): `run_delivery`/`run_intake` now ask `services.run_blocker(episode)` (job
+  locks, queue RUNNING/QUEUED) and show "Already running" instead of starting a second run.
+- Delivered-stream check failed on a muxer-rounded sample aspect ratio: SAR now compared with a 1e-4 tolerance; DAR stays exact.
+- Episode-quality "worst moments" covered only the opening (the first 500 residual dropouts all lay in the first 12 s and
+  equal scores were broken by time). The residual list is now spread evenly over the episode (`spread`), and
+  `pick_moments` spreads equal-rank candidates over the episode.
+- Tests added for each. Suite 725 passed, 1 skipped.

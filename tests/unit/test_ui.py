@@ -152,7 +152,6 @@ def test_the_progress_tab_follows_a_queue_run_live(services, qtbot):
     """A queue item running in this process shows its own live tracker (steps, %), not a saved snapshot, and the
     episode list says it is running; when the item settles both go back to its saved result."""
     import tests.unit.test_engine  # noqa: F401  (registers the t-* stages)
-
     from fstk.ui.app import MainWindow
     from fstk.workflow.engine import PLAN_SCHEMA
     from fstk.workflow.progress import ProgressTracker

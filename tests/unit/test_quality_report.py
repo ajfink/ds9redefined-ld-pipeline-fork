@@ -40,3 +40,10 @@ def test_operator_fixes_are_listed_and_smoothed_ones_flagged():
                        frames=240, operator_fixes=ops)
     rows = [r for r in rep["rows"] if r["area"] == "Operator fixes"]
     assert [r["status"] for r in rows] == ["FLAG", "NOTE"] and "DVD" in rows[1]["detail"] and "64x20" in rows[1]["detail"]
+
+
+def test_equally_ranked_moments_are_spread_over_the_episode_not_the_opening():
+    fixes = [{"frame": f, "field": 0} for f in range(10, 400, 10)] + [{"frame": 2200, "field": 0}]
+    ms = report.pick_moments(None, None, None, fixes, duration_s=100.0, frames=2400, limit=4)
+    assert len(ms) == 4
+    assert max(m["time_s"] for m in ms) > 50

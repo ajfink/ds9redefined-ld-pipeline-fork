@@ -125,11 +125,18 @@ def pick_moments(video: dict | None, audio: dict | None, qc: dict | None, fixes:
         cand.append((40.0, float(e["time_s"]), f"audio {e['kind']} left as captured"))
     cand.sort(key=lambda c: (-c[0], c[1]))
     picked: list[dict] = []
-    for score, t, why in cand:
-        if 0 <= t <= duration_s and all(abs(t - p["time_s"]) >= 2.0 for p in picked):
-            picked.append({"time_s": round(t, 3), "reason": why, "score": score})
-        if len(picked) >= limit:
+    for score in sorted({c[0] for c in cand}, reverse=True):
+        group = [c for c in cand if c[0] == score and 0 <= c[1] <= duration_s]
+        # equal rank: spread over the whole episode instead of taking the earliest (they sort by time)
+        room = limit - len(picked)
+        if room <= 0:
             break
+        order = ([group[i * (len(group) - 1) // max(room - 1, 1)] for i in range(room)] if len(group) > room else [])
+        for _score, t, why in order + group:
+            if len(picked) >= limit:
+                break
+            if all(abs(t - p["time_s"]) >= 2.0 for p in picked):
+                picked.append({"time_s": round(t, 3), "reason": why, "score": score})
     return sorted(picked, key=lambda p: p["time_s"])
 
 
