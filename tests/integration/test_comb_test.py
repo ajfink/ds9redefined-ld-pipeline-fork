@@ -112,3 +112,23 @@ def test_a_run_renders_measures_and_reports_each_setting(tmp_path):
     assert all((out / s["picture"]).is_file() and (out / s["chroma"]).is_file()
                for stills in saved["stills"].values() for s in stills)
     assert steps[-1] == "done: suggested t3-w1"
+
+
+def test_ready_needs_the_captures_but_not_an_active_episode(tmp_path, monkeypatch):
+    """Owner 2026-12-01: not possible on S02E09 (captures deleted after the stack); a handed-off episode whose
+    captures are still here is fine — the test only reads them."""
+    from fstk.ui.services import Services
+    from tests.unit.test_capture_release import EP, _episode
+
+    prof, ws, folder = _episode(tmp_path)
+    with ws.store.transaction(by="t", reason="project") as m:
+        project = prof.root("stack", EP) / "stack.orcprj"
+        project.parent.mkdir(parents=True, exist_ok=True)
+        project.write_text(FIX.read_text(encoding="utf-8"), encoding="utf-8")
+        m.set_artifact("stack_project", root="stack", name=project.name)
+    svc = Services(prof)
+    assert svc.comb_test_ready(EP) == ""
+    monkeypatch.setattr(svc, "frozen_reason", lambda ep: "handed off to mac-1")
+    assert svc.comb_test_ready(EP) == ""
+    svc.release_captures(EP, actor="op")
+    assert "deleted after the stack" in svc.comb_test_ready(EP)

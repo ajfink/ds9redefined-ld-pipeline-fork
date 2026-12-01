@@ -755,8 +755,9 @@ class Services:
             m = ws.store.load()
         except (FstkError, OSError) as exc:
             return str(exc)
-        if self.frozen_reason(episode):
-            return "it is handed off to another machine"
+        # a handed-off episode is fine: the test only reads its captures and stack project and writes its own
+        # report folder, changing nothing the other machine relies on (owner 2026-12-01: S02E09's captures were
+        # deleted after the stack; Flex still holds the captures of the episodes it handed off)
         spec = m.artifact("stack_project")
         if not spec or not m.is_set("stack.frames"):
             return "its stack project is not made yet (intake's stack reference makes it)"
