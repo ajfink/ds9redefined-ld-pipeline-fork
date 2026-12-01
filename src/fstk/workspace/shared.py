@@ -323,7 +323,12 @@ class SharedTree:
             return None
         return set(vols) if isinstance(vols, list) else None
 
-    def handoff(self, episode: EpisodeId, *, to: str, actor: str, note: str = "", send_media: bool = False) -> dict:
+    def handoff(self, episode: EpisodeId, *, to: str, actor: str, note: str = "", send_media: bool = False,
+                via: str = "share") -> dict:
+        """``send_media`` with ``via``: "share" (copied into the shared folder, ADR 0010) or "direct" (the receiver
+        downloads them from this app over the network, ADR 0014; the record carries the random token it needs)."""
+        if via not in ("share", "direct"):
+            raise SharedError(f"unknown way to send the media: {via!r}")
         if to == self.device:
             raise SharedError("an episode cannot be handed off to the same device")
         if to not in self.peers():
@@ -336,7 +341,9 @@ class SharedTree:
         status = self.publish(episode, state="active")
         handoff = {"to": to, "by": actor, "utc": utc_now_iso(), "note": note, "snapshot": status["snapshot"],
                    "manifest_sha256": status["manifest_sha256"], "media": inventory}
-        if send_media:
+        if send_media and via == "direct":
+            handoff["direct"] = {"token": secrets.token_hex(32)}
+        elif send_media:
             from . import media_transfer as mt
 
             handoff["transfer"] = mt.transfer_folder(Path(""), episode, handoff["utc"]).as_posix()
@@ -376,6 +383,36 @@ class SharedTree:
         if transfers not in folder.parents or not folder.is_dir():
             return
         shutil.rmtree(folder, ignore_errors=True)
+
+    def own_device_dir(self) -> Path:
+        from . import machines
+
+        return machines.status_path(self.devices, self.device).parent
+
+    def serve_lookup(self, episode: EpisodeId, key: str, token: str) -> Path | None:
+        """The file the sending app may give for (episode, key, token): only a file the standing direct hand-off of
+        this machine lists (and the work left needs), and only with that hand-off's token. Else None."""
+        import hmac
+
+        doc = self.handoff_record(episode)
+        direct = (doc or {}).get("direct") or {}
+        if not direct.get("token") or not token or not hmac.compare_digest(str(token), str(direct["token"])):
+            return None
+        row = next((r for r in doc.get("media") or [] if r.get("artifact") == key), None)
+        if row is None or row.get("needed") is False or not row.get("present"):
+            return None
+        return self.local_media_paths(episode).get(key)
+
+    def standing_direct(self) -> list[EpisodeId]:
+        """Episodes this machine handed off to be fetched directly, while the hand-off stands."""
+        out = []
+        for marker in sorted((self.profile.data_root / "episodes").glob(f"*/*/{HANDOFF_MARKER}")):
+            with contextlib.suppress(OSError, ValueError, FstkError):
+                if ((read_json(marker).get("direct") or {}).get("token")
+                        and frozen_marker(self.profile, EpisodeId.parse(f"{marker.parent.parent.name}:"
+                                                                        f"{marker.parent.name}")) == marker):
+                    out.append(EpisodeId.parse(f"{marker.parent.parent.name}:{marker.parent.name}"))
+        return out
 
     def handoff_record(self, episode: EpisodeId) -> dict | None:
         """This device's hand-off of the episode, while it stands (None when not handed off from here)."""
@@ -460,19 +497,20 @@ class SharedTree:
         return files
 
     def capture_folder(self, episode: EpisodeId, manifest: Manifest) -> Path:
-        """Where this machine keeps the episode's captures: its own resolution of the episode's download folder,
-        or this machine's downloads folder when the recorded one is another machine's path."""
+        """Where this machine keeps the episode's captures: the recorded folder when it is a folder of this machine
+        that already holds them (a shared disk both reach), else this machine's default LaserDisc download folder
+        (owner 2026-12-01: received captures go to the receiving app's default download location)."""
+        from .capture_release import capture_names
+
+        with contextlib.suppress(Exception):
+            folder = Path(self.profile.episode_downloads(episode, manifest.doc.get("sources") or {}))
+            names = [n for n in capture_names(manifest) if n.lower().endswith(".tbc")]
+            if folder.is_absolute() and names and all((folder / n).is_file() for n in names):
+                return folder
         try:
-            folder = self.profile.episode_downloads(episode, manifest.doc.get("sources") or {})
-        except Exception:
-            folder = None
-        native = folder is not None and Path(folder).is_absolute() and Path(Path(folder).anchor).exists()
-        if not native:
-            try:
-                folder = self.profile.downloads_dir(episode)
-            except FstkError as exc:
-                raise SharedError(f"this machine has no downloads folder for the captures: {exc}") from None
-        return Path(folder)
+            return Path(self.profile.downloads_dir(episode))
+        except FstkError as exc:
+            raise SharedError(f"this machine has no downloads folder for the captures: {exc}") from None
 
     def _check_media(self, episode: EpisodeId, inventory: list[dict], manifest: Manifest) -> list[dict]:
         """Compare the sender's media inventory (artifacts and captures) with what exists at this device's paths."""
@@ -534,13 +572,22 @@ class SharedTree:
         source = (adopted.get("from") or {}).get("device")
         latest = state / "media.json"
         rows = (read_json(latest).get("media") if latest.is_file() else None) or adopted.get("media") or []
-        transfer = None
+        transfer, handoff = None, {}
         status_path = self.episode_dir(str(source), episode) / "status.json"
         with contextlib.suppress(OSError, FstkError):
             handoff = (read_json(status_path).get("handoff") or {}) if status_path.is_file() else {}
             if handoff.get("transfer"):
                 transfer = self.root / handoff["transfer"]
-        rows = mt.bring(rows, transfer=transfer, decode=self.pmap.decode_path, progress=progress, cancel=cancel)
+        remote = None
+        direct = handoff.get("direct") or {}
+        if direct.get("token") and source:
+            from . import machines
+            from .direct import Remote
+
+            remote = Remote(machines.status_path(self.devices, str(source)).parent, device=str(source),
+                            episode=episode, token=str(direct["token"]))
+        rows = mt.bring(rows, transfer=transfer, decode=self.pmap.decode_path, progress=progress, cancel=cancel,
+                        remote=remote)
         self._repoint(episode, rows)
         removed = mt.finish_transfer(transfer, rows)
         self._point_at_captures(episode, rows)
@@ -595,7 +642,8 @@ NOT_NEEDED = "not needed"
 
 def still_missing(rows: list[dict]) -> list[dict]:
     """Rows the sender had that are not here yet (a capture the work left does not need is not missing)."""
-    return [r for r in rows if r.get("status") not in ("present", NOT_NEEDED) and r.get("sender_had_it")]
+    return [r for r in rows if not str(r.get("status") or "").startswith("present") and r.get("status") != NOT_NEEDED
+            and r.get("sender_had_it")]
 
 
 def media_line(row: dict) -> str:

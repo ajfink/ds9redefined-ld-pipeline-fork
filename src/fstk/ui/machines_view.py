@@ -205,17 +205,30 @@ class HandoffDialog(QDialog):
         self.note = QLineEdit()
         self.note.setPlaceholderText("Note for the other machine (what's done, what's next)")
         lay.addWidget(self.note)
-        from PySide6.QtWidgets import QCheckBox
+        from PySide6.QtWidgets import QCheckBox, QComboBox, QHBoxLayout
 
         size = f" ({media_gib:,.1f} GiB)" if media_gib else ""
-        self.send_media = QCheckBox(f"Send this episode's media through the shared folder{size}, so the other machine "
-                                    "does not download or render it again")
+        self.send_media = QCheckBox(f"Send this episode's media{size}, so the other machine does not download or "
+                                    "render it again:")
         self.send_media.setChecked(bool(media_gib))
-        self.send_media.setToolTip("The files are copied into the shared folder in the background (this machine stays "
-                                   "free); the other machine brings them over when it adopts the episode, checks each "
-                                   "one, and removes the shared copy. Files on a disk both machines reach are not "
-                                   "copied: the other machine reads them there.")
-        lay.addWidget(self.send_media)
+        self.media_way = QComboBox()
+        self.media_way.addItem("directly over the network", "direct")
+        self.media_way.addItem("through the shared folder", "share")
+        self.media_way.setToolTip(
+            "Directly: the other machine downloads the files from this app over your network, straight into its own "
+            "folders (captures into its LaserDisc download folder, the rest into its working folder). Nothing goes "
+            "through the shared folder; keep FromStunToKill open here until it has them. Each machine's firewall asks "
+            "once to allow the app (choose Private networks).\n"
+            "Through the shared folder: copied into the shared folder in the background, then brought over and "
+            "removed there; needs that much free room in the shared folder.\n"
+            "Either way, files on a disk both machines reach are read there, and every file is checked.")
+        self.send_media.toggled.connect(self.media_way.setEnabled)
+        self.media_way.setEnabled(self.send_media.isChecked())
+        row = QHBoxLayout()
+        row.addWidget(self.send_media)
+        row.addWidget(self.media_way)
+        row.addStretch(1)
+        lay.addLayout(row)
         self.buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel)
         self.go = self.buttons.addButton("Hand off", QDialogButtonBox.ButtonRole.AcceptRole)
         self.go.setEnabled(False)

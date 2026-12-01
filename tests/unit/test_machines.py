@@ -111,6 +111,10 @@ def test_handoff_window_offers_other_machines_with_their_estimate(qtbot):
     with_media = HandoffDialog("DS9:S02E05", "delivery", rows, media_gib=412.3)
     qtbot.addWidget(with_media)
     assert with_media.send_media.isChecked() and "412.3 GiB" in with_media.send_media.text()
+    assert with_media.media_way.currentData() == "direct" and with_media.media_way.isEnabled()   # ADR 0014
+    assert [with_media.media_way.itemData(i) for i in range(with_media.media_way.count())] == ["direct", "share"]
+    with_media.send_media.setChecked(False)
+    assert not with_media.media_way.isEnabled()
 
 
 def test_the_estimate_covers_what_is_left_of_the_next_run(shared):

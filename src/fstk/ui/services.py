@@ -130,7 +130,7 @@ class Services:
         return tree.adopt(EpisodeId.parse(str(episode)), source=source, actor=actor, fork=fork)
 
     def handoff(self, episode: str | EpisodeId, *, to: str, actor: str, note: str = "",
-                send_media: bool = False) -> dict:
+                send_media: bool = False, via: str = "share") -> dict:
         from fstk.workflow.queue import RUNNING
         from fstk.workspace.removal import running_jobs
 
@@ -148,11 +148,45 @@ class Services:
             what = f"its {running[0].kind}" if running else busy[0]
             raise FstkError(f"{ep} is running on this machine ({what}). Stop it on the Queue tab first; it carries "
                             "on from where it stopped on the machine that takes it over.")
-        out = tree.handoff(ep, to=to, actor=actor, note=note, send_media=send_media)
+        out = tree.handoff(ep, to=to, actor=actor, note=note, send_media=send_media, via=via)
+        if send_media and via == "direct":
+            out["serving"] = self.start_media_server()
         dropped = store.drop_episode(ep.canonical)          # its waiting items would only stop at "handed off"
         if dropped:
             LOG_SETTINGS.info("handoff %s: %d waiting queue item(s) removed", ep, dropped)
         return {**out, "queue_items_removed": dropped}
+
+    # ---------------------------------------------------------------- media sent directly (ADR 0014)
+    def start_media_server(self) -> dict:
+        """Offer this machine's direct hand-offs over the network (idempotent). Returns the published address."""
+        from fstk.workspace.direct import MediaServer, publish_address
+
+        tree = self.shared_tree()
+        if tree is None:
+            raise FstkError(self.shared_problem)
+        server = getattr(self, "_media_server", None)
+        if server is None:
+            server = MediaServer(tree.serve_lookup, device=tree.device)
+            server.start()
+            self._media_server = server
+            LOG_SETTINGS.info("media server listening on port %d", server.port)
+        return publish_address(tree.own_device_dir(), device=tree.device, port=server.port)
+
+    def stop_media_server(self) -> None:
+        from fstk.workspace.direct import withdraw_address
+
+        server = getattr(self, "_media_server", None)
+        if server is None:
+            return
+        server.stop()
+        self._media_server = None
+        tree = self.shared_tree()
+        if tree is not None:
+            withdraw_address(tree.own_device_dir())
+
+    def standing_direct_handoffs(self) -> list[EpisodeId]:
+        tree = self.shared_tree()
+        return tree.standing_direct() if tree is not None else []
 
     def handoff_record(self, episode: str | EpisodeId) -> dict | None:
         """This machine's standing hand-off of the episode, with ``taken_by`` (machines that adopted it)."""

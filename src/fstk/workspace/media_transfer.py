@@ -159,6 +159,27 @@ def _copy(src: Path, dst: Path, *, progress: Progress | None, done: int, total: 
     return n
 
 
+def _fetch(remote, key: str, dst: Path, *, progress: Progress | None, done: int, total: int, cancel=None,
+           digest=None) -> int:
+    """Download ``key`` from the sending app to ``dst`` through ``dst.partial``, which is kept when the download
+    stops so the next attempt resumes it. Returns the file's size."""
+    if dst.exists():
+        raise TransferError(f"{dst} already exists; it is never overwritten")
+    part = dst.with_name(dst.name + ".partial")
+    seen = {"n": 0}
+
+    def on_block(block: bytes) -> None:
+        if digest is not None:
+            digest.update(block)
+        seen["n"] += len(block)
+        if progress:
+            progress(done + seen["n"], total, dst.name)
+
+    remote.fetch(key, part, on_block=on_block, cancel=cancel)
+    os.replace(part, dst)
+    return seen["n"]
+
+
 def verify(path: Path, row: dict) -> str:
     """"" when ``path`` matches the inventory row (size and head/tail hash), else why not."""
     if not path.is_file():
@@ -229,10 +250,11 @@ def staged_name(row: dict) -> str:
 
 # ------------------------------------------------------------------------ receiver
 def bring(rows: list[dict], *, transfer: Path | None, decode: Callable[[str], str | None],
-          progress: Progress | None = None, cancel=None) -> list[dict]:
+          progress: Progress | None = None, cancel=None, remote=None) -> list[dict]:
     """Bring each row whose ``status`` is missing to its ``local_path``: from the transfer folder when it is
-    complete, else directly from a reachable volume path. Every copy is verified against the row; a file that
-    does not verify is removed again. Returns the rows with ``status`` and ``how`` updated."""
+    complete, else directly from a reachable volume path, else from the sending app over the network (``remote``,
+    a ``direct.Remote``). Every copy is verified against the row; a file that does not verify is removed again.
+    Returns the rows with ``status`` and ``how`` updated."""
     staged, sender_full = {}, {}
     if transfer is not None and (transfer / COMPLETE).is_file():
         with contextlib.suppress(Exception):
@@ -261,21 +283,27 @@ def bring(rows: list[dict], *, transfer: Path | None, decode: Callable[[str], st
             p = decode(r["reachable"])
             if p and Path(p).is_file():
                 src, how = Path(p), f"directly from {p}"
-        if src is None:
+        if src is None and remote is None:
             r["how"] = ("not in the shared folder yet (the sender is still copying it, or did not send it)"
                         if transfer is not None and not staged else "no copy this machine can reach")
             continue
         digest = hashlib.sha256() if every_byte(r) else None
         copied = False
         try:
-            done += _copy(src, dst, progress=progress, done=done, total=total, cancel=cancel, digest=digest)
+            if src is not None:
+                done += _copy(src, dst, progress=progress, done=done, total=total, cancel=cancel, digest=digest)
+            else:
+                how = f"directly from {remote.device} over the network"
+                done += _fetch(remote, r["artifact"], dst, progress=progress, done=done, total=total, cancel=cancel,
+                               digest=digest)
             copied = True
             why = verify(dst, r)
             if not why and digest is not None:
                 if progress:
                     progress(done, total, f"{dst.name} (checking every byte)")
-                why = _every_byte_why(dst, digest.hexdigest(), sender_full.get(r["artifact"]), cancel=cancel)
-        except TransferError as exc:
+                sender_sha = sender_full.get(r["artifact"]) if src is not None else remote.sha256(r["artifact"])
+                why = _every_byte_why(dst, digest.hexdigest(), sender_sha, cancel=cancel)
+        except (TransferError, FstkError) as exc:
             if copied:                                     # stopped while checking: never left half-trusted
                 with contextlib.suppress(OSError):
                     dst.unlink()

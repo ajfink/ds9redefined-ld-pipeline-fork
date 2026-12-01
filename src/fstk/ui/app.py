@@ -401,6 +401,7 @@ class MainWindow(QMainWindow):
         self.queue_watch.setInterval(5000)
         self.queue_watch.timeout.connect(self._adopt_queue)
         QTimer.singleShot(3000, self._adopt_queue)
+        QTimer.singleShot(2000, self._offer_direct_media)
         QTimer.singleShot(1500, self._check_volumes)
 
         # ---- the log: a one-line strip with the latest message; the full log opens on demand or on a problem
@@ -1278,20 +1279,39 @@ class MainWindow(QMainWindow):
         else:
             self.set_banner(f"{what} — queued: it starts as soon as the current run ends.", "info")
 
-    def handoff_to(self, device: str, note: str, send_media: bool = False) -> dict | None:
+    def handoff_to(self, device: str, note: str, send_media: bool = False, via: str = "share") -> dict | None:
         if not self.episode:
             return None
         try:
-            h = self.services.handoff(self.episode, to=device, actor=self.actor, note=note, send_media=send_media)
+            h = self.services.handoff(self.episode, to=device, actor=self.actor, note=note, send_media=send_media,
+                                      via=via)
         except FstkError as exc:
             QMessageBox.warning(self, "Handoff not made", str(exc))
             return None
         self.append_log(f"handed {self.episode} to {device} (snapshot {h['snapshot']}); this machine will not "
                         "run it any more")
         self.show_episode(self.episode)
-        if send_media:
+        if send_media and via == "direct":
+            serving = h.get("serving") or {}
+            self.append_log(f"offering {self.episode}'s media to {device} on port {serving.get('port')} "
+                            f"({', '.join(serving.get('hosts') or [])})")
+            self.set_banner(f"{self.episode} is handed off to {device}. Its media wait here: on {device}, Episode › "
+                            "Bring the media over downloads them directly. Keep FromStunToKill open here until then; "
+                            "if the firewall asks, allow it on Private networks.", "info")
+        elif send_media:
             self.move_media("send", self.episode)
         return h
+
+    def _offer_direct_media(self) -> None:
+        """At start: a direct hand-off made earlier is offered again while this app is open (ADR 0014)."""
+        try:
+            standing = self.services.standing_direct_handoffs()
+            if standing:
+                addr = self.services.start_media_server()
+                self.append_log(f"offering the media of {', '.join(str(e) for e in standing)} on port {addr['port']}")
+        except (FstkError, OSError) as exc:
+            LOG.warning("media server not started: %s", exc)
+            self.append_log(f"the media of handed-off episodes are not offered: {exc}", "warn")
 
     def move_media(self, how: str, episode: str) -> None:
         """Send ("send": copy into the shared folder) or bring ("bring": copy out, verify) an episode's media in
@@ -1404,7 +1424,7 @@ class MainWindow(QMainWindow):
             media = self.services.media_gib(self.episode)
         dlg = HandoffDialog(self.episode, kind, rows, parent=self, media_gib=media)
         if dlg.exec() and dlg.chosen:
-            self.handoff_to(dlg.chosen, dlg.note.text(), dlg.send_media.isChecked())
+            self.handoff_to(dlg.chosen, dlg.note.text(), dlg.send_media.isChecked(), dlg.media_way.currentData())
 
     def _handoff_choice(self, episode: str, record: dict) -> str | None:
         """Ask what to do with a standing hand-off: "send", "again", "back" or None (cancel)."""
@@ -2104,6 +2124,8 @@ class MainWindow(QMainWindow):
         if (self.thread is None or self.worker is None) and not queue_busy:
             if getattr(self, "queue_runner", None) is not None:
                 self.queue_runner.shutdown(5)
+            with contextlib.suppress(Exception):
+                self.services.stop_media_server()        # its address leaves the shared folder with it
             event.accept()
             if getattr(self, "_restarting", False):
                 self._start_new_copy()
@@ -2134,6 +2156,8 @@ class MainWindow(QMainWindow):
             QApplication.restoreOverrideCursor()
         if not stopped:
             LOG.warning("run did not stop within 120 s; closing anyway (saved state is kept)")
+        with contextlib.suppress(Exception):
+            self.services.stop_media_server()
         event.accept()
         if getattr(self, "_restarting", False):
             self._start_new_copy()

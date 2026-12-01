@@ -231,7 +231,12 @@ def run(profile, episode, manifest, project: Path, *, orc, ff, out_dir: Path, st
         atomic_write_bytes(proj, test_project(text, ranges, v, video).encode("utf-8"))
         video.unlink(missing_ok=True)
         say(n / total, f"rendering {v.name} (adapt_threshold {v.adapt_threshold}, chroma_weight {v.chroma_weight})")
-        res, _log = orc.process_project(proj, log_name=f"comb-test-{v.name}", cancel=cancel)
+        def orc_line(_stream: str, line: str, _n=n, _v=v) -> None:   # Orc's own words, so a stall shows
+            line = line.strip()
+            if line:
+                say(_n / total, f"{_v.name}: Orc: {line[:140]}")
+
+        res, _log = orc.process_project(proj, log_name=f"comb-test-{v.name}", cancel=cancel, on_line=orc_line)
         if not video.is_file() or video.stat().st_size == 0:
             raise ArtifactError(f"Orc made no test render for {v.name} ({res.describe()})")
         count = ff.count_frames(video)
