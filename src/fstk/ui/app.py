@@ -382,6 +382,8 @@ class MainWindow(QMainWindow):
         from fstk.ui.machines_view import MachinesView
 
         self.machines_view = MachinesView(self.services.machines, problem=lambda: self.services.shared_problem)
+        self.machines_view.offer_accepted.connect(self._offer_accepted)
+        self.machines_view.offer_dismissed.connect(self._offer_dismissed_for)
         self.queue_panel.attach_below(self.machines_view, splitter_args={
             "name": "queue", "sizes": [320, 220], "stretch": [3, 2],
             "load": lambda: self.services.app_prefs().get("pane_sizes") or {}, "save": self._remember_panes})
@@ -453,6 +455,8 @@ class MainWindow(QMainWindow):
             lambda: self.tabs.currentWidget() is self.overview and self.overview.refresh())
         self._peer_seen: set | None = None                # reviews waiting on other machines, already announced
         self._peer_versions: set = set()
+        self._offer_dismissed: set = set()                # (episode, device) pairs said "Not now" to
+        self._offer_announced: set = set()                # already in the log and the tray
         self.machine_beat.start()
         self.machine_first = QTimer(self)                  # the first report soon after start (dies with the window)
         self.machine_first.setSingleShot(True)
@@ -2393,10 +2397,45 @@ class MainWindow(QMainWindow):
             if not first:
                 self.notify("Needs your review on another machine", text)
         self._peer_seen = set(waiting)
+        self._check_idle_offers(statuses)
         for line in version_problems(statuses):
             if line not in self._peer_versions:
                 self._peer_versions.add(line)
                 self.append_log(f"different version of the app: {line}")
+
+    def _check_idle_offers(self, statuses) -> None:
+        """An idle machine while an episode waits here: suggest the hand-off (never done automatically)."""
+        from fstk.ui.machines_view import load_async
+        from fstk.workspace.machines import idle_offers
+
+        offers = [o for o in idle_offers(statuses) if o.key not in self._offer_dismissed]
+        if not offers:
+            self.machines_view.show_offer(None)
+            return
+
+        def check() -> list:                              # reads the shared folder: off the window thread
+            return [o for o in offers if not self.services.frozen_reason(o.episode)]
+
+        load_async(check, self._offers_checked, self)
+
+    @Slot(object)
+    def _offers_checked(self, offers) -> None:
+        offers = [o for o in list(offers or []) if o.key not in self._offer_dismissed]
+        offer = offers[0] if offers else None
+        self.machines_view.show_offer(offer)
+        if offer is not None and offer.key not in self._offer_announced:
+            self._offer_announced.add(offer.key)
+            self.append_log(f"suggestion — {offer.text()} Queue tab › Machines › Hand off…")
+            self.notify("A machine is free", offer.text())
+
+    def _offer_accepted(self, episode: str) -> None:
+        self.select_episode(episode)
+        if self.episode == episode:
+            self.ask_handoff()
+
+    def _offer_dismissed_for(self, episode: str, device: str) -> None:
+        self._offer_dismissed.add((episode, device))
+        self.append_log(f"suggestion dismissed — {episode} stays in this machine's queue")
 
     def publish_machine_status(self) -> None:
         """Write this machine's status to the shared folder, off the window thread (the share may be slow)."""

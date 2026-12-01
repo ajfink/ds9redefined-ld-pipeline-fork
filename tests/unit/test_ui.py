@@ -1119,3 +1119,59 @@ def test_media_not_there_yet_are_brought_again_until_they_are_then_queued(servic
     w.check_peers()
     qtbot.waitUntil(lambda: bool(w.queue_runner.store.items), timeout=5000)
     assert [(i.episode, i.status) for i in w.queue_runner.store.items] == [("DS9:S01E20", "queued")]
+
+
+@pytest.mark.gui
+def test_an_idle_machine_while_work_waits_here_is_suggested_once_and_can_be_dismissed(services, qtbot, monkeypatch):
+    from datetime import UTC, datetime
+
+    from fstk.ui.app import MainWindow
+    from fstk.workspace import machines as mc
+
+    w = MainWindow(services, actor="op")
+    qtbot.addWidget(w)
+    w.show()
+    monkeypatch.setattr(w, "notify", lambda *a: None)
+    now = datetime.now(UTC).isoformat()
+    me = mc.MachineStatus("L-1", "Legion", updated_utc=now, mine=True, running=[mc.Job("DS9:S02E10", "delivery")],
+                          queued=[mc.Job("DS9:S01E20", "delivery")])
+    peer = mc.MachineStatus("F-1", "Flex", updated_utc=now)
+    monkeypatch.setattr(services, "frozen_reason", lambda ep: None)
+    w._peers_loaded([me, peer])
+    qtbot.waitUntil(lambda: not w.machines_view.offer_row.isHidden(), timeout=3000)
+    assert "Flex is idle and S01E20 is waiting" in w.machines_view.offer_text.text()
+    assert w.log.toPlainText().count("suggestion — Flex is idle") == 1
+    w._peers_loaded([me, peer])                                       # the next heartbeat: shown, not announced again
+    qtbot.wait(200)
+    assert w.log.toPlainText().count("suggestion — Flex is idle") == 1
+    asked = []
+    monkeypatch.setattr(w, "ask_handoff", lambda: asked.append(w.episode))
+    w.machines_view.offer_go.click()
+    assert asked == ["DS9:S01E20"]                                    # the hand-off window opens for that episode
+    w.machines_view.offer_no.click()
+    w._peers_loaded([me, peer])
+    qtbot.wait(200)
+    assert w.machines_view.offer_row.isHidden()                       # "Not now" holds for the session
+    other = mc.MachineStatus("M-1", "Mac", updated_utc=now)
+    w._peers_loaded([me, peer, other])
+    qtbot.waitUntil(lambda: not w.machines_view.offer_row.isHidden(), timeout=3000)
+    assert "Mac is idle" in w.machines_view.offer_text.text()
+
+
+@pytest.mark.gui
+def test_no_suggestion_for_an_episode_that_is_already_handed_off(services, qtbot, monkeypatch):
+    from datetime import UTC, datetime
+
+    from fstk.ui.app import MainWindow
+    from fstk.workspace import machines as mc
+
+    w = MainWindow(services, actor="op")
+    qtbot.addWidget(w)
+    w.show()
+    now = datetime.now(UTC).isoformat()
+    me = mc.MachineStatus("L-1", "Legion", updated_utc=now, mine=True, running=[mc.Job("DS9:S02E10", "delivery")],
+                          queued=[mc.Job("DS9:S02E12", "delivery")])
+    monkeypatch.setattr(services, "frozen_reason", lambda ep: "handed off to F-1")
+    w._peers_loaded([me, mc.MachineStatus("F-1", "Flex", updated_utc=now)])
+    qtbot.wait(300)
+    assert w.machines_view.offer_row.isHidden() and "suggestion —" not in w.log.toPlainText()

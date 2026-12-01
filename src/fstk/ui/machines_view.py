@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
     QAbstractItemView,
     QDialog,
     QDialogButtonBox,
+    QHBoxLayout,
     QHeaderView,
     QLabel,
     QLineEdit,
@@ -95,7 +96,12 @@ def until(ms: MachineStatus) -> str:
 
 
 class MachinesView(QWidget):
-    """A small table of every machine; ``refresh()`` reads the shared folder in the background."""
+    """A small table of every machine; ``refresh()`` reads the shared folder in the background. Below it, a hint
+    when a machine is idle while an episode waits here (``show_offer``): a suggestion with one click to the hand-off
+    window, never an automatic move."""
+
+    offer_accepted = Signal(str)          # the episode to hand off
+    offer_dismissed = Signal(str, str)    # (episode, device): not suggested again this session
 
     def __init__(self, loader: Callable[[], list], *, problem: Callable[[], str] = lambda: "", parent=None):
         super().__init__(parent)
@@ -117,13 +123,46 @@ class MachinesView(QWidget):
                              "asleep, closed, or the shared folder is unreachable.")
         self.tree.header().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         self.tree.header().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        self.offer_text = QLabel()
+        self.offer_text.setWordWrap(True)
+        self.offer_text.setStyleSheet("font-weight: 600; color: #00838f;")
+        self.offer_go = QPushButton("Hand off…")
+        self.offer_no = QPushButton("Not now")
+        self.offer_go.setToolTip("Open the hand-off window for the waiting episode; nothing moves until you choose.")
+        self.offer_no.setToolTip("Do not suggest this episode for this machine again until the app is restarted.")
+        self.offer_go.clicked.connect(lambda: self.offer and self.offer_accepted.emit(self.offer.episode))
+        self.offer_no.clicked.connect(self._dismiss_offer)
+        self.offer_row = QWidget()
+        orow = QHBoxLayout(self.offer_row)
+        orow.setContentsMargins(0, 0, 0, 0)
+        orow.addWidget(self.offer_text, 1)
+        orow.addWidget(self.offer_go)
+        orow.addWidget(self.offer_no)
+        self.offer_row.setVisible(False)
+        self.offer = None
         lay.addWidget(head)
         lay.addWidget(self.tree)
+        lay.addWidget(self.offer_row)
         lay.addWidget(self.note)
         lay.addWidget(self.refresh_button, 0, Qt.AlignmentFlag.AlignLeft)
 
     def refresh(self) -> None:
         load_async(self.loader, self.show_statuses, self)
+
+    def show_offer(self, offer) -> None:
+        """Show (an ``IdleOffer``) or clear (None) the hint to hand a waiting episode to an idle machine."""
+        self.offer = offer
+        self.offer_row.setVisible(offer is not None)
+        if offer is not None:
+            self.offer_text.setText(offer.text() + " Hand it off to start it there now?")
+            self.offer_go.setToolTip(f"Opens the hand-off window for {offer.episode} with each machine's time "
+                                     "estimate in front of you; nothing moves until you choose.")
+
+    def _dismiss_offer(self) -> None:
+        offer, self.offer = self.offer, None
+        self.offer_row.setVisible(False)
+        if offer is not None:
+            self.offer_dismissed.emit(offer.episode, offer.device)
 
     @Slot(object)
     def show_statuses(self, statuses) -> None:

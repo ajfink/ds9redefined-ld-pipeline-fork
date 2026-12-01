@@ -146,3 +146,67 @@ def test_the_estimate_covers_what_is_left_of_the_next_run(shared):
     kind, rows = shared.handoff_estimates("DS9:S02E18")
     (ms, est), = rows
     assert ms.mine and est.unmeasured == stages
+
+
+# ------------------------------------------------------------------------ idle machines and waiting work
+def _status(device, *, mine=False, running=(), queued=(), stale=False, awaiting=()):
+    updated = datetime.now(UTC) - (timedelta(hours=1) if stale else timedelta())
+    return mc.MachineStatus(device, device.split("-")[0], updated_utc=updated.isoformat(), mine=mine,
+                            running=[mc.Job(e, "delivery") for e in running],
+                            queued=[mc.Job(e, "delivery", source=s) for e, s in queued],
+                            stale=stale, awaiting=list(awaiting))
+
+
+def test_an_idle_machine_is_offered_the_episode_that_would_wait_longest():
+    me = _status("Legion-1", mine=True, running=["DS9:S02E10"], queued=[("DS9:S02E11", "queue"), ("DS9:S02E12", "queue")])
+    flex, mac = _status("Flex-1"), _status("Mac-1")
+    offers = mc.idle_offers([me, flex, mac])
+    assert [(o.episode, o.device) for o in offers] == [("DS9:S02E12", "Flex-1"), ("DS9:S02E12", "Mac-1")]
+    assert offers[0].behind == 2
+    assert offers[0].text() == "Flex is idle and S02E12 is waiting behind 2 other jobs here."
+
+
+def test_no_offer_unless_work_really_waits_and_the_other_machine_is_free():
+    busy_flex = _status("Flex-1", running=["DS9:S03E01"])
+    cases = {
+        "this machine idle": [_status("Legion-1", mine=True, queued=[("DS9:S02E11", "queue")]), _status("Mac-1")],
+        "nothing waiting": [_status("Legion-1", mine=True, running=["DS9:S02E10"]), _status("Mac-1")],
+        "peer busy": [_status("Legion-1", mine=True, running=["DS9:S02E10"], queued=[("DS9:S02E11", "queue")]), busy_flex],
+        "peer has its own queue": [_status("Legion-1", mine=True, running=["DS9:S02E10"], queued=[("DS9:S02E11", "queue")]),
+                                   _status("Mac-1", queued=[("DS9:S03E02", "queue")])],
+        "peer not heard from": [_status("Legion-1", mine=True, running=["DS9:S02E10"], queued=[("DS9:S02E11", "queue")]),
+                                _status("Mac-1", stale=True)],
+        "peer waits for a person": [_status("Legion-1", mine=True, running=["DS9:S02E10"],
+                                            queued=[("DS9:S02E11", "queue")]),
+                                    _status("Mac-1", awaiting=[{"episode": "DS9:S03E02", "review": "av"}])],
+    }
+    for why, statuses in cases.items():
+        assert mc.idle_offers(statuses) == [], why
+
+
+def test_the_running_episodes_own_later_item_and_runs_waiting_for_media_are_not_offered():
+    me = _status("Legion-1", mine=True, running=["DS9:S02E10"],
+                 queued=[("DS9:S02E10", "queue"), ("DS9:S02E13", "handoff"), ("DS9:S02E11", "queue")])
+    assert [o.episode for o in mc.idle_offers([me, _status("Mac-1")])] == ["DS9:S02E11"]
+    assert mc.idle_offers([me, _status("Mac-1")], handed={"DS9:S02E11"}) == []
+
+
+@pytest.mark.gui
+def test_machines_view_shows_the_offer_and_reports_the_choice(qtbot):
+    from fstk.ui.machines_view import MachinesView
+
+    view = MachinesView(list)
+    qtbot.addWidget(view)
+    view.show()
+    assert view.offer_row.isHidden()
+    offer = mc.IdleOffer("DS9:S02E12", "Flex-1", "Flex", 1)
+    view.show_offer(offer)
+    assert view.offer_row.isVisible() and "Flex is idle and S02E12 is waiting" in view.offer_text.text()
+    with qtbot.waitSignal(view.offer_accepted) as accepted:
+        view.offer_go.click()
+    assert accepted.args == ["DS9:S02E12"]
+    with qtbot.waitSignal(view.offer_dismissed) as dismissed:
+        view.offer_no.click()
+    assert dismissed.args == ["DS9:S02E12", "Flex-1"] and view.offer_row.isHidden()
+    view.show_offer(None)
+    assert view.offer_row.isHidden()

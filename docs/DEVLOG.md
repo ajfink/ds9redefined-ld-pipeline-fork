@@ -2193,3 +2193,12 @@ Owner: "Does the 'Restart when idle' function run at the end of the current indi
 - `restart_when_idle` uses it; the app restarts once nothing runs or copies (CP114). After the relaunch the queue, saved as running, is resumed by the new window (`_adopt_queue`), and the item continues the **same job**: finished steps are checked and kept, and `interrupted` steps run from the next one.
 - Banner: "Will restart with the new version when the step running now has finished (and any file transfers). The queue then carries on from the next step by itself."
 - Tests: `test_engine` (wound down during step a: a passed, b and c interrupted, queued "resumes at b"; a second run does only b and c), `test_queue` (wind-down mid-step → queued and not restarted; a relaunched runner carries on with the same job to done).
+
+## CP119 — An idle machine while work waits here: a suggestion to hand it off (owner, 2026-12-01)
+
+Owner chose option 2 of the multi-device review: show it, never move it (machines are assigned by hand).
+- `workspace.machines.idle_offers(statuses)`: when this machine is running something and has items waiting, its **last** waiting item (the one that would start latest) is suggested to each other machine that is heard from, idle, has an empty queue and nothing waiting for a person. Skipped: the running episode's own later item, runs waiting for media, episodes already handed off (the window checks `frozen_reason` off the window thread).
+- Machines tab (Queue tab): a hint row "<Machine> is idle and S02E12 is waiting behind N other jobs here. Hand it off to start it there now?" with **Hand off…** (selects that episode and opens the usual hand-off window, which shows each machine's own time estimate) and **Not now** (that episode/machine pair is not suggested again until the app restarts).
+- Also once per pair: a line in the log and the tray notification "A machine is free".
+- Not done: free disk space of the other machine is not in `machine.json`, so the hint cannot say whether it has room; the hand-off window and the receiver's own space check still decide. Adding free space to the status is the next small step if wanted.
+- Tests: `test_machines` (offer rule, every no-offer case, own later item/handoff runs/handed set; hint widget signals), `test_ui` (shown once, Hand off… opens for that episode, "Not now" holds, another idle machine is offered next; handed-off episode not offered).

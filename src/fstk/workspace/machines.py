@@ -204,3 +204,49 @@ def estimate(stages: list[str], medians: dict[str, float]) -> Estimate:
     """Time for ``stages`` (the episode's remaining work) on a machine with these stage medians."""
     measured = [s for s in stages if medians.get(s)]
     return Estimate(sum(medians[s] for s in measured), measured, [s for s in stages if not medians.get(s)])
+
+
+# ------------------------------------------------------------------------ idle machines and waiting work
+@dataclass
+class IdleOffer:
+    """A suggestion, never an action: ``episode`` waits in this machine's queue while ``device`` has nothing to do."""
+    episode: str
+    device: str
+    machine: str
+    behind: int            # items ahead of it in this machine's queue (the one running counts)
+
+    @property
+    def key(self) -> tuple[str, str]:
+        return self.episode, self.device
+
+    def text(self) -> str:
+        ep = self.episode.split(":")[-1]
+        ahead = f"behind {self.behind} other job{'s' if self.behind != 1 else ''} here"
+        return f"{short_name(self.machine)} is idle and {ep} is waiting {ahead}."
+
+
+def idle_offers(statuses: list[MachineStatus], *, handed: set[str] | None = None) -> list[IdleOffer]:
+    """Which waiting episode of this machine could go to which idle machine.
+
+    Offered only when this machine is busy, so something really waits: its last queued item (the one that would start
+    latest) is suggested to each other machine that is heard from, idle, has an empty queue and nothing waiting for a
+    person. Skipped: episodes already in a hand-off (``handed``), the running episode's own later items, and runs that
+    wait for media (``source == "handoff"``).
+    """
+    handed = handed or set()
+    me = next((m for m in statuses if m.mine), None)
+    if me is None or me.stale or not me.running:
+        return []
+    # an episode that is running here has a second item (its delivery after its intake) held behind it: not separable
+    busy = {j.episode for j in me.running}
+    waiting: list[Job] = []
+    for j in me.queued:
+        if j.episode not in busy and j.episode not in handed and j.source != "handoff" \
+                and all(w.episode != j.episode for w in waiting):
+            waiting.append(j)
+    if not waiting:
+        return []
+    last = waiting[-1]
+    behind = len(me.running) + len(waiting) - 1
+    return [IdleOffer(last.episode, m.device, m.machine, behind) for m in statuses
+            if not m.mine and not m.stale and m.state == "idle" and not m.queued and not m.awaiting]
