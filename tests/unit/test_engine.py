@@ -407,6 +407,44 @@ def test_heavy_gate_prefers_the_lower_queue_position():
     assert gate.try_acquire(b, 2)                # the holder may run its own second heavy step
 
 
+class _Run:
+    """A stand-in run for the gate (it only reads ``job``)."""
+
+    def __init__(self, job: str):
+        self.job = job
+
+
+def test_a_higher_ranked_run_still_starting_keeps_its_claim_on_the_heavy_slot():
+    """Flex 2026-12-01: after a restart, S02E11 (third in the queue) took the slot while S02E07 (first) was still
+    checking its finished steps; S02E07 then waited four hours. A run the queue has started counts by its place
+    until it has asked."""
+    from fstk.workflow.engine import HeavyGate
+
+    gate = HeavyGate()
+    first, third = _Run("delivery-s02e07"), _Run("delivery-s02e11")
+    gate.expect(first.job, 1)
+    gate.expect(third.job, 3)
+    assert not gate.try_acquire(third, 3)                 # the first is still checking its steps
+    assert gate.try_acquire(first, 1)                     # it is not held back by its own claim
+    gate.release(first)
+    gate.arrive(first.job)
+    assert gate.try_acquire(third, 3)
+
+
+def test_a_started_run_with_no_heavy_step_ready_lets_lower_ranked_runs_go(env):
+    """The claim ends after the run's first scheduling pass, so a run that is only downloading (no heavy step ready)
+    does not hold back the heavy work below it."""
+    prof, ws, src, ledger = env
+    from fstk.workflow.engine import HEAVY
+
+    light = Engine(prof, plan("light-job", step("a", "t-review")), actor="t", ledger=ledger, priority=1)
+    HEAVY.expect(light.job, 1)
+    light.run()                                           # ends awaiting review: never asked for the slot
+    other = _Run("heavy-job")
+    assert HEAVY.try_acquire(other, 5)
+    HEAVY.release(other)
+
+
 @register
 class TJsonReport(Stage):
     id = "t-json-report"

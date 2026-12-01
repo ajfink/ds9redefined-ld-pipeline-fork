@@ -549,6 +549,10 @@ class QueueRunner:
                     active_eps.add(it.episode)
                     if it.group:
                         active_eps.add(it.group)
+                    if it.job:                       # a resumed item: its place counts from now (see HeavyGate)
+                        from fstk.workflow.engine import HEAVY
+
+                        HEAVY.expect(it.job, self.store.position(it))
                     t = threading.Thread(target=self._run_item, args=(it,), name=f"queue-{it.episode}", daemon=True)
                     self.active[it.id] = (t, None)
                     it.status, it.started_utc, it.detail = RUNNING, utc_now_iso(), "starting"
@@ -571,6 +575,7 @@ class QueueRunner:
         from fstk.workflow.progress import ProgressTracker
 
         engine = None
+        expected = it.job or ""
         try:
             if not it.plan or not Path(it.plan).is_file():
                 it.plan = str(self.planner(it.episode, it.kind))
@@ -594,6 +599,12 @@ class QueueRunner:
                     with contextlib.suppress(Exception):
                         self.on_event(_it.id, ev)
 
+            from fstk.workflow.engine import HEAVY
+
+            if expected and expected != it.job:
+                HEAVY.arrive(expected)                 # it was planned afresh under a new job name
+            HEAVY.expect(it.job, self.store.position(it))  # its place counts before it first asks for the slot
+            expected = it.job
             engine = self.engine_factory(it.plan, events, self.store.position(it))
             with self._lock:
                 self.active[it.id] = (self.active[it.id][0], engine)
@@ -612,6 +623,10 @@ class QueueRunner:
         except Exception as exc:  # unexpected: keep the queue going
             LOG.exception("queue item %s crashed", it.id)
             it.status, it.detail = FAILED, f"internal error: {exc!r}"
+        if expected:
+            from fstk.workflow.engine import HEAVY
+
+            HEAVY.arrive(expected)
         it.finished_utc = utc_now_iso()
         if it.status == DONE:
             it.progress = 1.0

@@ -460,3 +460,26 @@ def test_a_send_that_ran_out_of_room_can_be_taken_back_and_handed_off_again(pair
     assert (pc_a.shared_root / "transfer").is_dir()                 # only that hand-off's folder went
     again = lt.handoff(EP, to=mt.device, actor="a", send_media=False)
     assert again["to"] == mt.device and "transfer" not in again
+
+
+def test_an_episode_running_here_is_not_handed_off_and_its_waiting_items_leave_the_queue(pair, monkeypatch):
+    """Flex 2026-12-01: S02E11 was handed off while its delivery ran here, and kept running here."""
+    from fstk.core.errors import FstkError
+    from fstk.ui.services import Services
+    from fstk.workflow.queue import RUNNING
+
+    pc_a, mac, folder = pair
+    _stacked(pc_a, folder, master_bytes=b"m" * 1000)
+    mt = SharedTree(mac)
+    svc = Services(pc_a)
+    store = svc.queue_store()
+    run = store.add(EP.canonical, "delivery")
+    run.status = RUNNING
+    store.save()
+    with pytest.raises(FstkError, match="running on this machine"):
+        svc.handoff(EP, to=mt.device, actor="a")
+    run.status = "stopped"
+    store.add(EP.canonical, "intake")
+    store.save()
+    out = svc.handoff(EP, to=mt.device, actor="a")
+    assert out["queue_items_removed"] == 2 and not [i for i in store.items if i.episode == EP.canonical]

@@ -131,10 +131,28 @@ class Services:
 
     def handoff(self, episode: str | EpisodeId, *, to: str, actor: str, note: str = "",
                 send_media: bool = False) -> dict:
+        from fstk.workflow.queue import RUNNING
+        from fstk.workspace.removal import running_jobs
+
         tree = self.shared_tree()
         if tree is None:
             raise FstkError(self.shared_problem)
-        return tree.handoff(EpisodeId.parse(str(episode)), to=to, actor=actor, note=note, send_media=send_media)
+        ep = EpisodeId.parse(str(episode))
+        store = self.queue_store()
+        with contextlib.suppress(Exception):
+            store.sync()
+        running = [i for i in store.items if i.episode == ep.canonical and i.status == RUNNING]
+        busy = running_jobs(self.profile, ep)
+        if running or busy:
+            # Flex 2026-12-01: S02E11 was handed off while its delivery ran here, and kept running here
+            what = f"its {running[0].kind}" if running else busy[0]
+            raise FstkError(f"{ep} is running on this machine ({what}). Stop it on the Queue tab first; it carries "
+                            "on from where it stopped on the machine that takes it over.")
+        out = tree.handoff(ep, to=to, actor=actor, note=note, send_media=send_media)
+        dropped = store.drop_episode(ep.canonical)          # its waiting items would only stop at "handed off"
+        if dropped:
+            LOG_SETTINGS.info("handoff %s: %d waiting queue item(s) removed", ep, dropped)
+        return {**out, "queue_items_removed": dropped}
 
     def handoff_record(self, episode: str | EpisodeId) -> dict | None:
         """This machine's standing hand-off of the episode, with ``taken_by`` (machines that adopted it)."""

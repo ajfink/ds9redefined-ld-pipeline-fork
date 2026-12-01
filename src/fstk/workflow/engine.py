@@ -178,7 +178,12 @@ class HeavyGate:
     A run that holds the gate may run its own compute and GPU steps under its own limits; every other run
     waits until it has none left. Downloads and prep steps never wait here, so the next episode can download
     while this one stacks or encodes. When the gate frees, the waiting run with the lowest ``priority``
-    (its queue position) gets it next."""
+    (its queue position) gets it next.
+
+    A run the queue has just started is *expected* (``expect``) until its first scheduling pass (``arrive``): a
+    resumed run first checks its finished steps (hashing large files, minutes), and a lower-ranked run must not take
+    the slot in that time (Flex 2026-12-01: after a restart S02E11's stack render, third in the queue, took the slot
+    while S02E07, first, was still checking, and S02E07 then waited four hours)."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -186,13 +191,24 @@ class HeavyGate:
         self._label = ""
         self._count = 0
         self._waiting: dict[object, int] = {}
+        self._expected: dict[str, int] = {}
+
+    def expect(self, key: str, priority: int) -> None:
+        with self._lock:
+            self._expected[key] = priority
+
+    def arrive(self, key: str) -> None:
+        with self._lock:
+            self._expected.pop(key, None)
 
     def try_acquire(self, owner: object, priority: int = 1_000_000, label: str = "") -> bool:
         with self._lock:
             if self._holder not in (None, owner):
                 self._waiting[owner] = priority
                 return False
-            if self._holder is None and any(p < priority for o, p in self._waiting.items() if o is not owner):
+            ahead = [p for o, p in self._waiting.items() if o is not owner]
+            ahead += [p for k, p in self._expected.items() if k != getattr(owner, "job", None)]
+            if self._holder is None and any(p < priority for p in ahead):
                 self._waiting[owner] = priority
                 return False
             self._waiting.pop(owner, None)
@@ -529,12 +545,18 @@ class Engine:
 
         frozen = frozen_reason(self.profile, self.episode)
         if frozen:
+            HEAVY.arrive(self.job)                       # never left expected (the queue said it was coming)
             raise WorkflowError(frozen)
-        self._preflight()
+        try:
+            self._preflight()
+        except BaseException:
+            HEAVY.arrive(self.job)
+            raise
         PAUSE.resume()
         try:
             return self._run_locked()
         finally:
+            HEAVY.arrive(self.job)
             PAUSE.resume()
             if self.profile.shared_root:
                 self._emit("shared-publish", outcome=try_publish(self.profile, self.episode))
@@ -704,6 +726,7 @@ class Engine:
                         self._emit("step-start", step=sid)
                         running[pool.submit(self._execute, sid)] = (sid, res)
                         launched = True
+                    HEAVY.arrive(self.job)               # every ready step has asked: lower-ranked runs may go now
                     if not running:
                         if launched:
                             continue
