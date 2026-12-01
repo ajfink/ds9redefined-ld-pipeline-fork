@@ -397,8 +397,10 @@ class MainWindow(QMainWindow):
         self.tabs.currentChanged.connect(
             lambda i: self.tabs.widget(i) is self.overview and self.overview.refresh())
         QTimer.singleShot(0, self.sweep_stale_locks)         # before the queue resumes (3 s)
-        if self.queue_runner.running and any(i.status in ("queued", "held") for i in self.queue_runner.store.items):
-            QTimer.singleShot(3000, self._resume_queue)
+        self.queue_watch = QTimer(self)                        # a queue no window runs is picked up (see orphaned)
+        self.queue_watch.setInterval(5000)
+        self.queue_watch.timeout.connect(self._adopt_queue)
+        QTimer.singleShot(3000, self._adopt_queue)
         QTimer.singleShot(1500, self._check_volumes)
 
         # ---- the log: a one-line strip with the latest message; the full log opens on demand or on a problem
@@ -1128,10 +1130,14 @@ class MainWindow(QMainWindow):
                                     "“Restart when idle”.")
             return
         LOG.info("action restart-app")
-        if QProcess.startDetached(sys.executable, list(sys.argv)):
-            self._restarting = True
-            self.close()
-        else:
+        self._restarting = True                          # closeEvent starts the new copy once this one has let go
+        if not self.close():
+            self._restarting = False
+
+    def _start_new_copy(self) -> None:
+        """Restart, second half: this window has stopped its work and released the queue; start the fresh copy."""
+        if not QProcess.startDetached(sys.executable, list(sys.argv)):
+            LOG.warning("restart: could not start a new copy of the app")
             QMessageBox.warning(self, "Could not restart", "Start FromStunToKill again yourself.")
 
     def set_banner(self, text: str, tone: str = "info", actions=(), kind: str = "event") -> None:
@@ -1640,6 +1646,15 @@ class MainWindow(QMainWindow):
         if not self.episode:
             QMessageBox.information(self, "Select an episode", "Pick an episode in the list on the left first.")
             return
+        if any(i.episode == self.episode for i in self.queue_runner.orphaned()):
+            # it is waiting in a queue no window runs (left by an app that closed): run the queue, do not just say so
+            LOG.info("action %s: %s was waiting in a queue nobody ran; starting the queue", kind, self.episode)
+            if self._resume_queue():
+                self.tabs.setCurrentWidget(self.progress_panel)
+                self.tick.start()
+                self.set_banner(f"{self.episode} was already waiting in the queue; the queue is running again and "
+                                "it carries on where it stopped.", "good")
+                return
         blocker = self.services.run_blocker(self.episode)
         if blocker:
             self.show_episode(self.episode)
@@ -1835,16 +1850,35 @@ class MainWindow(QMainWindow):
             self.append_log(f"removed a lock left by a closed app: {lock}")
         return removed
 
-    def _resume_queue(self) -> None:
-        """The queue was running when the app last closed: carry on with what is waiting."""
+    def _resume_queue(self) -> bool:
+        """The queue was running when the app last closed: carry on with what is waiting. True when it runs here."""
         try:
             self.queue_runner.start()
         except FstkError as exc:                       # another window already runs it
             LOG.info("queue not resumed: %s", exc)
             self.append_log(f"queue not resumed: {exc}")
-        else:
-            self.append_log("queue resumed: it was running when the app closed")
+            return False
+        self.append_log("queue resumed: it was running when the app closed")
         self.queue_panel.refresh()
+        if self.episode:
+            self.show_episode(self.episode)
+        return True
+
+    def _adopt_queue(self) -> None:
+        """At start, and every 5 s while another window holds the queue: once nobody runs it and it was left
+        running with work waiting, this window carries it on. A queue the person stopped stays stopped."""
+        runner = self.queue_runner
+        if runner.other_runner() is not None:          # another window (or the one closing) has it: look again
+            self.queue_watch.start()
+            return
+        self.queue_watch.stop()
+        try:
+            waiting = runner.orphaned()
+        except Exception:
+            LOG.exception("queue: checking for work no window runs")
+            return
+        if waiting and runner.running:
+            self._resume_queue()
 
     def machine_jobs(self) -> tuple[list, list]:
         """(running, waiting) work of this machine for its shared status: the window's own run and the queue's."""
@@ -1944,6 +1978,8 @@ class MainWindow(QMainWindow):
             if getattr(self, "queue_runner", None) is not None:
                 self.queue_runner.shutdown(5)
             event.accept()
+            if getattr(self, "_restarting", False):
+                self._start_new_copy()
             return
         box = QMessageBox(self)
         box.setIcon(QMessageBox.Question)
@@ -1972,6 +2008,8 @@ class MainWindow(QMainWindow):
         if not stopped:
             LOG.warning("run did not stop within 120 s; closing anyway (saved state is kept)")
         event.accept()
+        if getattr(self, "_restarting", False):
+            self._start_new_copy()
 
     def _shown_engine(self):
         """The engine of the run the Progress tab shows: this window's own, or the queue's for this episode."""

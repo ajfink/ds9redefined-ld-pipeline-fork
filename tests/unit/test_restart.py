@@ -61,3 +61,149 @@ def test_the_progress_tab_shows_the_job_the_queue_carries_not_the_newest(tmp_pat
     assert svc.current_job(ep) == older
     again, new = svc.enqueue_plan(paths[newer])                # a delivery is already there: not a second one
     assert not new and again.id == item.id
+
+
+# ---------------------------------------------------------------- a queue left by a window that was still closing
+def _held_by_another_window(lock_path):
+    """The queue-runner lock held by another live app process (the window that is still closing). Stop the
+    returned process to let go."""
+    import subprocess
+    import sys
+    import time
+
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    proc = subprocess.Popen([sys.executable, "-c", (
+        "import sys, time\nfrom fstk.core.fsio import exclusive_lock\n"
+        f"with exclusive_lock({str(lock_path)!r}, purpose='queue-runner'):\n"
+        "    print('held', flush=True)\n    time.sleep(120)\n")], stdout=subprocess.PIPE, text=True)
+    assert proc.stdout.readline().strip() == "held"
+    time.sleep(0.1)
+    return proc
+
+
+def _let_go(proc):
+    proc.kill()
+    proc.wait(10)
+
+
+def test_work_left_by_a_closing_window_is_picked_up_once_it_lets_go(tmp_path):
+    """Mac 2026-11-30: the restarted window started while the old one was still stopping the EFM decode. The old one
+    then put the intake back to waiting and let go of the queue, and nothing ran it."""
+    from fstk.workflow.queue import QUEUED, RUNNING, QueueStore
+    from tests.unit.test_queue import make_runner, wait_for
+
+    prof = Profile.from_dict({"schema": SCHEMA, "machine": "T", "os": "linux", "data_root": str(tmp_path / "d"),
+                              "media_root": str(tmp_path / "m"), "limits": {"min_free_gb": 0.001}})
+    from fstk.core.identity import EpisodeId
+    from fstk.manifest.model import Manifest
+    from fstk.workflow.engine import EpisodeWorkspace
+
+    ep = EpisodeId.parse("DS9:S01E20")
+    EpisodeWorkspace(prof, ep).store.create(Manifest.new(ep, title="t"), by="t", reason="setup")
+    path = tmp_path / "d" / "queue.json"
+    old = QueueStore(path)                              # the closing window's view
+    item = old.add("DS9:S01E20", "intake")
+    item.status, old.running = RUNNING, True
+    old.save()
+    other = _held_by_another_window(old.runner_lock_path)
+
+    new = make_runner((prof, tmp_path), QueueStore(path))
+    assert new.store.items[0].status == RUNNING            # still the other window's
+    assert new.orphaned() == []                            # it holds the queue: hands off
+
+    item.status, item.detail = QUEUED, "resumes where it stopped"     # the old window stops and lets go
+    old.save()
+    _let_go(other)
+    waiting = new.orphaned()
+    assert [i.id for i in waiting] == [item.id] and new.running
+    new.start()
+    try:
+        assert wait_for(lambda: new.store.get(item.id).status == "done")
+    finally:
+        new.shutdown(5)
+
+
+def test_an_item_left_running_by_a_window_that_died_waits_again(tmp_path):
+    from fstk.workflow.queue import QUEUED, RUNNING, QueueStore
+
+    path = tmp_path / "queue.json"
+    old = QueueStore(path)
+    item = old.add("DS9:S01E20", "intake")
+    other = _held_by_another_window(old.runner_lock_path)
+    item.status = RUNNING
+    old.save()
+    from tests.unit.test_queue import make_runner
+
+    prof = Profile.from_dict({"schema": SCHEMA, "machine": "T", "os": "linux", "data_root": str(tmp_path / "d"),
+                              "media_root": str(tmp_path / "m")})
+    runner = make_runner((prof, tmp_path), QueueStore(path))
+    _let_go(other)                                         # it died without putting the item back
+    assert [i.status for i in runner.orphaned()] == [QUEUED]
+    assert QueueStore(path).items[0].status == QUEUED      # saved
+
+
+def _window(tmp_path, qtbot):
+    import json
+    from pathlib import Path
+
+    from fstk.manifest.v38 import import_v38
+    from fstk.ui.app import MainWindow
+    from fstk.workflow.engine import EpisodeWorkspace
+    from tests.unit.test_ui import EP, FIX, review_plan
+
+    prof = Profile.from_dict({"schema": SCHEMA, "machine": "T", "os": "linux", "data_root": str(tmp_path / "data"),
+                              "media_root": str(tmp_path / "media"), "limits": {"min_free_gb": 0.001}})
+    EpisodeWorkspace(prof, EP).store.create(import_v38(json.loads((Path(FIX) / "S01E20.json").read_text())),
+                                            by="t", reason="fixture")
+    svc = Services(prof)
+    return svc, review_plan(tmp_path), MainWindow, EP
+
+
+def test_the_window_runs_a_queue_the_closing_window_left(tmp_path, qtbot):
+    from fstk.workflow.queue import QueueStore
+
+    svc, plan, MainWindow, ep = _window(tmp_path, qtbot)
+    store = QueueStore(svc.profile.data_root / "queue.json")
+    item, _ = store.add_plan(ep.canonical, plan, "rv")
+    store.running = True
+    store.save()
+    other = _held_by_another_window(store.runner_lock_path)
+    w = MainWindow(svc, actor="op")
+    qtbot.addWidget(w)
+    w._adopt_queue()
+    assert w.queue_watch.isActive() and w.queue_runner.other_runner()        # waits for the other window
+    _let_go(other)                                                           # it has closed
+    w._adopt_queue()
+    assert not w.queue_watch.isActive() and w.queue_runner.other_runner() is None
+    qtbot.waitUntil(lambda: w.queue_runner.store.get(item.id).status not in ("queued", "running"), timeout=10000)
+    w.queue_runner.shutdown(5)
+
+
+def test_run_on_an_episode_waiting_in_a_queue_nobody_runs_starts_the_queue(tmp_path, qtbot):
+    from fstk.workflow.queue import QueueStore
+
+    svc, plan, MainWindow, ep = _window(tmp_path, qtbot)
+    w = MainWindow(svc, actor="op")
+    qtbot.addWidget(w)
+    store = QueueStore(svc.profile.data_root / "queue.json")
+    item, _ = store.add_plan(ep.canonical, plan, "rv")             # left waiting by a window that closed
+    store.save()
+    w.select_episode(ep.canonical)
+    w.run_intake()
+    assert "running again" in w.banner.label.text()
+    qtbot.waitUntil(lambda: w.queue_runner.store.get(item.id).status not in ("queued", "running"), timeout=10000)
+    w.queue_runner.shutdown(5)
+
+
+def test_restart_starts_the_new_copy_only_after_this_one_let_go(tmp_path, qtbot, monkeypatch):
+    from fstk.ui import app as app_mod
+
+    svc, _plan, MainWindow, _ep = _window(tmp_path, qtbot)
+    w = MainWindow(svc, actor="op")
+    qtbot.addWidget(w)
+    w.queue_runner.start()                                  # this window runs the (empty) queue
+    seen = []
+    monkeypatch.setattr(app_mod.QProcess, "startDetached",
+                        lambda *a, **k: seen.append(w.queue_runner._runner_lock is None) or True)
+    w.restart_app()
+    assert seen == [True]                                   # started after the queue-runner lock was released

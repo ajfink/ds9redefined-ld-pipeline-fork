@@ -30,3 +30,5 @@ copying by hand). That blocked the other multi-machine ideas (splitting work, ro
 ## Amended by ADR 0013 (2026-12-01)
 Once the episode is stacked, its captures are listed as not needed and do not travel; the stack master and the
 lossless intermediate are checked on every byte, not by head/tail hash.
+A file recorded by the sender's own path (the DVD) travels too and is placed in the receiver's working folder for
+the episode (`brought/`), which the episode then points at (CP104).

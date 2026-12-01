@@ -477,6 +477,7 @@ def test_another_episode_joins_the_queue_and_a_running_one_is_not_started_twice(
     store = w.queue_runner.store
     busy = store.add("DS9:S01E20", "delivery")                  # the queue is running S01E20's delivery
     busy.status, busy.step = RUNNING, "encode"
+    w.queue_runner._acquire_runner_lock()                       # this window runs the queue (it holds its lock)
     monkeypatch.setattr(w.queue_runner, "start", lambda: None)
     told = []
     monkeypatch.setattr("fstk.ui.app.QMessageBox.information", lambda *a: told.append(a[2]))

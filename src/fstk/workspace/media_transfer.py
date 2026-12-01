@@ -29,6 +29,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import os
+import re
 import shutil
 from collections.abc import Callable
 from pathlib import Path
@@ -89,7 +90,7 @@ def capture_rows(profile, episode: EpisodeId, sources: dict, pmap, *, needed: bo
     return rows
 
 
-def file_row(key: str, path: Path, pmap, **extra) -> dict:
+def file_row(key: str, path: Path, pmap, /, **extra) -> dict:
     """One inventory row: present here?, size and head/tail hash, and the path as another machine can reach it
     (only a ``{volume:…}`` path is reachable from elsewhere; data and media roots are this machine's own)."""
     row = {"artifact": key, **extra, "present": path.is_file()}
@@ -100,6 +101,14 @@ def file_row(key: str, path: Path, pmap, **extra) -> dict:
         if reach and reach.startswith("{volume:"):
             row["reachable"] = reach
     return row
+
+
+BROUGHT_DIR = "brought"
+
+
+def own_name(recorded_path: str) -> str:
+    """The file name of a path recorded on any machine (``C:\\Swap Folder\\x.mkv`` → ``x.mkv`` on the Mac too)."""
+    return re.split(r"[\\/]", str(recorded_path).rstrip("\\/"))[-1]
 
 
 def transfer_folder(shared_root: Path, episode: EpisodeId, handoff_utc: str) -> Path:

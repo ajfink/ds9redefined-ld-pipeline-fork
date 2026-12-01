@@ -315,6 +315,48 @@ def test_the_master_is_checked_on_every_byte_not_just_head_and_tail(pair):
     assert (mac.root("prores", EP) / "master.mkv").read_bytes() == master.read_bytes()
 
 
+def test_the_dvd_travels_with_the_hand_off_and_the_episode_points_at_it(pair, tmp_path):
+    """Flex 2026-11-30: the DVD is recorded by the path the person chose (``{"path": …}``) and the inventory crashed
+    ("file_row() got multiple values for argument 'path'"). Owner: DVD files are small, send them too. The receiver
+    has no use for the sender's path: the file comes into its own working folder and the episode points there."""
+    from fstk.manifest.store import ManifestStore
+    from fstk.ui.services import Services
+    from fstk.workspace import media_transfer as mtx
+
+    pc_a, mac, folder = pair
+    master = _stacked(pc_a, folder, master_bytes=b"m" * 300_000)
+    dvd = tmp_path / "My DVDs" / "Deep Space 9 - S02E11 - Rivals.mkv"
+    dvd.parent.mkdir()
+    dvd.write_bytes(b"d" * 50_000)
+    ws = EpisodeWorkspace(pc_a, EP)
+    with ws.store.transaction(by="t", reason="dvd") as m:
+        m.set_artifact("dvd", path=str(dvd))
+        m.set("mode.dvd_reference_available", True, by="t", note="test")
+    lt, mt = SharedTree(pc_a), SharedTree(mac)
+    row = next(r for r in lt.media_inventory(EP) if r["artifact"] == "dvd")
+    assert row["present"] and row["path"] == str(dvd)
+    assert Services(pc_a).media_gib(EP) == pytest.approx((len(master.read_bytes()) + 50_000) / 2**30)
+    lt.handoff(EP, to=mt.device, actor="a", send_media=True)
+    assert sorted(lt.stage_media(EP)["files"]) == ["dvd", "stack_master"]
+    dvd.rename(dvd.with_name("elsewhere.mkv"))              # the Mac cannot see the PC's DVD folder
+    rep = mt.adopt(EP, source=lt.device, actor="b")
+    row = next(r for r in rep["media"] if r["artifact"] == "dvd")
+    here = mac.episode_media_dir(EP) / mtx.BROUGHT_DIR / dvd.name
+    assert row["status"] == "missing" and row["local_path"] == str(here) and row["repoint"]
+    done = mt.bring_media(EP)
+    assert next(r for r in done["media"] if r["artifact"] == "dvd")["status"] == "present"
+    assert here.read_bytes() == b"d" * 50_000
+    m = ManifestStore(mac.episode_state_dir(EP) / "manifest").load()
+    assert m.artifact("dvd") == {"path": str(here)} and m.get("mode.dvd_reference_available") is True
+
+
+def test_a_windows_path_names_its_file_on_any_machine():
+    from fstk.workspace import media_transfer as mtx
+
+    assert mtx.own_name(r"C:\Swap Folder\Deep Space 9 - S02E11 - Rivals.mkv") == "Deep Space 9 - S02E11 - Rivals.mkv"
+    assert mtx.own_name("/Volumes/DVDs/x.mkv") == "x.mkv"
+
+
 def test_every_byte_check_from_a_shared_disk_without_a_sender_hash(tmp_path):
     from fstk.workspace import media_transfer as mtx
 

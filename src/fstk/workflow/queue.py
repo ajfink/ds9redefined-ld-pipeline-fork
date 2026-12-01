@@ -428,6 +428,24 @@ class QueueRunner:
         """Who runs the queue in another process, else None."""
         return None if self._runner_lock is not None else self.store.other_runner()
 
+    def orphaned(self) -> list[Item]:
+        """Work waiting in a queue that no window runs: this app does not run it and no other live process holds
+        it. An item still marked running by a process that is gone is put back to waiting (it resumes where it
+        stopped). Mac 2026-11-30: after a restart the new window started while the old one was still stopping;
+        the old one then put the intake back to waiting and let go, and nothing picked it up."""
+        if self._runner_lock is not None:
+            return []
+        with self.store.lock:
+            self.store.sync()
+            if self.store.other_runner() is not None:
+                return []
+            back = [it for it in self.store.items if it.status == RUNNING and it.id not in self.active]
+            for it in back:
+                it.status, it.detail = QUEUED, "resumes where it stopped"
+            if back:
+                self.store.save()
+            return [it for it in self.store.items if it.status in (QUEUED, HELD)]
+
     # -- control
     @property
     def running(self) -> bool:

@@ -413,6 +413,7 @@ class SharedTree:
                 continue
             atomic_write_bytes(target, payload, exclusive=True)
         media = self._check_media(episode, handoff.get("media") or [], manifest)
+        self._repoint(episode, media)                    # a file of the sender's own path already brought here
         report = {"schema": "fstk-adoption-v1", "episode": episode.canonical, "from": {
                       "device": source, "snapshot": snap_id, "manifest_sha256": source_sha, "fork": fork},
                   "by": actor, "utc": utc_now_iso(), "media": media,
@@ -457,6 +458,8 @@ class SharedTree:
 
     def _check_media(self, episode: EpisodeId, inventory: list[dict], manifest: Manifest) -> list[dict]:
         """Compare the sender's media inventory (artifacts and captures) with what exists at this device's paths."""
+        from . import media_transfer as mt
+
         rows = []
         listed = {row["artifact"]: row for row in inventory}
         places = {key: (Path(spec["path"]) if "path" in spec else self.profile.root(spec["root"], episode) / spec["name"])
@@ -479,6 +482,12 @@ class SharedTree:
             for k in ("bytes", "sha256", "scope", "reachable", "capture", "name", "needed", "verify"):
                 if sent.get(k) is not None:
                     row[k] = sent[k]
+            spec = manifest.doc["artifacts"].get(key) or {}
+            if "path" in spec and path is not None and not (path.is_absolute() and path.is_file()):
+                # recorded by the sender's own path (the DVD the person chose there, Flex 2026-11-30): it comes into
+                # this machine's working folder for the episode, and the episode is pointed at it once it is here
+                path = self.profile.episode_media_dir(episode) / mt.BROUGHT_DIR / mt.own_name(spec["path"])
+                row["local_path"], row["repoint"] = str(path), True
             if sent.get("needed") is False and (path is None or not path.is_file()):
                 row["status"], row["how"] = NOT_NEEDED, "the episode is stacked: the work left does not read it"
             elif path is None:
@@ -514,12 +523,27 @@ class SharedTree:
             if handoff.get("transfer"):
                 transfer = self.root / handoff["transfer"]
         rows = mt.bring(rows, transfer=transfer, decode=self.pmap.decode_path, progress=progress, cancel=cancel)
+        self._repoint(episode, rows)
         removed = mt.finish_transfer(transfer, rows)
         self._point_at_captures(episode, rows)
         doc = {"schema": "fstk-media-brought-v1", "utc": utc_now_iso(), "from": source, "media": rows,
                "transfer_removed": removed}
         atomic_write_json(latest, doc)
         return doc
+
+    def _repoint(self, episode: EpisodeId, rows: list[dict]) -> None:
+        """Files recorded by the sender's own path (the DVD) and now brought here: the episode reads them here."""
+        moved = {r["artifact"]: r["local_path"] for r in rows if r.get("repoint") and r.get("status") == "present"}
+        if not moved:
+            return
+        store = ManifestStore(self.profile.episode_state_dir(episode) / "manifest")
+        m = store.load()
+        moved = {k: v for k, v in moved.items() if (m.artifact(k) or {}).get("path") != v}
+        if not moved:
+            return
+        with store.transaction(by="fstk", reason="brought over with the hand-off: " + ", ".join(sorted(moved))) as w:
+            for key, path in moved.items():
+                w.set_artifact(key, path=path)
 
     def _point_at_captures(self, episode: EpisodeId, rows: list[dict]) -> None:
         """Captures brought into this machine's folder: the episode reads them there."""
