@@ -493,27 +493,6 @@ class FFmpeg:
             out.update({idx: frames[k] for k, idx in enumerate(group)})
         return out
 
-    def planes(self, path: str | Path, indices: list[int], width: int, height: int, *, cancel=None) -> dict:
-        """Decoded frames by exact index as Y/Cb/Cr planes (``quality.frames.Planes``, 8-bit code units), converted
-        to 10-bit 4:2:2 for measuring only. For the comb-filter test."""
-        from fstk.quality.frames import frame_bytes, split_frames
-
-        wanted = sorted({int(i) for i in indices if i >= 0})
-        out: dict[int, Any] = {}
-        size = frame_bytes(width, height, "yuv422p10le")
-        for group, expr in frame_selection_chunks(wanted):
-            res = process.run(
-                [self.ffmpeg, "-hide_banner", "-nostdin", "-v", "error", "-i", str(path), "-map", "0:v:0",
-                 "-vf", f"select='{expr}',setpts=N/TB,format=yuv422p10le",
-                 "-fps_mode", "passthrough", "-frames:v", str(len(group)), "-f", "rawvideo", "-pix_fmt", "yuv422p10le",
-                 "-"], capture_stdout=True, log_path=self._log("planes"), cancel=cancel)
-            data = res.stdout or b""
-            if res.returncode != 0 or len(data) != size * len(group):
-                raise ArtifactError(f"frame extraction from {path} failed or was incomplete "
-                                    f"({len(data) // max(size, 1)}/{len(group)} frames): {res.describe()}")
-            out.update(zip(group, split_frames(data, width, height, "yuv422p10le"), strict=True))
-        return out
-
     def pcm(self, path: str | Path, selector: str, sample_rate: int, *, start_s: float | None = None,
             duration_s: float | None = None, cancel=None):
         """Mono float32 PCM of one audio stream.

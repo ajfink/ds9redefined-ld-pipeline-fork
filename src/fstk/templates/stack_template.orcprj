@@ -179,6 +179,9 @@ dag:
         ffmpeg_format:
           type: string
           value: mkv-ffv1
+        noise_reduction:
+          type: double
+          value: 0
         ntsc_phase_comp:
           type: bool
           value: true

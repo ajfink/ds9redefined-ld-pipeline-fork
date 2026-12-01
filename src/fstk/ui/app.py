@@ -522,9 +522,6 @@ class MainWindow(QMainWindow):
                                 "Once the stack master is rendered and the EFM audio chosen, nothing reads the "
                                 "downloaded captures again: delete them to make room (they can be downloaded again "
                                 "from the Archive)")
-        self.comb_test_action = A("Compare comb-filter settings…", self.run_comb_test,
-                                  "Render three short stretches of this episode's stack with each NTSC comb-filter "
-                                  "setting and compare false colour, dot crawl and colour noise (needs its captures)")
         self.leftovers_action = A("Remove leftover files…", self.open_leftovers,
                                   "After the final output is approved: delete files of failed or replaced attempts "
                                   "that cannot be used again (it lists them first). Done for you on approval; use this "
@@ -568,7 +565,7 @@ class MainWindow(QMainWindow):
         m.addAction(quit_action)
         m = bar.addMenu("&Episode")
         for a in (self.pick_button, None, self.dvd_button, self.efm_button, self.delivery_button, None,
-                  self.release_action, self.comb_test_action, self.leftovers_action, self.handoff_button, self.bring_media_action,
+                  self.release_action, self.leftovers_action, self.handoff_button, self.bring_media_action,
                   self.remove_button):
             m.addSeparator() if a is None else m.addAction(a)
         m = bar.addMenu("&Run")
@@ -814,7 +811,7 @@ class MainWindow(QMainWindow):
             self.episodes.setCurrentItem(item)
         menu = QMenu(self)
         for a in (self.pick_button, None, self.dvd_button, self.efm_button, self.delivery_button, None,
-                  self.release_action, self.comb_test_action, self.leftovers_action, self.handoff_button, self.remove_button):
+                  self.release_action, self.leftovers_action, self.handoff_button, self.remove_button):
             menu.addSeparator() if a is None else menu.addAction(a)
         menu.exec(self.episodes.viewport().mapToGlobal(pos))
 
@@ -1542,71 +1539,6 @@ class MainWindow(QMainWindow):
         if box.clickedButton() is not remove:
             return
         self._log_cleanup(self.services.clean_leftovers(episode, actor=self.actor))
-
-    # ---------------------------------------------------------------- comb-filter test
-    def run_comb_test(self) -> None:
-        """Episode › Compare comb-filter settings…: a few minutes of Orc renders in the background; the report
-        (table + stills) opens when done (claude/FINDING-CHROMA-DENOISE-AND-TOPAZ.md, A1b)."""
-        import threading
-
-        from PySide6.QtCore import QObject
-        from PySide6.QtCore import Signal as _Signal
-
-        episode = self.episode
-        if not episode:
-            return
-        why = self.services.comb_test_ready(episode)
-        if why:
-            QMessageBox.information(self, "Compare comb-filter settings", f"Not possible for {episode}: {why}.")
-            return
-        if getattr(self, "_comb_cancel", None) is not None:
-            QMessageBox.information(self, "Compare comb-filter settings", "A comparison is already running.")
-            return
-        if QMessageBox.question(
-                self, "Compare comb-filter settings",
-                f"Render three 120-frame stretches of {episode}'s stack with each of 5 comb-filter settings and "
-                "compare them? It uses Orc for a few minutes per setting, beside anything the queue is running.",
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
-            return
-
-        class Bridge(QObject):
-            step = _Signal(str)
-            done = _Signal(object)
-
-        bridge, cancel = Bridge(self), threading.Event()
-        self._comb_cancel = cancel
-        LOG.info("action comb-test episode=%s", episode)
-
-        def work() -> None:
-            try:
-                result = self.services.comb_test(episode, cancel=cancel,
-                                                 progress=lambda k, what: bridge.step.emit(f"{k:.0%} {what}"))
-            except Exception as exc:              # reported, never silent
-                result = exc
-            bridge.done.emit(result)
-
-        def finished(result) -> None:
-            self._comb_cancel = None
-            bridge.deleteLater()
-            if isinstance(result, Exception):
-                self.append_log(f"comb-filter comparison of {episode} stopped: {result}")
-                self.set_banner(f"Comb-filter comparison of {episode} stopped: {result}", "warn")
-                return
-            from PySide6.QtCore import QUrl
-            from PySide6.QtGui import QDesktopServices
-
-            html_path = result["html"]
-            self.append_log(f"comb-filter comparison of {episode}: suggested {result['suggested']}; report {html_path}")
-            self.set_banner(f"Comb-filter comparison of {episode} done: suggested {result['suggested']}. The report "
-                            "has the numbers and the pictures to judge by eye.", "good",
-                            [("Open the report", lambda *_: QDesktopServices.openUrl(QUrl.fromLocalFile(html_path)))])
-            QDesktopServices.openUrl(QUrl.fromLocalFile(html_path))
-
-        bridge.step.connect(lambda text: self.set_banner(f"Comparing comb-filter settings for {episode}: {text}",
-                                                         "info", [("Stop", lambda *_: cancel.set())]))
-        bridge.done.connect(finished)
-        threading.Thread(target=work, name="comb-test", daemon=True).start()
-        self.set_banner(f"Comparing comb-filter settings for {episode}…", "info", [("Stop", lambda *_: cancel.set())])
 
     # ---------------------------------------------------------------- captures after the stack
     def offer_release_captures(self, episode: str) -> bool:
