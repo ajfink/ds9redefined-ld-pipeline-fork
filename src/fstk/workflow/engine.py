@@ -255,6 +255,9 @@ class Engine:
         self.tool_overrides = tool_overrides or {}
         self.ledger = ledger or SpaceLedger.for_profile(profile)
         self.cancel = threading.Event()
+        # "Restart when idle" (owner 2026-12-01): start no further step; the steps running now finish, then the run
+        # ends with the rest "interrupted" and its queue item waits again, carrying on from the next step later
+        self.wind_down = threading.Event()
         self.priority = priority
         self._waiting_heavy: set[str] = set()
         self._progress_logged: dict[str, float] = {}
@@ -700,8 +703,9 @@ class Engine:
                     if self.cancel.is_set():
                         break
                     launched = False
-                    held_back = PAUSE.is_paused and bool(self._ready())
-                    for sid in ([] if PAUSE.is_paused else self._ready()):
+                    winding = self.wind_down.is_set()
+                    held_back = PAUSE.is_paused and not winding and bool(self._ready())
+                    for sid in ([] if PAUSE.is_paused or winding else self._ready()):
                         if any(sid == v[0] for v in running.values()):
                             continue
                         res = get_stage(self._step(sid)["stage"]).resource
@@ -750,8 +754,12 @@ class Engine:
             finally:
                 HEAVY.forget(self)
         # mark unreachable steps
+        winding = self.wind_down.is_set() and not self.cancel.is_set()
         for s in self.plan["steps"]:
             st = self.state["steps"][s["id"]]
+            if st["status"] == "pending" and winding:     # not run yet: carried on after the restart
+                st.update(status="interrupted", detail="the app restarts; this step runs after it")
+                continue
             if st["status"] == "pending":
                 blockers = [d for d in s.get("after", []) if self.state["steps"][d]["status"] != "passed"]
                 st.update(status="blocked" if not self.cancel.is_set() else "cancelled",

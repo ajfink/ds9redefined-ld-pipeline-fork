@@ -686,7 +686,7 @@ def test_a_newer_build_names_its_checkpoint_and_restarts_once_idle(services, qtb
     restarted = []
     monkeypatch.setattr(w, "restart_app", lambda: restarted.append(1))
     assert w.check_code_updated() is True
-    assert "CP999" in w.banner.text() and "Restart once the work here is done" in w.banner.text()
+    assert "CP999" in w.banner.text() and "Restart when the step running now is done" in w.banner.text()
     w.restart_when_idle()
     assert w.queue_runner.hold_new and not restarted
     busy["v"] = False

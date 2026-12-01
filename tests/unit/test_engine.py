@@ -516,3 +516,23 @@ def test_one_job_of_an_episode_runs_at_a_time(env):
                                      "purpose=job_first-job\n")      # the app that held it was killed
     state = eng.run()
     assert state["steps"]["m"]["status"] == "passed" and not eng.episode_lock_path.exists()
+
+
+def test_wind_down_finishes_the_running_step_then_resumes_at_the_next_one(env):
+    """Owner 2026-12-01: "Restart when idle" restarts at the end of the current stage, not the whole intake or
+    delivery, and the work resumes upon relaunch."""
+    from fstk.workflow.queue import QUEUED, outcome
+
+    prof, _ws, _src, ledger = env
+    p = plan("wind", step("a", "t-space", gib=0.001), step("b", "t-space", ["a"], gib=0.001),
+             step("c", "t-space", ["b"], gib=0.001))
+    eng = Engine(prof, p, actor="tester", ledger=ledger,
+                 events=lambda ev: eng.wind_down.set() if ev.get("kind") == "step-start" else None)
+    state = eng.run()
+    assert {s: st["status"] for s, st in state["steps"].items()} == {"a": "passed", "b": "interrupted",
+                                                                    "c": "interrupted"}
+    assert CALLS["space"] == 1
+    status, detail = outcome(state, cancelled=False)
+    assert status == QUEUED and "resumes at b" in detail
+    again = Engine(prof, p, actor="tester", ledger=ledger).run()          # the relaunched app carries on
+    assert all(st["status"] == "passed" for st in again["steps"].values()) and CALLS["space"] == 3

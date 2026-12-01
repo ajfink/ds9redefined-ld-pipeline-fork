@@ -160,3 +160,46 @@ def test_sleep_command_per_os():
     assert Services.sleep_command("Windows")[0] == "powershell"
     assert Services.sleep_command("Darwin") == ["pmset", "sleepnow"]
     assert Services.sleep_command("Linux") == ["systemctl", "suspend"]
+
+
+def test_restart_when_idle_stops_after_the_running_step_and_the_relaunch_carries_on(env):
+    """Owner 2026-12-01: "Restart when idle" waits for the end of the current stage, not of the whole intake or
+    delivery; then work resumes upon relaunch, at the next step of the same job."""
+    from fstk.workflow.engine import load_plan
+
+    prof, tmp = env
+
+    def planner(episode, kind):
+        path = tmp / f"{kind}-two.plan.json"
+        path.write_text(json.dumps({"schema": PLAN_SCHEMA, "episode": episode, "job": f"{kind}-two",
+                                    "steps": [{"id": "a", "stage": "t-compute", "params": {}, "after": []},
+                                              {"id": "b", "stage": "t-compute", "params": {}, "after": ["a"]}]}))
+        return path
+
+    def factory(plan_path, events, priority):
+        return Engine(prof, load_plan(plan_path), actor="q", events=events, priority=priority)
+
+    store = QueueStore(tmp / "queue.json")
+    it = store.add("DS9:S01E20", "intake")
+    runner = QueueRunner(store, planner=planner, engine_factory=factory, poll=0.05)
+    runner.start()
+    def step_a_running():
+        engines = [e for _t, e in list(runner.active.values()) if e is not None]
+        return any((e.state.get("steps") or {}).get("a", {}).get("status") == "running" for e in engines)
+
+    assert wait_for(step_a_running)
+    runner.wind_down()                                     # "Restart when idle", while step a runs
+    assert wait_for(lambda: not runner.busy())
+    assert it.status == QUEUED and "resumes at b" in it.detail
+    time.sleep(0.3)
+    assert it.status == QUEUED                             # nothing starts again before the restart
+    state = json.loads((EpisodeWorkspace(prof, EpisodeId.parse(it.episode)).job_dir(it.job) / "state.json")
+                       .read_text())
+    assert state["steps"]["a"]["status"] == "passed" and state["steps"]["b"]["status"] == "interrupted"
+    assert runner.shutdown(5)
+    relaunched = QueueRunner(QueueStore(tmp / "queue.json"), planner=planner, engine_factory=factory, poll=0.05)
+    assert relaunched.running and [i.status for i in relaunched.orphaned()] == [QUEUED]
+    relaunched.start()                                     # the window resumes the queue saved as running
+    again = relaunched.store.items[0]
+    assert wait_for(lambda: again.status == DONE) and again.job == it.job
+    relaunched.shutdown(5)

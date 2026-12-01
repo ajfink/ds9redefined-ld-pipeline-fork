@@ -369,6 +369,9 @@ def outcome(state: dict[str, Any], cancelled: bool) -> tuple[str, str]:
         if hit:
             issues = "; ".join(steps[hit[0]].get("issues") or [])[:300]
             return label, f"{hit[0]}" + (f": {issues}" if issues else "")
+    nxt = [s for s, v in by.items() if v == "interrupted"]
+    if nxt:                                                # wound down between steps for a restart
+        return QUEUED, f"resumes at {nxt[0]} (stopped between steps for a restart)"
     return FAILED, "stopped without finishing"
 
 
@@ -502,8 +505,22 @@ class QueueRunner:
         """Start nothing new in this app until ``resume_new`` (not saved: after a restart the queue carries on)."""
         self.hold_new = True
 
+    def wind_down(self) -> None:
+        """For a restart: start nothing new, and let each running item finish only the step(s) it is on; it then
+        waits in the queue again and carries on from its next step (owner 2026-12-01: at the end of the current
+        stage, not of the whole intake or delivery)."""
+        self.hold_new = True
+        with self._lock:
+            engines = [e for _t, e in self.active.values() if e is not None]
+        for engine in engines:
+            engine.wind_down.set()
+
     def resume_new(self) -> None:
         self.hold_new = False
+        with self._lock:
+            engines = [e for _t, e in self.active.values() if e is not None]
+        for engine in engines:
+            engine.wind_down.clear()
 
     def busy(self) -> bool:
         with self._lock:
@@ -608,6 +625,8 @@ class QueueRunner:
             engine = self.engine_factory(it.plan, events, self.store.position(it))
             with self._lock:
                 self.active[it.id] = (self.active[it.id][0], engine)
+                if self.hold_new:                      # a restart is waiting: this run starts no step
+                    engine.wind_down.set()
             it.detail = ""
             self.store.save()
             self._changed(it.id)

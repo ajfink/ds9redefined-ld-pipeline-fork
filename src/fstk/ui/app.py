@@ -1106,8 +1106,8 @@ class MainWindow(QMainWindow):
         self.append_log(f"the app's folder now holds {now.text()} (this window runs {RUNNING.text()}); restart to use it")
         busy = self.busy_or_moving()
         text = (f"{newer} of FromStunToKill is in the app's folder; this window runs {RUNNING.text()}. "
-                + ("Restart once the work here is done: finished steps are kept and the queue carries on."
-                   if busy else "Restart to use it."))
+                + ("Restart when the step running now is done: finished steps are kept and the queue carries on "
+                   "from the next one." if busy else "Restart to use it."))
         actions = [("Restart when idle", self.restart_when_idle)] if busy else [("Restart now", self.restart_app)]
         self.set_banner(text, "warn", actions, kind="needs")
         if self.services.app_prefs().get("restart_when_idle"):
@@ -1115,8 +1115,9 @@ class MainWindow(QMainWindow):
         return True
 
     def restart_when_idle(self) -> None:
-        """Restart as soon as nothing runs here: the queue stops taking new work only at the end of each item, so
-        this waits for the running item (or window run) to finish, then restarts; the queue resumes after."""
+        """Restart at the end of the step running now (owner 2026-12-01: not at the end of the whole intake or
+        delivery): no further step starts, the running item waits in the queue again, and once nothing runs or
+        copies the app restarts; the queue (saved as running) carries on from the next step after the relaunch."""
         if not self.busy_or_moving():
             self.restart_app()
             return
@@ -1127,10 +1128,13 @@ class MainWindow(QMainWindow):
         self._idle_watch.start()
         if getattr(self, "queue_runner", None) is not None:
             with contextlib.suppress(Exception):
-                self.queue_runner.pause_new()           # nothing new starts; the running item finishes
-        self.append_log("will restart when the running work and file transfers here have finished")
-        self.set_banner("Will restart with the new version once the running work and any file transfers have finished "
-                        "(the queue carries on after the restart).", "info",
+                self.queue_runner.wind_down()           # the step running now finishes; nothing after it starts
+        if self.worker is not None and getattr(self.worker, "engine", None) is not None:
+            self.worker.engine.wind_down.set()
+        self.append_log("will restart when the step running now and any file transfers have finished; the queue "
+                        "carries on from the next step after the restart")
+        self.set_banner("Will restart with the new version when the step running now has finished (and any file "
+                        "transfers). The queue then carries on from the next step by itself.", "info",
                         [("Don't restart", self.cancel_restart_when_idle)], kind="needs")
 
     def cancel_restart_when_idle(self) -> None:
@@ -1138,7 +1142,9 @@ class MainWindow(QMainWindow):
             self._idle_watch.stop()
         if getattr(self, "queue_runner", None) is not None:
             with contextlib.suppress(Exception):
-                self.queue_runner.resume_new()
+                self.queue_runner.resume_new()          # the running items carry on with their next steps
+        if self.worker is not None and getattr(self.worker, "engine", None) is not None:
+            self.worker.engine.wind_down.clear()
         self.set_banner("Not restarting. Restart the app yourself to use the new version.", "info")
 
     def _restart_if_idle(self) -> None:

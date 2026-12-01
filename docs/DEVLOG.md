@@ -2182,3 +2182,14 @@ Owner (Flex screenshot): Remove on a handed-off episode said "was handed off to 
 - `Services.taken_over_by(episode)`: the hand-off's target once it has taken the episode over (its adoption is published). Then Remove works on the sending machine (`remove_episode(..., handed_over=True)`), and once the project is gone its shared status says `released`, so it is never offered as a hand-off again.
 - Not taken over yet: still refused, since removing would lose what the target needs. The Remove window now says which: "Handed off to <machine>, which has taken it over: it can be removed here. Check that its media arrived there first", or in red "… has not taken it over yet …" with Remove disabled.
 - Tests: `test_shared_workspace` (refused before the takeover, removed after, status released), `test_removal` (the window's note and Remove button).
+
+## CP118 — "Restart when idle" restarts at the end of the current step, and the work carries on after the relaunch (owner, 2026-12-01)
+
+Owner: "Does the 'Restart when idle' function run at the end of the current individual stage? That's what it should do, rather than the end of a queue item (e.g. intake or delivery)." Then: "And then work should resume upon relaunch."
+- Before: it held new queue items and waited for the running item to finish: a whole intake or delivery, hours.
+- `Engine.wind_down` (event): the scheduler starts no further step. The steps running now finish and are saved as usual. Then the run ends with the steps not yet started marked `interrupted` ("the app restarts; this step runs after it"). A step waiting for the heavy slot is not started either.
+- `queue.outcome`: a run that ended so → the item goes back to **queued**, "resumes at <next step> (stopped between steps for a restart)". It is not started again in this app (`hold_new`).
+- `QueueRunner.wind_down()` sets that on every running item (and on one whose engine is still being made); `resume_new()` ("Don't restart") clears it, and the running items carry on with their next steps. The window's own run, if any, winds down the same way.
+- `restart_when_idle` uses it; the app restarts once nothing runs or copies (CP114). After the relaunch the queue, saved as running, is resumed by the new window (`_adopt_queue`), and the item continues the **same job**: finished steps are checked and kept, and `interrupted` steps run from the next one.
+- Banner: "Will restart with the new version when the step running now has finished (and any file transfers). The queue then carries on from the next step by itself."
+- Tests: `test_engine` (wound down during step a: a passed, b and c interrupted, queued "resumes at b"; a second run does only b and c), `test_queue` (wind-down mid-step → queued and not restarted; a relaunched runner carries on with the same job to done).
