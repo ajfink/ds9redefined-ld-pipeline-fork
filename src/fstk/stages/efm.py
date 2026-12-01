@@ -461,11 +461,16 @@ class EfmDecode(Stage):
             merged.setdefault(label, []).append(entry)
             added[label] = entry
             failures.pop(label, None)
+        kept = len(plan.data.get("adopted") or {})
+        count = kept + len(todo)
+        if kept and todo:
+            ctx.resume_from(kept / count, f"kept {kept} finished decode(s) from the interrupted run "
+                                          f"({', '.join(sorted(plan.data['adopted']))}); {len(todo)} to go")
         for n, item in enumerate(todo):
             ctx.check_cancel()
-            ctx.report(n / max(1, len(todo)), f"[{n + 1} of {len(todo)}] {item['label']}: starting")
+            ctx.report((kept + n) / max(1, count), f"[{kept + n + 1} of {count}] {item['label']}: starting")
             try:
-                entry = self._decode_one(ctx, plan, item, (n + 1, len(todo)))
+                entry = self._decode_one(ctx, plan, item, (kept + n + 1, count))
             except (ArtifactError, GateError, ToolError) as exc:
                 if ctx.cancel.is_set():       # stopped by the operator or a closing app: not a failed capture
                     _discard_partial(item)

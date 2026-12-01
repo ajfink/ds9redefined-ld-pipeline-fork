@@ -23,6 +23,7 @@ from pathlib import Path
 from fstk.core.errors import ArtifactError, FstkError, GateError
 from fstk.core.fsio import atomic_write_json
 from fstk.core.timeutil import utc_now_iso
+from fstk.media import fidelity as fid
 from fstk.media.encode import (
     check_encoded_stream,
     display_aspect,
@@ -76,7 +77,9 @@ class EncodeFinal(Stage):
         script = resolve_chain(ctx, m)   # encode script → operator fixes, verified
         if m.artifact("finish_script"):   # measured finishing (crop, concealment, optional chroma denoise)
             fin = ctx.artifact_path("finish_script", m)
-            if not finish_matches_base(fin.read_text(encoding="utf-8"), script.read_text(encoding="utf-8")):
+            fin_text, chain_text = fin.read_text(encoding="utf-8"), script.read_text(encoding="utf-8")
+            if not finish_matches_base(fin_text, chain_text) and not lossless_finish_matches(ctx, m, fin_text,
+                                                                                               chain_text):
                 raise GateError("finish_script was built from an older chain; re-run video-quality")
             script = fin
         master = ctx.artifact_path("stack_master", m)
@@ -176,6 +179,11 @@ class EncodeFinal(Stage):
                                       expected_raster=(int(info.get("width", src.raw["width"])), int(info.get("height", src.raw["height"]))),
                                       chroma=d["chroma"], expected=expected)
         notes: list[str] = []
+        fidelity = None
+        if not issues:
+            ctx.report(0.99, "comparing sampled frames of the encode with its source")
+            fidelity = encode_fidelity(vs, ff, Path(d["script"]), tmp, int(d["frames"]), cancel=ctx.cancel)
+            issues += fidelity.issues
         if res.returncode not in (0,):
             if finished_anyway(res, served, d["frames"]):
                 notes.append(f"vspipe ended with 0xC000013A (a console control event fstk did not send) after it had "
@@ -186,6 +194,7 @@ class EncodeFinal(Stage):
                                         "episode": str(ctx.episode), "aspect": aspect, "chroma": d["chroma"], "preset": d["preset"],
                                         "settings": d["settings"], "description": d["description"],
                                         "expected_stream": expected,
+                                        "fidelity": fidelity.to_dict() if fidelity is not None else None,
                                         "recipe_override": d["recipe_override"], "issues": issues, "notes": notes,
                                         "status": "PASS" if not issues else "FAIL",
                                         "encoded": str(d["out"]) if not issues else str(tmp)})
@@ -203,3 +212,41 @@ class EncodeFinal(Stage):
 
     def verify(self, ctx, plan, output):
         return list(output.data["issues"])
+
+
+def encode_fidelity(vs, ff, script: Path, encoded: Path, frames: int, *, cancel=None) -> fid.Fidelity:
+    """Sampled luma PSNR/SSIM of the encode against the chain it was fed (``media.fidelity``). The source frames
+    come from the chain itself (one short vspipe read per place); the encode's from one decode per 32 frames."""
+    runs = fid.sample_frames(frames)
+    source: dict = {}
+    for run in runs:
+        for i, p in enumerate(vs.iter_planes(script, run[0], run[-1], cancel=cancel), start=run[0]):
+            source[i] = p.y
+    if not source:
+        return fid.compare({}, {})
+    h, w = next(iter(source.values())).shape
+    try:
+        encoded_y = ff.luma_frames(encoded, [i for r in runs for i in r], w, h, cancel=cancel)
+    except FstkError as exc:
+        out = fid.Fidelity()
+        out.issues.append(f"encode check: could not read the encode's frames ({exc})")
+        return out
+    return fid.compare(source, encoded_y)
+
+
+def lossless_finish_matches(ctx, m, finish_text: str, chain_text: str) -> bool:
+    """The finishing was built on the lossless intermediate (``mode.lossless_intermediate``): its source script
+    must name the current chain, the finishing must be built on that source script, and the file must exist."""
+    from fstk.media.frame_replace import base_sha
+    from fstk.tools import lossless as ll
+
+    if not (m.artifact("lossless_script") and m.artifact("lossless_intermediate")):
+        return False
+    try:
+        source_text = ctx.artifact_path("lossless_script", m).read_text(encoding="utf-8")
+        present = ctx.artifact_path("lossless_intermediate", m).is_file()
+    except (OSError, GateError):
+        return False
+    return (present and ll.chain_sha_of(source_text) == base_sha(chain_text)
+            and finish_matches_base(finish_text, source_text))
+

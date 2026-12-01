@@ -159,7 +159,8 @@ class StackReference(Stage):
                            f"refresh pass {n}: the saved result has no refreshed project; running it again")
                 saved = None
             if saved is not None:                       # this refresh finished before an earlier run stopped
-                ctx.report(n / MAX_REFERENCE_PASSES, f"refresh pass {n}: reusing the saved result")
+                ctx.resume_from(n / MAX_REFERENCE_PASSES,
+                                f"refresh pass {n}: kept from the interrupted run (its saved result is reused)")
                 decision, exit_code = saved["decision"], saved["orc_exit"]
                 refreshed_text = refreshed_project.read_text(encoding="utf-8")
             else:

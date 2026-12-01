@@ -329,6 +329,48 @@ def cmd_setup(args) -> int:
     return 0 if result.ok and not result.problems else 1
 
 
+def cmd_kit_build(args) -> int:
+    """Build this platform's part of the install kit (wheels, tools, the Orc installer) for other computers."""
+    import importlib.util
+    import os
+    import platform as _platform
+
+    from fstk.install import kit, providers
+    from fstk.install import orc as orc_install
+
+    prof = _profile(args)
+    into = Path(args.into) if args.into else (Path(prof.shared_root) / "kit" if prof.shared_root else None)
+    if into is None:
+        print("no shared folder in this profile: say where the kit goes with --into PATH", file=sys.stderr)
+        return 2
+    app = Path(os.environ.get("FSTK_APP_ROOT") or Path(__file__).resolve().parents[3])
+    spec = importlib.util.spec_from_file_location("fstk_launch", app / "tools" / "fstk_launch.py")
+    launch = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(launch)                       # the launcher's own requirement list (pins included)
+
+    def fetch_orc(folder: Path):
+        if args.no_orc:
+            return None
+        system = kit.platform_tag().split("-", 1)[0]
+        try:
+            asset, _newest = orc_install.pick_asset(orc_install.fetch_json(orc_install.RELEASES_API), system,
+                                                    _platform.machine(), version=providers.ORC_VERSION)
+            if asset is None:
+                print(f"  Decode-Orc {providers.ORC_VERSION} has no file for this platform on GitHub; not in the kit")
+                return None
+            dest = folder / asset.name
+            orc_install.download(asset.url, dest)
+            return asset.name, orc_install.verify(asset, dest)
+        except (orc_install.OrcInstallError, OSError) as exc:
+            print(f"  Decode-Orc installer not added: {exc}")
+            return None
+
+    base = kit.build(into, python=sys.executable, requirements=launch.requirements(),
+                     tools={k: v for k, v in prof.tools.items() if v}, fetch_orc=fetch_orc)
+    print(f"kit ready: {base}")
+    return 0
+
+
 def cmd_doctor(args) -> int:
     from fstk.tools.doctor import run_doctor
 
@@ -694,6 +736,13 @@ def build_parser() -> argparse.ArgumentParser:
     sm.add_argument("--repair", default="qtgmc", choices=["qtgmc", "pp2", "none"], help="combed-frame repair for the trim stage (pp2 when the QTGMC plugins are missing)")
     sm.set_defaults(func=lambda a: __import__("fstk.smoke", fromlist=["smoke_main"]).smoke_main(a))
     sub.add_parser("stages", help="list registered stages").set_defaults(func=cmd_stages)
+    kt = sub.add_parser("kit", help="install kit for other computers (wheels, tools, Orc installer)").add_subparsers(
+        dest="sub", required=True)
+    kb = kt.add_parser("build", help="build this platform's part of the kit (default: <shared folder>/kit)")
+    kb.add_argument("--into", help="kit folder (default: the shared folder's kit)")
+    kb.add_argument("--no-orc", action="store_true", help="do not download the Decode-Orc installer")
+    kb.add_argument("--profile")
+    kb.set_defaults(func=cmd_kit_build)
     op = sub.add_parser("openings", help="DVD opening packs (programme start without the DVD)")
     ops = op.add_subparsers(dest="sub", required=True)
     oe = ops.add_parser("export", help="make an opening pack from a DVD rip")

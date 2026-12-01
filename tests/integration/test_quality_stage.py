@@ -124,3 +124,128 @@ def test_noisy_chroma_turns_the_chroma_only_denoise_on(env, monkeypatch):
     assert m.get("quality.chroma_denoise") == "0.5/2.0"
     script = (prof.root("scripts", EP) / m.artifact("finish_script")["name"]).read_text()
     assert "chroma-only temporal denoise" in script
+
+
+def test_an_interrupted_scan_continues_where_it_stopped_with_the_same_result(env, tmp_path, monkeypatch):
+    """U6: video-quality saves its scan every CHECKPOINT_EVERY frames; a new run continues there (re-reading only
+    the few frames the dropout window needs) and reaches the same result as an uninterrupted scan."""
+    import fstk.stages.quality as q
+    from fstk.stages.base import StageContext
+
+    prof, ws = env
+    monkeypatch.setattr(q, "CHECKPOINT_EVERY", 20)
+    script = prof.root("scripts", EP) / "ivtc-encode.vpy"
+    d = {"frames": FRAMES, "conceal": True, "chroma": "422"}
+    info = FakeVS().info(script)
+    reports = []
+    ctx = StageContext(prof, EP, ws.store, "op", progress=lambda msg, frac, start=None: reports.append((frac, start, msg)))
+    whole = q.VideoQuality()._scan(ctx, FakeVS(), script, d, info)
+
+    class Stops(FakeVS):
+        def __init__(self, at):
+            self.at, self.firsts = at, []
+
+        def iter_planes(self, script, first=None, last=None, cancel=None):
+            self.firsts.append(first or 0)
+            for i, p in enumerate(super().iter_planes(script, first, last, cancel), start=first or 0):
+                if i == self.at:
+                    raise RuntimeError("stopped")
+                yield p
+
+    cp = q.ScanCheckpoint(tmp_path / "scan", script, d)
+    with pytest.raises(RuntimeError):
+        q.VideoQuality()._scan(ctx, Stops(45), script, d, info, cp)
+    assert cp.load()["next"] == 40
+    again = Stops(-1)
+    reports.clear()
+    resumed = q.VideoQuality()._scan(StageContext(prof, EP, ws.store, "op",
+                                                  progress=lambda msg, frac, start=None: reports.append((frac, start, msg))),
+                                     again, script, d, info, cp)
+    assert again.firsts == [40 - q.REPLAY_FRAMES]
+    assert "continuing the scan at frame 40" in reports[0][2] and reports[0][1] == pytest.approx(40 / FRAMES * 0.8)
+    assert resumed[2] == whole[2] and resumed[3] == whole[3] and resumed[4] == whole[4] and resumed[5] == whole[5]
+    assert sorted(resumed[0]) == sorted(whole[0]) and resumed[1] == whole[1]
+    cp.clear()
+    assert cp.load() is None
+
+
+def test_a_checkpoint_of_another_chain_is_not_used(env, tmp_path):
+    import fstk.stages.quality as q
+
+    prof, _ = env
+    script = prof.root("scripts", EP) / "ivtc-encode.vpy"
+    d = {"frames": FRAMES, "conceal": True, "chroma": "422"}
+    q.ScanCheckpoint(tmp_path / "scan", script, d).save(20, {}, {"grain": []}, 0, [], [], [])
+    assert q.ScanCheckpoint(tmp_path / "scan", script, {**d, "conceal": False}).load() is None
+
+
+class TeeVS(FakeVS):
+    """FakeVS that also hands the y4m stream to ``tee`` (8-bit 4:2:2, as the frames are built)."""
+
+    def __init__(self, stop_at: int | None = None):
+        self.stop_at = stop_at
+
+    def iter_planes(self, script, first=None, last=None, cancel=None, tee=None):
+        if tee is not None:
+            tee("header", f"YUV4MPEG2 W{W} H{H} F24000:1001 Ip A1:1 C422\n".encode())
+        for i, p in enumerate(super().iter_planes(script, first, last, cancel), start=first or 0):
+            if i == self.stop_at:
+                raise RuntimeError("stopped")
+            if tee is not None and "lossless" not in Path(script).name:
+                f = frame(i)
+                data = b"".join(np.clip(np.rint(x), 0, 255).astype(np.uint8).tobytes() for x in (f.y, f.u, f.v))
+                tee("frame", b"FRAME\n" + data)
+            yield p
+
+
+def _lossless_env(env):
+    import shutil as sh
+
+    if sh.which("ffmpeg") is None:
+        pytest.skip("ffmpeg")
+    prof, ws = env
+    with ws.store.transaction(by="t", reason="lossless on") as m:
+        m.set("mode.lossless_intermediate", True, by="t")
+    from fstk.tools.ffmpeg import FFmpeg
+
+    class FF(FFmpeg):
+        def probe(self, path):
+            return FakeFF().probe(path)
+
+    return prof, ws, FF("ffmpeg", "ffprobe")
+
+
+def test_lossless_intermediate_is_written_during_the_scan_and_the_finish_reads_it(env):
+    """Q3: with mode.lossless_intermediate the scan writes the chain's frames to FFV1 as it reads them, and the
+    finishing script is built on that file (the encode then never runs the chain again)."""
+    prof, ws, ff = _lossless_env(env)
+    plan = {"schema": PLAN_SCHEMA, "episode": str(EP), "job": "ql", "steps": [
+        {"id": "q", "stage": "video-quality", "after": [], "params": {}}]}
+    st = Engine(prof, plan, actor="op", tool_overrides={"vapoursynth": TeeVS(), "ffmpeg": ff}).run()["steps"]["q"]
+    assert st["status"] == "passed", st.get("issues")
+    m = ws.store.load()
+    lossless = prof.root("work", EP) / m.artifact("lossless_intermediate")["name"]
+    assert ff.count_frames(lossless) == FRAMES
+    source = (prof.root("scripts", EP) / m.artifact("lossless_script")["name"]).read_text()
+    assert "bs.VideoSource" in source and "fstk-lossless-of-chain-sha256" in source
+    from fstk.media.finish import finish_matches_base
+
+    finish = (prof.root("scripts", EP) / m.artifact("finish_script")["name"]).read_text()
+    assert finish_matches_base(finish, source)
+    assert not (prof.root("work", EP) / "video-quality-scan").exists()        # the scan's saved progress is gone
+
+
+def test_lossless_segments_survive_an_interrupted_scan(env, monkeypatch):
+    import fstk.stages.quality as q
+
+    prof, ws, ff = _lossless_env(env)
+    monkeypatch.setattr(q, "CHECKPOINT_EVERY", 20)
+    plan = lambda job: {"schema": PLAN_SCHEMA, "episode": str(EP), "job": job, "steps": [   # noqa: E731
+        {"id": "q", "stage": "video-quality", "after": [], "params": {}}]}
+    st = Engine(prof, plan("qa"), actor="op", tool_overrides={"vapoursynth": TeeVS(stop_at=45),
+                                                                "ffmpeg": ff}).run()["steps"]["q"]
+    assert st["status"] == "failed"
+    st = Engine(prof, plan("qb"), actor="op", tool_overrides={"vapoursynth": TeeVS(), "ffmpeg": ff}).run()["steps"]["q"]
+    assert st["status"] == "passed", st.get("issues")
+    m = ws.store.load()
+    assert ff.count_frames(prof.root("work", EP) / m.artifact("lossless_intermediate")["name"]) == FRAMES

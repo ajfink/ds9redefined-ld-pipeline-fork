@@ -336,8 +336,15 @@ def test_stopped_run_keeps_finished_decodes_and_resumes_with_the_rest(env):
     assert not list(prof.root("reports", EP).glob("efm-provenance-P1-*"))        # not recorded as FAILED
 
     orc = FakeOrc()
-    state = run(env, [DECODE], "stop2", orc=orc)
+    events = []
+    plan = {"schema": PLAN_SCHEMA, "episode": str(EP), "job": "stop2", "steps": [DECODE]}
+    state = Engine(prof, plan, actor="op", ledger=ledger, events=events.append, tool_overrides={"orc": orc}).run()
     assert state["steps"]["efm"]["status"] == "passed", state["steps"]["efm"]
+    progress = [e for e in events if e.get("kind") == "progress"]
+    # U6: the bar starts at the kept share (1 of 3) and says so; later reports carry that start for the time left
+    assert "kept 1 finished decode(s)" in progress[0]["message"] and progress[0]["fraction"] == pytest.approx(1 / 3)
+    assert all(e.get("start_fraction") == pytest.approx(1 / 3) for e in progress)
+    assert any("[2 of 3]" in e["message"] for e in progress)
     assert [c[0] for c in orc.calls] == ["P1", "P6"]                              # L1 was not decoded again
     assert "resuming finished decode(s) ['L1']" in state["steps"]["efm"]["plan_summary"]
     assert sorted(ws.store.load().get("audio.efm_provenance")) == LABELS

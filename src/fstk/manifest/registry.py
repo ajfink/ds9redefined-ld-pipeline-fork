@@ -128,6 +128,9 @@ FIELDS: tuple[FieldDef, ...] = (
     _F("mode.chroma_output", "setting", "str",
        "Chroma of the delivered video: 422 keeps the master's chroma (default, quality first), "
        "420 is the v38/compatible output", choices=("422", "420")),
+    _F("mode.lossless_intermediate", "setting", "bool",
+       "Video quality renders the finished chain once to a lossless FFV1 file that the encode reads (the app's "
+       "setting when this episode's intake last started; later changes to the setting do not affect it)"),
     _F("mode.format", "setting", "str", "Episode format", v38="format", choices=("one_part", "two_part")),
     _F("mode.record_status", "setting", "str", "Manifest lifecycle status", v38="record_status"),
     _F("mode.pad_report_label", "setting", "str", "Key used in shared PAD reports", v38="pad_report_label"),

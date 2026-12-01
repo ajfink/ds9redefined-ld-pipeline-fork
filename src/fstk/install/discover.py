@@ -99,11 +99,12 @@ def _locations(name: str, system: str, tools: Path) -> list[str]:
 
 def discover(name: str, *, system: str, env: Mapping[str, str] | None = None, home: Path | None = None,
              venv_bin: Path | None = None,
-             extra_dirs: Iterable[Path] = ()) -> list[Found]:
+             extra_dirs: Iterable[Path] = (), first_dirs: Iterable[Path] = ()) -> list[Found]:
     """Every copy of ``name`` that can be found, best first. Never runs anything.
 
     ``extra_dirs`` are folders the owner keeps tools in (typically ``<shared folder>/tools``), searched after the
-    machine's own PATH and the GUI folders.
+    machine's own PATH and the GUI folders. ``first_dirs`` (the install kit's tools) come before everything, so
+    every machine with the kit uses the same build.
     """
     env = os.environ if env is None else env
     home = Path.home() if home is None else home
@@ -124,12 +125,17 @@ def discover(name: str, *, system: str, env: Mapping[str, str] | None = None, ho
         for exe in ("vspipe.exe", "vspipe"):
             if (venv_bin / exe).is_file():
                 add(str(venv_bin / exe), "this environment")
+    exe = ".exe" if system == "windows" else ""
+    for folder in first_dirs:
+        for candidate in spec["path_names"]:
+            spot = Path(folder) / f"{candidate}{exe}"
+            if spot.is_file():
+                add(str(spot), "install kit")
     path = search_path(system, env, home, extra_dirs)
     for candidate in spec["path_names"]:
         hit = shutil.which(candidate, path=path)
         if hit:
             add(hit, "PATH")
-    exe = ".exe" if system == "windows" else ""
     for folder in extra_dirs:            # a shared tools folder: by file name, since a share can drop the exec bit
         for candidate in spec["path_names"]:
             spot = Path(folder) / f"{candidate}{exe}"

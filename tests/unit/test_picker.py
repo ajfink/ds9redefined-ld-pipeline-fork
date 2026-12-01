@@ -185,3 +185,19 @@ def test_begin_download_needs_a_selection_and_asks_the_app_to_start_intake(servi
     assert dlg.begin_btn.isEnabled()
     dlg.begin_download()
     assert dlg.begin and dlg.chosen is not None
+
+
+def test_begin_download_starts_several_selected_episodes(services, qtbot):
+    from fstk.ui.picker import EpisodePicker
+
+    dlg = EpisodePicker(services, actor="op")
+    qtbot.addWidget(dlg)
+    first = _find(dlg.tree, "S01E20")
+    second = _find(dlg.tree, "S01E19") or _find(dlg.tree, "S01E21")
+    assert first is not None and second is not None
+    dlg.tree.setCurrentItem(first)
+    second.setSelected(True)
+    assert dlg.begin_btn.text() == "Begin download (2)" and dlg.begin_btn.isEnabled()
+    assert "the 2 selected episodes need" in dlg.dl_label.text()
+    dlg.begin_download()
+    assert dlg.begin and len(dlg.begin_list) == 2

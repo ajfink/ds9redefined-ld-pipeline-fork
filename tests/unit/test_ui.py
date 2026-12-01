@@ -668,7 +668,29 @@ def test_an_update_while_the_app_is_open_is_noticed(services, qtbot, monkeypatch
     assert w.check_code_updated() is False
     monkeypatch.setattr(app_mod, "code_stamp", lambda: (999, 1))
     assert w.check_code_updated() is True
-    assert "updated while it was open" in w.banner.text() and not w.code_watch.isActive()
+    assert "newer version" in w.banner.text().lower() and not w.code_watch.isActive()
+
+
+@pytest.mark.gui
+def test_a_newer_build_names_its_checkpoint_and_restarts_once_idle(services, qtbot, monkeypatch):
+    """P4: the banner names the new checkpoint; "Restart when idle" holds new queue work and restarts once idle."""
+    import fstk.build as build
+    from fstk.ui.app import MainWindow
+
+    w = MainWindow(services, actor="op")
+    qtbot.addWidget(w)
+    monkeypatch.setattr(build, "read_build", lambda root=None: build.Build("CP999", "f" * 40))
+    busy = {"v": True}
+    monkeypatch.setattr(w, "busy_here", lambda: busy["v"])
+    restarted = []
+    monkeypatch.setattr(w, "restart_app", lambda: restarted.append(1))
+    assert w.check_code_updated() is True
+    assert "CP999" in w.banner.text() and "Restart once the work here is done" in w.banner.text()
+    w.restart_when_idle()
+    assert w.queue_runner.hold_new and not restarted
+    busy["v"] = False
+    w._restart_if_idle()
+    assert restarted == [1]
 
 
 @pytest.mark.gui
@@ -790,3 +812,32 @@ def test_panes_have_a_findable_edge_and_remember_where_it_was_put(services, qtbo
     w2.resize(1400, 900)
     w2.show()
     assert abs(w2.main_split.sizes()[0] - kept[0]) <= 2
+
+
+def test_queue_space_forecast_counts_a_waiting_delivery(services):
+    """U2: a waiting delivery is counted from its plan's measured master/encode sizes, or listed as not counted."""
+    assert services.space_forecast().line() == ""
+    services.queue_store().add("DS9:S01E20", "delivery")
+    fc = services.space_forecast()
+    counted = [name for d in fc.drives for name, _ in d.items]
+    assert any("S01E20 delivery" in n for n in counted) or any("S01E20 delivery" in u for u in fc.unknown)
+    assert fc.line().startswith("Space for the waiting work:")
+
+
+@pytest.mark.gui
+def test_begin_download_for_several_episodes_queues_each_intake(services, tmp_path, qtbot, monkeypatch):
+    """U1: the picker's Begin download for several episodes puts each intake in the queue, in order."""
+    from PySide6.QtWidgets import QMessageBox
+
+    from fstk.ui.app import MainWindow
+
+    w = MainWindow(services, actor="op")
+    qtbot.addWidget(w)
+    w.queue_runner.pause_new()                       # keep the items waiting: only the queueing is tested
+    monkeypatch.setattr(services, "write_intake_plan", lambda ep: review_plan(tmp_path))
+    told = []
+    monkeypatch.setattr(QMessageBox, "information", lambda *a, **k: told.append(a[2]))
+    w.start_intakes(["DS9:S01E20", "DS9:S01E20"])
+    items = [i for i in w.queue_runner.store.items if i.episode == "DS9:S01E20"]
+    assert len(items) == 1 and "intake(s) queued" in w.banner.text()
+    assert told and "DS9:S01E20" in told[0]          # the second one is already queued: said, not added twice

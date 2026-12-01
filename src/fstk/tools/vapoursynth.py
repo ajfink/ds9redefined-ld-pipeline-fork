@@ -107,10 +107,15 @@ class VapourSynth:
             cmd += ["-e", str(int(last))]
         return [*cmd, str(script), "-"]
 
-    def iter_planes(self, script: Path, first: int | None = None, last: int | None = None, *, cancel=None):
+    def iter_planes(self, script: Path, first: int | None = None, last: int | None = None, *, cancel=None,
+                    tee=None):
         """Yield every frame of ``script`` (inclusive range) as ``fstk.quality.frames.Planes``, in the chain's
         own pixel format (no scaling, no conversion). Streams from vspipe's y4m output one frame at a time,
-        so a whole episode is read without holding it in memory."""
+        so a whole episode is read without holding it in memory.
+
+        ``tee(kind, data)``: also hands over the y4m stream as read — ``("header", line)`` once, then
+        ``("frame", b"FRAME...\n" + bytes)`` before each frame is yielded — so the same read can be written
+        elsewhere (the lossless intermediate) without running the chain a second time."""
         import subprocess
         import tempfile
 
@@ -140,6 +145,8 @@ class VapourSynth:
                     raise ToolError(f"unsupported or missing y4m header from {script}: {head.strip()!r} ({why()})")
                 width, height, pix = int(tags["W"]), int(tags["H"]), formats[tags["C"]]
                 per = frame_bytes(width, height, pix)
+                if tee is not None:
+                    tee("header", head.encode("ascii"))
                 while True:
                     line = proc.stdout.readline()
                     if not line:
@@ -152,6 +159,8 @@ class VapourSynth:
                         if not more:
                             raise ToolError(f"truncated frame from {script}")
                         buf += more
+                    if tee is not None:
+                        tee("frame", line + buf)
                     yield split_frames(buf, width, height, pix)[0]
                     if cancel is not None and cancel.is_set():
                         return

@@ -226,7 +226,7 @@ class MainWindow(QMainWindow):
             or f"{getpass.getuser()}@{socket.gethostname()}"
         self.thread: QThread | None = None
         self.worker: PlanWorker | None = None
-        self.setWindowTitle(f"FromStunToKill — {services.profile.machine}")
+        self.setWindowTitle(self.idle_title())
         self.resize(1280, 800)
         self.catalog_thread: QThread | None = None
         self._picked_job: str | None = None             # a run chosen in the run picker (None: the latest)
@@ -373,7 +373,8 @@ class MainWindow(QMainWindow):
         self.queue_runner = services.queue_runner(actor=self.actor)
         self.queue_panel = QueuePanel(self.queue_runner, current_episode=lambda: self.episode,
                                       episodes=lambda: [str(e) for e in self.services.episodes()],
-                                      notify=self.notify, sleep=self.services.sleep_computer)
+                                      notify=self.notify, sleep=self.services.sleep_computer,
+                                      forecast=self.services.space_forecast)
         self.queue_panel.bridge.changed.connect(self._queue_changed)
         self.queue_panel.bridge.finished.connect(self._queue_finished)
         self.queue_panel.bridge.idle.connect(self._queue_idle)
@@ -388,6 +389,13 @@ class MainWindow(QMainWindow):
         self.tabs.currentChanged.connect(
             lambda i: self.tabs.widget(i) is self.queue_panel and self.machines_view.refresh())
         self.tabs.addTab(self.details, "Details")
+        from fstk.ui.overview import OverviewView
+
+        self.overview = OverviewView(self.services.overview_rows)
+        self.overview.open_episode.connect(self._open_from_overview)
+        self.tabs.addTab(self.overview, "Overview")
+        self.tabs.currentChanged.connect(
+            lambda i: self.tabs.widget(i) is self.overview and self.overview.refresh())
         QTimer.singleShot(0, self.sweep_stale_locks)         # before the queue resumes (3 s)
         if self.queue_runner.running and any(i.status in ("queued", "held") for i in self.queue_runner.store.items):
             QTimer.singleShot(3000, self._resume_queue)
@@ -437,6 +445,11 @@ class MainWindow(QMainWindow):
         self.machine_beat.timeout.connect(self.publish_machine_status)
         self.machine_beat.timeout.connect(
             lambda: self.tabs.currentWidget() is self.queue_panel and self.machines_view.refresh())
+        self.machine_beat.timeout.connect(self.check_peers)
+        self.machine_beat.timeout.connect(
+            lambda: self.tabs.currentWidget() is self.overview and self.overview.refresh())
+        self._peer_seen: set | None = None                # reviews waiting on other machines, already announced
+        self._peer_versions: set = set()
         self.machine_beat.start()
         self.machine_first = QTimer(self)                  # the first report soon after start (dies with the window)
         self.machine_first.setSingleShot(True)
@@ -499,6 +512,9 @@ class MainWindow(QMainWindow):
                                  "back for corrections.")
         self.handoff_button = A("Hand off to another machine…", self.ask_handoff,
                                 "Freeze this episode here and hand it to another machine (shared workspace)")
+        self.bring_media_action = A("Bring the media over", self.bring_media,
+                                    "For an episode handed over from another machine: copy its media (captures, "
+                                    "master, audio…) here from the shared folder or a shared disk, checking each file")
         self.leftovers_action = A("Remove leftover files…", self.open_leftovers,
                                   "After the final output is approved: delete files of failed or replaced attempts "
                                   "that cannot be used again (it lists them first). Done for you on approval; use this "
@@ -525,6 +541,8 @@ class MainWindow(QMainWindow):
         self.logs_button = A("Open logs", self.open_logs, "Open the folder with the application log and crash log")
         self.bundle_button = A("Save debug bundle…", self.save_bundle,
                                "Zip the logs, settings, job state and tool logs (no media) to send for a bug report")
+        self.about_action = A("About FromStunToKill", self.show_about,
+                              "Which version of the app this window runs, and which version is in its folder now")
         self.show_log_action = A("Show the log", lambda: None, "Show or hide the full log at the bottom", "Ctrl+L")
         self.show_log_action.setCheckable(True)
         self.show_log_action.toggled.connect(lambda on: self.set_log_open(on))
@@ -540,15 +558,15 @@ class MainWindow(QMainWindow):
         m.addAction(quit_action)
         m = bar.addMenu("&Episode")
         for a in (self.pick_button, None, self.dvd_button, self.efm_button, self.delivery_button, None,
-                  self.leftovers_action, self.handoff_button, self.remove_button):
+                  self.leftovers_action, self.handoff_button, self.bring_media_action, self.remove_button):
             m.addSeparator() if a is None else m.addAction(a)
         m = bar.addMenu("&Run")
         for a in (self.intake_button, self.deliver_button, None, self.pause_action, self.cancel_action, None,
                   self.run_button):
             m.addSeparator() if a is None else m.addAction(a)
         m = bar.addMenu("&Help")
-        for a in (self.show_log_action, self.logs_button, self.bundle_button):
-            m.addAction(a)
+        for a in (self.show_log_action, self.logs_button, self.bundle_button, None, self.about_action):
+            m.addSeparator() if a is None else m.addAction(a)
 
     def _bell(self, on: bool) -> None:
         self.notify_button.setText("🔔" if on else "🔕")
@@ -1023,24 +1041,87 @@ class MainWindow(QMainWindow):
             return "the remaining steps"
         return ", ".join(todo[:3]) + (f" and {len(todo) - 3} more" if len(todo) > 3 else "")
 
+    def idle_title(self) -> str:
+        from fstk.build import RUNNING
+
+        return f"FromStunToKill {RUNNING.text()} — {self.services.profile.machine}"
+
+    def show_about(self) -> None:
+        from fstk.build import ROOT, RUNNING, read_build
+
+        now = read_build()
+        text = (f"<b>FromStunToKill</b><br>This window runs <b>{RUNNING.text()}</b>.<br>"
+                f"Commit: {RUNNING.commit or 'unknown'}<br>App folder: {ROOT}")
+        if now.key != RUNNING.key:
+            text += f"<br><br>The folder now holds <b>{now.text()}</b>: restart the app to use it."
+        QMessageBox.about(self, "About FromStunToKill", text)
+
+    def busy_here(self) -> bool:
+        """Something runs in this app: a window run, or a queue item."""
+        queue_busy = getattr(self, "queue_runner", None) is not None and self.queue_runner.busy()
+        return self.thread is not None or queue_busy
+
     def check_code_updated(self) -> bool:
-        """The app's files changed since it started: parts loaded later would mix old and new code."""
-        if code_stamp() == self._code_at_start:
+        """The app's files changed since it started (a sync): parts loaded later would mix old and new code.
+        Offer a restart now (nothing running) or once the queue is idle (the queue carries on after a restart)."""
+        from fstk.build import RUNNING, read_build
+
+        now = read_build()
+        if code_stamp() == self._code_at_start and now.key == RUNNING.key:
             return False
         self.code_watch.stop()
-        self.append_log("the app's files were updated while it was open; restart it to use the new version")
-        self.set_banner("FromStunToKill was updated while it was open. Start it again to use the new version"
-                        + (" (after this run: finished steps are kept)." if self.thread else "."), "warn",
-                        [] if self.thread else [("Restart the app", self.restart_app)])
+        newer = f"A newer version ({now.text()})" if now.key != RUNNING.key else "A newer version"
+        self.append_log(f"the app's folder now holds {now.text()} (this window runs {RUNNING.text()}); restart to use it")
+        busy = self.busy_here()
+        text = (f"{newer} of FromStunToKill is in the app's folder; this window runs {RUNNING.text()}. "
+                + ("Restart once the work here is done: finished steps are kept and the queue carries on."
+                   if busy else "Restart to use it."))
+        actions = [("Restart when idle", self.restart_when_idle)] if busy else [("Restart now", self.restart_app)]
+        self.set_banner(text, "warn", actions, kind="needs")
+        if self.services.app_prefs().get("restart_when_idle"):
+            self.restart_when_idle()
         return True
+
+    def restart_when_idle(self) -> None:
+        """Restart as soon as nothing runs here: the queue stops taking new work only at the end of each item, so
+        this waits for the running item (or window run) to finish, then restarts; the queue resumes after."""
+        if not self.busy_here():
+            self.restart_app()
+            return
+        if getattr(self, "_idle_watch", None) is None:
+            self._idle_watch = QTimer(self)
+            self._idle_watch.setInterval(10_000)
+            self._idle_watch.timeout.connect(self._restart_if_idle)
+        self._idle_watch.start()
+        if getattr(self, "queue_runner", None) is not None:
+            with contextlib.suppress(Exception):
+                self.queue_runner.pause_new()           # nothing new starts; the running item finishes
+        self.append_log("will restart when the running work here has finished")
+        self.set_banner("Will restart with the new version once the running work has finished (the queue carries on "
+                        "after the restart).", "info", [("Don't restart", self.cancel_restart_when_idle)], kind="needs")
+
+    def cancel_restart_when_idle(self) -> None:
+        if getattr(self, "_idle_watch", None) is not None:
+            self._idle_watch.stop()
+        if getattr(self, "queue_runner", None) is not None:
+            with contextlib.suppress(Exception):
+                self.queue_runner.resume_new()
+        self.set_banner("Not restarting. Restart the app yourself to use the new version.", "info")
+
+    def _restart_if_idle(self) -> None:
+        if not self.busy_here():
+            self._idle_watch.stop()
+            self.restart_app()
 
     def restart_app(self) -> None:
         """Start a fresh copy of the app and close this one (only when nothing is running here)."""
-        if self.thread is not None:
-            QMessageBox.information(self, "A run is going", "Restart the app after the run ends (or cancel it).")
+        if self.busy_here():
+            QMessageBox.information(self, "Work is running", "Restart the app after the running work ends, or use "
+                                    "“Restart when idle”.")
             return
         LOG.info("action restart-app")
         if QProcess.startDetached(sys.executable, list(sys.argv)):
+            self._restarting = True
             self.close()
         else:
             QMessageBox.warning(self, "Could not restart", "Start FromStunToKill again yourself.")
@@ -1180,18 +1261,98 @@ class MainWindow(QMainWindow):
         else:
             self.set_banner(f"{what} — queued: it starts as soon as the current run ends.", "info")
 
-    def handoff_to(self, device: str, note: str) -> dict | None:
+    def handoff_to(self, device: str, note: str, send_media: bool = False) -> dict | None:
         if not self.episode:
             return None
         try:
-            h = self.services.handoff(self.episode, to=device, actor=self.actor, note=note)
+            h = self.services.handoff(self.episode, to=device, actor=self.actor, note=note, send_media=send_media)
         except FstkError as exc:
             QMessageBox.warning(self, "Handoff not made", str(exc))
             return None
         self.append_log(f"handed {self.episode} to {device} (snapshot {h['snapshot']}); this machine will not "
                         "run it any more")
         self.show_episode(self.episode)
+        if send_media:
+            self.move_media("send", self.episode)
         return h
+
+    def move_media(self, how: str, episode: str) -> None:
+        """Send ("send": copy into the shared folder) or bring ("bring": copy out, verify) an episode's media in
+        the background, with progress in the banner and the log."""
+        import threading
+
+        from PySide6.QtCore import QObject
+        from PySide6.QtCore import Signal as _Signal
+
+        class Bridge(QObject):
+            step = _Signal(str)
+            done = _Signal(object)
+
+        if getattr(self, "_media_jobs", None) is None:
+            self._media_jobs = {}
+        if episode in self._media_jobs:
+            QMessageBox.information(self, "Already copying", f"{episode}'s media are already being copied.")
+            return
+        bridge = Bridge(self)
+        cancel = threading.Event()
+        verb = "Sending" if how == "send" else "Bringing over"
+        state = {"last": 0.0}
+
+        def progress(done: int, total: int, name: str) -> None:
+            import time
+
+            now = time.monotonic()
+            if now - state["last"] >= 2 or done >= total:
+                state["last"] = now
+                bridge.step.emit(f"{verb} {episode}'s media: {done / 2**30:,.1f} of {total / 2**30:,.1f} GiB ({name})")
+
+        def work() -> None:
+            try:
+                fn = self.services.stage_media if how == "send" else self.services.bring_media
+                result = fn(episode, progress=progress, cancel=cancel)
+            except Exception as exc:          # reported, never silent
+                result = exc
+            bridge.done.emit(result)
+
+        def finished(result) -> None:
+            self._media_jobs.pop(episode, None)
+            bridge.deleteLater()
+            if isinstance(result, Exception):
+                self.append_log(f"{verb.lower()} {episode}'s media stopped: {result}")
+                self.set_banner(f"{verb} {episode}'s media stopped: {result}", "warn",
+                                [("Try again", lambda: self.move_media(how, episode))])
+                return
+            if how == "send":
+                text = (f"{episode}'s media are in the shared folder ({len(result.get('files') or {})} file(s), "
+                        f"{(result.get('bytes') or 0) / 2**30:,.1f} GiB); the other machine brings them over.")
+            else:
+                rows = result.get("media") or []
+                left = [r for r in rows if r.get("status") != "present" and r.get("sender_had_it")]
+                text = (f"{episode}'s media are here and checked." if not left else
+                        f"{episode}: {len(left)} media file(s) still missing — "
+                        + "; ".join(f"{r['artifact']}: {r.get('how') or r.get('status')}" for r in left[:4]))
+            self.append_log(text)
+            self.set_banner(text, "info" if how == "send" or "still missing" not in text else "warn",
+                            [] if how == "send" or "still missing" not in text
+                            else [("Try again", lambda: self.move_media("bring", episode))])
+            if self.episode == episode:
+                self.show_episode(episode)
+
+        bridge.step.connect(lambda text: self.set_banner(text, "info", [("Stop", cancel.set)]))
+        bridge.done.connect(finished)
+        self._media_jobs[episode] = cancel
+        threading.Thread(target=work, name=f"media-{how}", daemon=True).start()
+        self.set_banner(f"{verb} {episode}'s media…", "info", [("Stop", cancel.set)])
+
+    def bring_media(self) -> None:
+        """Episode › Bring the media over: for an episode adopted from another machine."""
+        if not self.episode:
+            return
+        if not self.services.was_adopted(self.episode):
+            QMessageBox.information(self, "Not adopted", "This episode was not handed over from another machine: "
+                                    "there is no media to bring.")
+            return
+        self.move_media("bring", self.episode)
 
     def ask_handoff(self) -> None:
         """Hand the episode to another machine, choosing with what each is doing and how long the rest of the work
@@ -1217,9 +1378,12 @@ class MainWindow(QMainWindow):
             if device not in known:
                 ms = MachineStatus(device=device, machine=device.rsplit("-", 1)[0], stale=True)
                 rows.append((ms, estimate(stages, {})))
-        dlg = HandoffDialog(self.episode, kind, rows, parent=self)
+        media = 0.0
+        with contextlib.suppress(FstkError, OSError):
+            media = self.services.media_gib(self.episode)
+        dlg = HandoffDialog(self.episode, kind, rows, parent=self, media_gib=media)
         if dlg.exec() and dlg.chosen:
-            self.handoff_to(dlg.chosen, dlg.note.text())
+            self.handoff_to(dlg.chosen, dlg.note.text(), dlg.send_media.isChecked())
 
     # ---------------------------------------------------------------- episodes
     def open_picker(self) -> None:
@@ -1228,7 +1392,11 @@ class MainWindow(QMainWindow):
         dlg = EpisodePicker(self.services, actor=self.actor, parent=self)
         if dlg.exec() and dlg.chosen is not None:
             self.select_episode(dlg.chosen.canonical)
-            if dlg.begin:
+            if getattr(dlg, "bring_after", False):
+                self.move_media("bring", dlg.chosen.canonical)
+            if dlg.begin and len(dlg.begin_list) > 1:
+                self.start_intakes([e.canonical for e in dlg.begin_list])
+            elif dlg.begin:
                 self.run_intake()
 
     def select_episode(self, canonical: str) -> None:
@@ -1343,6 +1511,29 @@ class MainWindow(QMainWindow):
     def run_intake(self) -> None:
         LOG.info("action run-intake episode=%s", self.episode)
         self._run_episode_work("intake", self.services.write_intake_plan, "Cannot plan intake")
+
+    def start_intakes(self, episodes: list[str]) -> None:
+        """Begin download for several episodes: each episode's intake takes its place in the queue, in order."""
+        added, skipped = [], []
+        for ep in episodes:
+            blocker = self.services.run_blocker(ep)
+            if blocker:
+                skipped.append(f"{ep}: {blocker}")
+                continue
+            try:
+                self.services.enqueue_plan(self.services.write_intake_plan(ep))
+                added.append(ep)
+            except FstkError as exc:
+                skipped.append(f"{ep}: {exc}")
+        LOG.info("action begin-downloads added=%s skipped=%d", ",".join(added), len(skipped))
+        if added:
+            with contextlib.suppress(FstkError):
+                self.queue_runner.start()
+            self.queue_panel.refresh()
+            self.set_banner(f"{len(added)} intake(s) queued: " + ", ".join(e.split(":")[-1] for e in added)
+                            + ". They run in this order; see the Queue tab.", "info")
+        if skipped:
+            QMessageBox.information(self, "Not added", "\n".join(skipped))
 
     def run_delivery(self) -> None:
         LOG.info("action run-delivery episode=%s", self.episode)
@@ -1591,6 +1782,38 @@ class MainWindow(QMainWindow):
                 elif it.status in (QUEUED, HELD):
                     queued.append(Job(it.episode, it.kind, "", "", "queue"))
         return running, queued
+
+    def _open_from_overview(self, canonical: str) -> None:
+        self.select_episode(canonical)
+        self.tabs.setCurrentWidget(self.progress_panel)
+
+    def check_peers(self) -> None:
+        """Read the other machines' status in the background: announce reviews waiting there, and machines that run
+        a different version of the app."""
+        from fstk.ui.machines_view import load_async
+
+        load_async(self.services.machines, self._peers_loaded, self)
+
+    @Slot(object)
+    def _peers_loaded(self, statuses) -> None:
+        from fstk.ui.machines_view import version_problems
+        from fstk.workspace.machines import short_name
+
+        statuses = list(statuses or [])
+        waiting = {(ms.device, a["episode"], a["review"]): (short_name(ms.machine), a)
+                   for ms in statuses if not ms.mine and not ms.stale for a in ms.awaiting}
+        first = self._peer_seen is None
+        for key in sorted(set(waiting) - (self._peer_seen or set())):
+            machine, a = waiting[key]
+            text = f"{machine}: {a['episode'].split(':')[-1]} {a.get('title') or a['review']} is waiting"
+            self.append_log(f"on another machine — {text}")
+            if not first:
+                self.notify("Needs your review on another machine", text)
+        self._peer_seen = set(waiting)
+        for line in version_problems(statuses):
+            if line not in self._peer_versions:
+                self._peer_versions.add(line)
+                self.append_log(f"different version of the app: {line}")
 
     def publish_machine_status(self) -> None:
         """Write this machine's status to the shared folder, off the window thread (the share may be slow)."""
@@ -2027,7 +2250,7 @@ class MainWindow(QMainWindow):
         run_ep = self.run_episode or self.episode or ""
         name = (f"{run_ep.split(':')[-1]} — {snap.overall:.0%} — "
                 f"{snap.headline(self.progress_panel.step_label)}") if live else ""
-        self.setWindowTitle(f"{name} · FromStunToKill" if name else f"FromStunToKill — {self.services.profile.machine}")
+        self.setWindowTitle(f"{name} · FromStunToKill" if name else self.idle_title())
         self._taskbar_update(snap, live)
 
     def _taskbar_update(self, snap, live: bool | None = None) -> None:

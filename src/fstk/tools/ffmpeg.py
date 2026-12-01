@@ -468,6 +468,29 @@ class FFmpeg:
             out.update({idx: frames[k] for k, idx in enumerate(group)})
         return out
 
+    def luma_frames(self, path: str | Path, indices: list[int], width: int, height: int, *,
+                    cancel=None) -> dict:
+        """The luma plane of decoded frames by exact index, unscaled and unconverted (``extractplanes=y``, read as
+        16-bit), in 8-bit code units (a 10-bit stream's codes / 4). For the encode check."""
+        import numpy as np
+
+        wanted = sorted({int(i) for i in indices if i >= 0})
+        out: dict[int, Any] = {}
+        size = width * height * 2
+        for group, expr in frame_selection_chunks(wanted):
+            res = process.run(
+                [self.ffmpeg, "-hide_banner", "-nostdin", "-v", "error", "-i", str(path), "-map", "0:v:0",
+                 "-vf", f"select='{expr}',setpts=N/TB,extractplanes=y,format=gray10le",
+                 "-fps_mode", "passthrough", "-frames:v", str(len(group)), "-f", "rawvideo", "-pix_fmt", "gray10le",
+                 "-"], capture_stdout=True, log_path=self._log("luma-frames"), cancel=cancel)
+            data = res.stdout or b""
+            if res.returncode != 0 or len(data) != size * len(group):
+                raise ArtifactError(f"luma extraction from {path} failed or was incomplete "
+                                    f"({len(data) // max(size, 1)}/{len(group)} frames): {res.describe()}")
+            frames = np.frombuffer(data, "<u2").reshape(len(group), height, width).astype(np.float32) * 0.25
+            out.update({idx: frames[k] for k, idx in enumerate(group)})
+        return out
+
     def pcm(self, path: str | Path, selector: str, sample_rate: int, *, start_s: float | None = None,
             duration_s: float | None = None, cancel=None):
         """Mono float32 PCM of one audio stream.

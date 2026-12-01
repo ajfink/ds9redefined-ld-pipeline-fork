@@ -393,6 +393,7 @@ class QueueRunner:
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
         self._lock = threading.Lock()
+        self.hold_new = False        # this app only, not saved: start nothing new (a restart is waiting)
         self._was_busy = False
         self._runner_lock: Any = None          # the queue-runner lock while this process runs the queue
 
@@ -479,6 +480,13 @@ class QueueRunner:
             self._release_runner_lock()
         return stopped
 
+    def pause_new(self) -> None:
+        """Start nothing new in this app until ``resume_new`` (not saved: after a restart the queue carries on)."""
+        self.hold_new = True
+
+    def resume_new(self) -> None:
+        self.hold_new = False
+
     def busy(self) -> bool:
         with self._lock:
             return any(t.is_alive() for t, _e in self.active.values())
@@ -514,7 +522,7 @@ class QueueRunner:
                     active_eps.add(running.episode)
                     if running.group:
                         active_eps.add(running.group)
-            if self.store.running and len(self.active) < self.max_active:
+            if self.store.running and not self.hold_new and len(self.active) < self.max_active:
                 for it in self.store.eligible(active_eps):
                     if len(self.active) >= self.max_active:
                         break

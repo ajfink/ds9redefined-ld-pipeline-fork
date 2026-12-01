@@ -190,9 +190,73 @@ def test_media_inventory_reports_missing_and_different(pair):
     copied.parent.mkdir(parents=True)
     copied.write_bytes(wav.read_bytes())
     rep = mt.adopt(EP, source=lt.device, actor="b")
-    status = {r["artifact"]: r["status"] for r in rep["media"]}
+    status = {r["artifact"]: r["status"] for r in rep["media"] if not r.get("capture")}
     assert status == {"ld_native": "present", "stack_master": "missing"}
+
     assert json.loads((mac.episode_state_dir(EP) / "adopted.json").read_text())["media"] == rep["media"]
+
+
+def test_media_travels_through_the_shared_folder_and_is_verified(pair, tmp_path):
+    """M1 (ADR 0010): the sender copies the media into the shared folder; the receiver brings it over, checks each
+    file against the sender's inventory, and removes the transfer folder once everything is in place."""
+    pc_a, mac, folder = pair
+    create_from_local(pc_a, folder, actor="a")
+    Engine(pc_a, intake_plan(EP, download=False, job="inv", include_stack_reference=False, include_efm=False),
+           actor="a").run()
+    ws = EpisodeWorkspace(pc_a, EP)
+    master = pc_a.root("prores", EP) / "master.mov"
+    master.parent.mkdir(parents=True)
+    master.write_bytes(b"m" * 300_000)
+    with ws.store.transaction(by="t", reason="media") as m:
+        m.set_artifact("stack_master", root="prores", name="master.mov")
+    lt, mt = SharedTree(pc_a), SharedTree(mac)
+    handoff = lt.handoff(EP, to=mt.device, actor="a", send_media=True)
+    assert handoff["transfer"].startswith("transfer/")
+    rep = mt.adopt(EP, source=lt.device, actor="b")
+    assert {r["artifact"]: r["status"] for r in rep["media"]}["stack_master"] == "missing"
+    early = mt.bring_media(EP)                              # nothing sent yet: said, nothing copied
+    row = next(r for r in early["media"] if r["artifact"] == "stack_master")
+    assert row["status"] == "missing" and "not in the shared folder yet" in row["how"]
+    from fstk.workspace import machines
+
+    machines.publish(mt.devices, device=mt.device, machine="MAC", os_name="linux", running=[], queued=[], medians={},
+                     volumes=list(mac.volumes))              # the Mac says it reaches the media disk itself
+    seen = []
+    staged = lt.stage_media(EP, progress=lambda done, total, name: seen.append((done, total)))
+    assert "stack_master" in staged["files"] and seen[-1][0] == seen[-1][1]
+    # captures on the shared volume are not copied into the shared folder: the Mac reaches them directly
+    caps = [r for r in rep["media"] if r.get("capture")]
+    assert caps and all(r["status"] == "present" for r in caps)
+    assert not any(k.startswith("capture:") for k in staged["files"])
+    done = mt.bring_media(EP)
+    row = next(r for r in done["media"] if r["artifact"] == "stack_master")
+    assert row["status"] == "present" and row["how"] == "through the shared folder"
+    assert (mac.root("prores", EP) / "master.mov").read_bytes() == master.read_bytes()
+    assert done["transfer_removed"] and not (pc_a.shared_root / handoff["transfer"]).exists()
+
+
+def test_captures_go_through_the_share_when_the_receiver_does_not_reach_their_volume(pair):
+    pc_a, mac, folder = pair
+    create_from_local(pc_a, folder, actor="a")
+    Engine(pc_a, intake_plan(EP, download=False, job="inv", include_stack_reference=False, include_efm=False),
+           actor="a").run()
+    lt, mt = SharedTree(pc_a), SharedTree(mac)
+    lt.handoff(EP, to=mt.device, actor="a", send_media=True)
+    staged = lt.stage_media(EP)                              # the Mac has not said which volumes it reaches
+    assert any(k.startswith("capture:") for k in staged["files"])
+
+
+def test_a_copy_that_does_not_match_the_inventory_is_removed(tmp_path):
+    from fstk.workspace import media_transfer as mtx
+
+    src = tmp_path / "a.bin"
+    src.write_bytes(b"a" * 1000)
+    row = mtx.file_row("x", src, None)
+    src.write_bytes(b"b" * 1000)                            # changed after the inventory was taken
+    out = mtx.bring([{**row, "status": "missing", "sender_had_it": True, "local_path": str(tmp_path / "dst.bin"),
+                      "reachable": "{volume:v}/a.bin"}], transfer=None, decode=lambda token: str(src))
+    assert out[0]["status"] == "missing" and "removed again" in out[0]["how"]
+    assert not (tmp_path / "dst.bin").exists()
 
 
 def test_unreachable_share_never_blocks_local_work(tmp_path):

@@ -108,6 +108,49 @@ def vendored_wheels() -> list[Path] | None:
     return found or None
 
 
+def platform_tag() -> str:
+    """Same naming as ``fstk.install.kit.platform_tag`` (the launcher cannot import the app yet)."""
+    arch = (platform.machine() or "").lower()
+    if system() == "windows":
+        arch = {"x86_64": "amd64", "amd64": "amd64", "arm64": "arm64", "aarch64": "arm64"}.get(arch, arch)
+    else:
+        arch = {"amd64": "x86_64", "aarch64": "arm64"}.get(arch, arch)
+    return f"{system()}-{arch or 'unknown'}"
+
+
+def kit_wheels() -> Path | None:
+    """The install kit's wheelhouse for this platform when it was built for exactly this app's requirements:
+    ``FSTK_KIT``, then ``<app>/kit``, then ``<shared folder>/kit`` (read from this machine's profile, if any)."""
+    roots = []
+    if os.environ.get("FSTK_KIT"):
+        roots.append(Path(os.environ["FSTK_KIT"]))
+    roots.append(APP / "kit")
+    with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
+        prof = json.loads(profile_path().read_text(encoding="utf-8"))
+        if prof.get("shared_root"):
+            roots.append(Path(prof["shared_root"]) / "kit")
+    key = hashlib.sha256("\n".join(sorted(requirements())).encode()).hexdigest()
+    for root in roots:
+        wheels = root / platform_tag() / "wheels"
+        with contextlib.suppress(OSError, ValueError):
+            doc = json.loads((wheels / "kit.json").read_text(encoding="utf-8"))
+            if doc.get("schema") == "fstk-kit-v1" and doc.get("requirements") == key:
+                return wheels
+    return None
+
+
+def profile_path() -> Path:
+    """This machine's profile (same places as ``fstk.config.profile.default_profile_path``)."""
+    if os.environ.get("FSTK_PROFILE"):
+        return Path(os.environ["FSTK_PROFILE"]).expanduser()
+    home = Path.home()
+    if system() == "windows":
+        return Path(os.environ.get("APPDATA") or home / "AppData" / "Roaming") / "FromStunToKill" / "machine.json"
+    if system() == "macos":
+        return home / "Library" / "Application Support" / "FromStunToKill" / "machine.json"
+    return Path(os.environ.get("XDG_CONFIG_HOME") or home / ".config") / "FromStunToKill" / "machine.json"
+
+
 def stamp() -> dict:
     return {"python": platform.python_version(), "machine": platform.machine(), "system": platform.system(),
             "vsconfig": 1,        # bump to make every environment run `vapoursynth config` again
@@ -148,6 +191,17 @@ def ensure_env() -> Path | None:
     try:
         if first:
             subprocess.run([sys.executable, "-m", "venv", str(venv_dir())], check=True)
+        kit = kit_wheels()
+        if kit is not None:
+            say(f"Installing from the install kit (no download): {kit}")
+            if subprocess.run([str(vpy), "-m", "pip", "install", "--no-index", "--find-links", str(kit),
+                               *requirements()], check=False).returncode == 0:
+                if not configure_vapoursynth():
+                    say("Note: `vapoursynth config` did not run cleanly; `setup` will try again.")
+                marker.write_text(json.dumps(want, indent=2), encoding="utf-8")
+                say("Environment ready (from the kit).\n")
+                return vpy
+            say("The kit could not satisfy every package; using the internet instead.")
         subprocess.run([str(vpy), "-m", "pip", "install", "--upgrade", "pip"], check=True)
         wheels = vendored_wheels()
         if wheels:
@@ -261,8 +315,10 @@ def main(argv: list[str]) -> int:
         return run_fstk(vpy, ["doctor", *rest])
     if mode in ("cli", "run"):
         return run_fstk(vpy, rest)
+    if mode == "kit":
+        return run_fstk(vpy, ["kit", "build", *rest])
     if mode != "gui":
-        say(f"unknown command {mode!r}; one of: gui (default), setup, check, cli, env, reset-env")
+        say(f"unknown command {mode!r}; one of: gui (default), setup, check, cli, kit, env, reset-env")
         return 2
     if not has_profile(vpy):
         say("This machine has no profile yet: running the setup wizard first.\n")

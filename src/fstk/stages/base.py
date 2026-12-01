@@ -50,6 +50,16 @@ class StageContext:
     progress: Callable[[str, float | None], None] | None = None
     log_dir: Path | None = None
     tool_overrides: dict[str, Any] = field(default_factory=dict)
+    #: Share of the step already done when this run began (a resumed step); sent with every report so the time
+    #: left counts only this run's own pace. Set with ``resume_from``.
+    start_fraction: float | None = None
+
+    def resume_from(self, fraction: float, message: str = "") -> None:
+        """This run continues earlier work: ``fraction`` of the step is already done. Reports it at once (the bar
+        starts there, not at 0) with ``message`` saying what is being kept or checked."""
+        self.start_fraction = min(max(float(fraction), 0.0), 1.0) if fraction > 0 else None
+        if self.start_fraction is not None:
+            self.report(self.start_fraction, message)
 
     @property
     def manifest(self) -> Manifest:
@@ -99,6 +109,8 @@ class StageContext:
         from fstk.tools.process import PAUSE
 
         PAUSE.wait_while_paused(self.cancel)
+        if start is None:
+            start = self.start_fraction
         if self.progress:
             if start is None:
                 self.progress(message, fraction)

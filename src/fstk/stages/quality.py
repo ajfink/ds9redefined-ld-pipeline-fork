@@ -25,7 +25,7 @@ from fstk.core.timeutil import utc_now_iso, utc_stamp
 from fstk.media.finish import finish_script
 from fstk.quality import conceal, geometry, measure
 
-from .base import ArtifactExists, Stage, StepOutput, StepPlan, ValueSet, register
+from .base import ArtifactExists, SpaceNeed, Stage, StepOutput, StepPlan, ValueSet, register
 
 SCHEMA = "fstk-video-quality-v1"
 CHROMA_NOISE_TRIGGER = 2.5      # median Cb/Cr residual std (8-bit codes, luma-flat areas) above which denoise runs
@@ -56,6 +56,82 @@ def spread(items: list, limit: int) -> list:
     return [items[i * (len(items) - 1) // max(limit - 1, 1)] for i in range(limit)]
 
 
+#: The scan saves where it is every this many frames (a few minutes of work at 4–50 frames a second), so an
+#: interrupted run continues there instead of reading a three-hour episode again from frame 0.
+CHECKPOINT_EVERY = 3000
+#: Frames re-read before the resume point to rebuild the 3-frame dropout mask and 5-frame concealment window.
+REPLAY_FRAMES = 6
+
+
+def _plain(obj):
+    """JSON-ready copy: numpy numbers become Python numbers."""
+    if isinstance(obj, dict):
+        return {str(k): _plain(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_plain(v) for v in obj]
+    if isinstance(obj, np.generic):
+        return obj.item()
+    return obj
+
+
+class ScanCheckpoint:
+    """The video-quality scan's saved progress: a JSON of the plain results plus the sampled luma frames (npz).
+
+    Valid only for the same chain script text, frame count and concealment setting; anything else starts over.
+    Written atomically (both files, then the JSON naming the npz), removed when the step finishes."""
+
+    def __init__(self, folder: Path, script: Path, d: dict):
+        import hashlib
+
+        self.folder = Path(folder)
+        text = Path(script).read_bytes() if Path(script).is_file() else b""
+        self.key = hashlib.sha256(text + f"|{d['frames']}|{d['conceal']}|{d['chroma']}|{bool(d.get('lossless_on'))}"
+                                  .encode()).hexdigest()
+
+    @property
+    def doc(self) -> Path:
+        return self.folder / "scan.json"
+
+    def load(self) -> dict | None:
+        try:
+            doc = read_json(self.doc)
+            if doc.get("key") != self.key:
+                return None
+            with np.load(self.folder / doc["samples"]) as z:
+                samples = {int(k[1:]): z[k] for k in z.files}
+            return {"next": int(doc["next"]), "samples_y": samples, "found": int(doc["found"]),
+                    "metrics": {k: list(v) for k, v in doc["metrics"].items()}, "flagged": list(doc["flagged"]),
+                    "fixes": [conceal.Fix(**f) for f in doc["fixes"]], "residual": list(doc["residual"])}
+        except Exception:                      # missing, damaged or from another chain: scan from the start
+            return None
+
+    def save(self, nxt: int, samples_y, metrics, found, flagged, fixes, residual) -> None:
+        import contextlib
+        import dataclasses
+        import io
+
+        self.folder.mkdir(parents=True, exist_ok=True)
+        name = f"samples-{nxt}.npz"
+        buf = io.BytesIO()
+        np.savez(buf, **{f"f{i}": y for i, y in samples_y.items()})
+        atomic_write_bytes(self.folder / name, buf.getvalue())
+        old = None
+        with contextlib.suppress(Exception):
+            old = read_json(self.doc).get("samples")
+        atomic_write_json(self.doc, _plain({"key": self.key, "next": nxt, "samples": name, "found": found,
+                                            "metrics": metrics, "flagged": flagged,
+                                            "fixes": [dataclasses.asdict(f) for f in fixes], "residual": residual,
+                                            "saved_utc": utc_now_iso()}))
+        if old and old != name:
+            with contextlib.suppress(OSError):
+                (self.folder / old).unlink()
+
+    def clear(self) -> None:
+        import shutil
+
+        shutil.rmtree(self.folder, ignore_errors=True)
+
+
 @register
 class VideoQuality(Stage):
     id = "video-quality"
@@ -66,7 +142,8 @@ class VideoQuality(Stage):
     requires = (ValueSet("video.frames"), ArtifactExists("encode_script"))
     writes = ("quality.crop", "quality.sar", "quality.dar", "quality.dropouts_found", "quality.dropouts_fixed",
               "quality.chroma_denoise")
-    writes_artifacts = ("finish_script", "quality_fixes", "quality_video_report")
+    writes_artifacts = ("finish_script", "quality_fixes", "quality_video_report", "lossless_intermediate",
+                        "lossless_script")
     resource = "compute"
 
     def plan(self, ctx, params):
@@ -79,20 +156,35 @@ class VideoQuality(Stage):
         outs = {"script": ctx.root("scripts") / f"ivtc-finish-{slug}-{run}.vpy",
                 "fixes": ctx.root("reports") / f"quality-fixes-{slug}-{run}.tsv",
                 "report": ctx.root("reports") / f"quality-video-{run}.json"}
+        lossless = m.get("mode.lossless_intermediate") is True
+        space = None
+        if lossless:
+            outs["lossless"] = ctx.root("work") / f"chain-lossless-{slug}-{run}.mkv"
+            outs["lossless_script"] = ctx.root("scripts") / f"lossless-source-{slug}-{run}.vpy"
+            frames = int(m.require("video.frames"))
+            from fstk.workflow.plans import MASTER_BYTES_PER_STACK_FRAME
+
+            space = SpaceNeed("work", round(frames * MASTER_BYTES_PER_STACK_FRAME / 2**30, 2),
+                              f"lossless intermediate: {frames} frames × {MASTER_BYTES_PER_STACK_FRAME} B "
+                              "(FFV1, as the stack master measured)")
         for p in outs.values():
             if p.exists():
                 raise GateError(f"refusing to overwrite {p}")
-        return StepPlan(self.id, params, inputs=[base], outputs=list(outs.values()),
-                        summary="measure + finish script",
+        return StepPlan(self.id, params, inputs=[base], outputs=list(outs.values()), space=space,
+                        summary="measure + finish script" + (" + lossless intermediate" if lossless else ""),
                         data={"base": str(base), **{k: str(v) for k, v in outs.items()},
                               "frames": m.require("video.frames"), "chroma": m.get("mode.chroma_output") or "422",
                               "dvd": bool(m.get("mode.dvd_reference_available") is True and m.get("video.dvd_alignment")
                                           and m.artifact("dvd")),
                               "chroma_mode": str(params.get("chroma_denoise", "auto")),
+                              "lossless_on": lossless,
                               "conceal": bool(params.get("conceal", True))})
 
     # ------------------------------------------------------------------ the pass
-    def _scan(self, ctx, vs, script: Path, d: dict, info: dict):
+    def _scan(self, ctx, vs, script: Path, d: dict, info: dict, checkpoint: ScanCheckpoint | None = None,
+              lossless: dict | None = None):
+        """``lossless``: {"folder": segments, "ffmpeg": exe, "ff": FFmpeg} to write the chain's frames to FFV1 as
+        they are read; set to {"ok": bool, "note": str} on return."""
         frames = int(info["frames"])
         want = set(sample_indices(frames)) | set(sample_indices(frames, GEOMETRY_SAMPLE_COUNT))
         samples_y: dict[int, np.ndarray] = {}
@@ -104,7 +196,67 @@ class VideoQuality(Stage):
         win: deque = deque(maxlen=5)         # (index, luma, mask)
         pending: deque = deque(maxlen=3)     # raw luma of the last 3 frames for mask computation
         grain_default = 3.0
-        for i, p in enumerate(vs.iter_planes(script, cancel=ctx.cancel)):
+        resume_at = 0
+        saved = checkpoint.load() if checkpoint is not None else None
+        if saved is not None:
+            resume_at = saved["next"]
+            samples_y, metrics, found = saved["samples_y"], saved["metrics"], saved["found"]
+            flagged_frames, fixes, residual = saved["flagged"], saved["fixes"], saved["residual"]
+            ctx.resume_from(resume_at / max(frames, 1) * 0.8,
+                            f"continuing the scan at frame {resume_at}/{frames} (frames before it were scanned by "
+                            "the interrupted run; re-reading the last few to rebuild the dropout window)")
+        # the dropout window needs the 6 frames before the resume point: they are read again, not measured again
+        first = max(0, resume_at - REPLAY_FRAMES)
+        writer = self._lossless_writer(ctx, lossless, resume_at, first) if lossless else None
+        kw = {"tee": writer} if writer is not None else {}
+        planes = vs.iter_planes(script, first, None, cancel=ctx.cancel, **kw) if first else \
+            vs.iter_planes(script, cancel=ctx.cancel, **kw)
+        try:
+            result = self._scan_frames(ctx, planes, first, resume_at, frames, want, samples_y, metrics, found,
+                                       flagged_frames, fixes, residual, win, pending, grain_default, d, checkpoint)
+        except BaseException:
+            if writer is not None:
+                writer.abort()
+            raise
+        if writer is not None:
+            code = writer.close()
+            if code != 0:
+                lossless.update(ok=False, note=f"the FFV1 writer ended with exit code {code}")
+            else:
+                lossless.update(ok=True, note="")
+        return result
+
+    def _lossless_writer(self, ctx, lossless: dict, resume_at: int, first: int):
+        import shutil
+
+        from fstk.tools import lossless as ll
+
+        folder = Path(lossless["folder"])
+        if resume_at and not ll.prepare_resume(lossless["ff"], folder, resume_at):
+            shutil.rmtree(folder, ignore_errors=True)
+            lossless.update(ok=False, note="the frames the interrupted run wrote could not be proven complete; "
+                                           "the encode reads the chain this time")
+            return None
+        if not resume_at:
+            shutil.rmtree(folder, ignore_errors=True)
+        folder.mkdir(parents=True, exist_ok=True)
+        log = (ctx.log_dir / "lossless-writer.log") if ctx.log_dir else None
+        if log is not None:
+            log.parent.mkdir(parents=True, exist_ok=True)
+        return ll.SegmentWriter(lossless["ffmpeg"], folder / f"seg-{resume_at}.mkv", first_index=first,
+                                write_from=resume_at, log=log)
+
+    def _scan_frames(self, ctx, planes, first, resume_at, frames, want, samples_y, metrics, found, flagged_frames,
+                     fixes, residual, win, pending, grain_default, d, checkpoint):
+        for i, p in enumerate(planes, start=first):
+            if i < resume_at:
+                pending.append((i, p.y))
+                if len(pending) == 3:
+                    (_, a), (j, b), (_, c) = pending
+                    win.append((j, b, measure.dropout_mask(a, b, c)))
+                continue
+            if checkpoint is not None and i > resume_at and i % CHECKPOINT_EVERY == 0:
+                checkpoint.save(i, samples_y, metrics, found, flagged_frames, fixes, residual)
             if i % 240 == 0:
                 ctx.report(i / max(frames, 1) * 0.8, f"scanning frame {i}/{frames}")
             if i in want:
@@ -148,7 +300,14 @@ class VideoQuality(Stage):
         info = vs.info(base)
         if info["frames"] != d["frames"]:
             raise ArtifactError(f"script reports {info['frames']} frames but video.frames={d['frames']}")
-        samples_y, metrics, found, fixes, residual, flagged = self._scan(ctx, vs, base, d, info)
+        checkpoint = ScanCheckpoint(ctx.root("work") / "video-quality-scan", base, d)
+        lossless = ({"folder": checkpoint.folder / "lossless", "ffmpeg": getattr(ff, "ffmpeg", "ffmpeg"), "ff": ff}
+                    if d.get("lossless_on") else None)
+        samples_y, metrics, found, fixes, residual, flagged = self._scan(ctx, vs, base, d, info, checkpoint,
+                                                                         lossless)
+        source_text, lossless_report = base.read_text(encoding="utf-8"), None
+        if lossless is not None:
+            source_text, lossless_report = self._finish_lossless(ctx, base, d, lossless)
         ctx.report(0.82, "levels, geometry, decisions")
 
         main = set(sample_indices(info["frames"]))
@@ -213,12 +372,14 @@ class VideoQuality(Stage):
 
         # ---- build the finishing script and prove it
         fix_tuples = [(f.frame, f.src, f.dx, f.dy, f.x, f.y, f.w, f.h) for f in fixes]
-        text = finish_script(base.read_text(encoding="utf-8"), expected_frames=int(info["frames"]),
+        text = finish_script(source_text, expected_frames=int(info["frames"]),
                              crop=lock["crop"], chroma_denoise=denoise, dropout_fixes=fix_tuples)
         script_out = Path(d["script"])
         atomic_write_bytes(script_out, text.encode("utf-8"))
         proof = self._prove(ctx, vs, base, script_out, info, fixes, lock, bool(denoise))
         report["proof"] = proof
+        if lossless_report is not None:
+            report["lossless_intermediate"] = lossless_report
         report["dropouts"] = {"found": found, "concealed": len(fixes), "residual": spread(residual, 500),
                               "residual_count": len(residual), "flash_frames_skipped": flagged[:200]}
         tsv = "frame\tsrc\tdx\tdy\tx\ty\tw\th\tcost\n" + "".join(f.tsv() + "\n" for f in fixes)
@@ -238,7 +399,34 @@ class VideoQuality(Stage):
         out.artifacts["finish_script"] = {"root": "scripts", "name": script_out.name}
         out.artifacts["quality_fixes"] = {"root": "reports", "name": Path(d["fixes"]).name}
         out.artifacts["quality_video_report"] = {"root": "reports", "name": Path(d["report"]).name}
+        if lossless_report is not None and lossless_report.get("used"):
+            out.artifacts["lossless_intermediate"] = {"root": "work", "name": Path(d["lossless"]).name}
+            out.artifacts["lossless_script"] = {"root": "scripts", "name": Path(d["lossless_script"]).name}
+            out.notes.append(f"lossless intermediate {Path(d['lossless']).name}: the encode reads it instead of the "
+                             "chain")
+        elif lossless_report is not None:
+            out.notes.append(f"lossless intermediate not used: {lossless_report.get('note')}")
+        checkpoint.clear()                          # the scan is done: its saved progress is no longer needed
         return out
+
+    def _finish_lossless(self, ctx, base: Path, d: dict, lossless: dict) -> tuple[str, dict]:
+        """Join the FFV1 segments, prove the frame count, and return (the script the finishing builds on, report).
+        Anything unproven falls back to the chain (same pictures, only slower), with the reason recorded."""
+        from fstk.media.frame_replace import base_sha
+        from fstk.tools import lossless as ll
+
+        chain_text = base.read_text(encoding="utf-8")
+        if not lossless.get("ok"):
+            return chain_text, {"used": False, "note": lossless.get("note") or "not written"}
+        ctx.report(0.81, "joining the lossless intermediate and counting its frames")
+        try:
+            out = ll.join(lossless["ff"], Path(lossless["folder"]), Path(d["lossless"]), int(d["frames"]))
+        except ArtifactError as exc:
+            return chain_text, {"used": False, "note": str(exc)}
+        text = ll.source_script(out, base_sha(chain_text))
+        atomic_write_bytes(Path(d["lossless_script"]), text.encode("utf-8"))
+        return text, {"used": True, "file": out.name, "bytes": out.stat().st_size, "frames": int(d["frames"]),
+                      "chain_sha256": base_sha(chain_text)}
 
     def _hybrid(self, ctx, m, report_path: Path) -> dict:
         """What the delivery does with video-origin stretches (decided in cadence-evidence, applied by video-trim)."""

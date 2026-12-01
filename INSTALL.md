@@ -103,6 +103,29 @@ Notes:
 * Retire `tools\windows\setup-fstk.ps1` / `tools\windows\FromStunToKill.cmd` (the old Windows-only scripts): this
   launcher does the same and more.
 
+## Install kit: setting up more computers without the internet
+
+On one computer of each kind (one Windows PC, the Mac) that already works, run `FromStunToKill.cmd kit`
+(`FromStunToKill.command kit` on the Mac). It writes that platform's part of the kit into
+`<shared folder>/kit/<platform>/` (or `--into PATH`):
+
+* `wheels/` — every Python package of the app at the pinned versions, with `kit.json` naming the exact requirement set;
+* `tools/` — this computer's FFmpeg, FFprobe and 7-Zip (with the DLLs beside them on Windows);
+* `installers/` — the pinned Decode-Orc installer, with its SHA-256.
+
+Another computer of the same kind then:
+
+* builds its Python environment from the kit with no download (`pip --no-index`), as long as the kit was built
+  for exactly this version of the app's requirements (otherwise it uses the internet, as before);
+* has setup take FFmpeg/FFprobe/7-Zip from the kit first, copied into its own tools folder and used only if they run
+  there, so machines of one kind encode with the same FFmpeg/x265 build;
+* installs Decode-Orc from the kit's installer (checked against the recorded SHA-256) instead of downloading it.
+
+The kit is looked for in `FSTK_KIT`, then a `kit` folder inside the app folder (a zip of the app with its kit can be
+unzipped and run offline), then `<shared folder>/kit`. The private Python itself (about 40 MB, when the computer has
+none) is still downloaded by the launcher. A Homebrew FFmpeg on the Mac is not self-contained, so on the Mac the
+kit's copy is skipped when it does not run and setup falls back to Homebrew as before.
+
 ## Every start checks the tools
 
 `FromStunToKill.command` / `.cmd` / `.sh` look at this computer's profile on every start. A tool whose file has

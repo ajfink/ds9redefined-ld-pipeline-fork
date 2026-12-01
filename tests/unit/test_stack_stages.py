@@ -227,9 +227,14 @@ def test_finished_refresh_passes_are_reused_after_a_stop(env):
     first = DiesAfterFirstPass(preferred="P6")
     assert run(env, [REF], "ref-a", orc=first)["steps"]["ref"]["status"] == "failed"
     again = FakeOrc(preferred="P6")
-    state = run(env, [REF], "ref-b", orc=again)
+    prof, _ws, ledger = env
+    events = []
+    plan = {"schema": PLAN_SCHEMA, "episode": str(EP), "job": "ref-b", "steps": [REF]}
+    state = Engine(prof, plan, actor="op", ledger=ledger, events=events.append, tool_overrides={"orc": again}).run()
     assert state["steps"]["ref"]["status"] == "passed", state["steps"]["ref"]
     assert again.refreshes == 1                     # pass 1 came from the saved result; only pass 2 ran
+    kept = [e for e in events if e.get("kind") == "progress" and "kept from the interrupted run" in e["message"]]
+    assert kept and kept[0].get("start_fraction") == kept[0]["fraction"] > 0       # U6: says so, bar starts there
 
 
 def test_a_reused_refresh_keeps_the_project_orc_measured(env):

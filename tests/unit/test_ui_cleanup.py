@@ -379,10 +379,13 @@ def test_show_in_folder_copes_with_either_startdetached_result():
     assert not started(False) and not started((False, 0))
 
 
-def test_debug_bundles_carry_the_machine_name():
+def test_debug_bundles_carry_the_machine_name(monkeypatch):
     from types import SimpleNamespace
 
+    import fstk.build as build
     from fstk.diagnostics import bundle_name
+
+    monkeypatch.setattr(build, "RUNNING", build.Build())        # unknown build: no checkpoint in the name
 
     assert bundle_name(SimpleNamespace(machine="LenovoFlex"), 0).startswith("fstk-debug-LenovoFlex-")
     assert bundle_name(SimpleNamespace(machine="Andrews-MacBook-Pro-2.local"), 0).startswith(

@@ -23,8 +23,17 @@ FRAMES = 24
 class Y4mVapourSynth:
     """Stands in for vspipe: serves a pre-rendered y4m clip of the 'script' output."""
 
-    def __init__(self, y4m: Path, frames: int):
-        self.y4m, self.frames = y4m, frames
+    def __init__(self, y4m: Path, frames: int, source: Path | None = None):
+        self.y4m, self.frames, self.source = y4m, frames, source or y4m
+
+    def iter_planes(self, script, first=None, last=None, cancel=None):
+        """The 'script' frames for the encode check (``source`` may differ from what was encoded: a broken encode)."""
+        from fstk.quality.frames import split_frames
+
+        raw = subprocess.run(["ffmpeg", "-v", "error", "-i", str(self.source), "-f", "rawvideo",
+                              "-pix_fmt", "yuv420p10le", "-"], capture_output=True, check=True).stdout
+        frames = split_frames(raw, 160, 120, "yuv420p10le")
+        yield from frames[first or 0:(len(frames) if last is None else last + 1)]
 
     def info(self, script):
         return {"frames": self.frames, "fps_num": 24000, "fps_den": 1001}
@@ -60,13 +69,13 @@ def env(tmp_path):
     return prof, ws, y4m
 
 
-def run(env, job, frames=FRAMES):
+def run(env, job, frames=FRAMES, source=None):
     prof, ws, y4m = env
     plan = {"schema": PLAN_SCHEMA, "episode": str(EP), "job": job, "steps": [
         {"id": "enc", "stage": "encode-final", "after": [],
          "params": {"planned_gib": 0.01, "estimate_basis": "test clip"}}]}
     return Engine(prof, plan, actor="op", tool_overrides={
-        "vapoursynth": Y4mVapourSynth(y4m, frames), "ffmpeg": FFmpeg("ffmpeg", "ffprobe")}).run()
+        "vapoursynth": Y4mVapourSynth(y4m, frames, source), "ffmpeg": FFmpeg("ffmpeg", "ffprobe")}).run()
 
 
 def test_real_x265_encode_passes_every_check(env):
@@ -116,3 +125,21 @@ def test_a_previous_attempts_leftover_is_set_aside_not_blocking(env):
     kept = out.with_name(out.stem + ".previous-attempt.mkv")
     assert kept.read_bytes() == b"a failed attempt" and out.is_file()
     assert "previous attempt" in st["plan_summary"]
+
+
+def test_the_encode_is_compared_with_its_source_and_a_different_picture_fails(env, tmp_path):
+    """Q5: sampled luma PSNR/SSIM of the encode against its chain; an encode of the wrong pictures fails."""
+    import json
+
+    prof, ws, _ = env
+    st = run(env, "f1")["steps"]["enc"]
+    assert st["status"] == "passed", st.get("issues")
+    rep = json.loads((prof.root("reports", EP) / "encode-final.json").read_text())
+    fid = rep["fidelity"]
+    assert fid["sampled_frames"] >= 3 and fid["median_psnr_y_db"] > 35 and fid["min_ssim_y"] > 0.9
+
+    other = tmp_path / "other.y4m"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "smptebars=size=160x120:rate=24000/1001",
+                    "-frames:v", str(FRAMES), "-pix_fmt", "yuv420p10le", "-strict", "-1", str(other)], check=True)
+    st = run(env, "f2", source=other)["steps"]["enc"]
+    assert st["status"] == "failed" and any("encode check" in i for i in st["issues"]), st.get("issues")

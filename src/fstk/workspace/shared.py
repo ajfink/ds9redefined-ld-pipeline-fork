@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Any
 
 from fstk import __version__
+from fstk.build import RUNNING
 from fstk.core.errors import FstkError, ManifestError
 from fstk.core.fsio import atomic_write_bytes, atomic_write_json, canonical_json, read_json
 from fstk.core.hashing import SCOPE_HEAD_TAIL, Fingerprint, sha256_bytes
@@ -253,6 +254,7 @@ class SharedTree:
                "snapshot": snap_id, "manifest_sha256": snapshot.sha256, "journal_entries": len(store.journal()),
                "values_set": len(m.doc["values"]), "artifacts": sorted(m.doc["artifacts"]), "jobs": jobs,
                "awaiting_reviews": awaiting, "fstk_version": __version__,
+               "fstk_build": RUNNING.to_dict(),
                "adopted_from": read_json(adopted).get("from") if adopted.is_file() else None,
                "handoff": previous.get("handoff") if state == "handed-off" else None,
                **(extra or {})}
@@ -261,24 +263,59 @@ class SharedTree:
 
     # ------------------------------------------------------------------ handoff
     def media_inventory(self, episode: EpisodeId) -> list[dict]:
-        """Each manifest artifact: logical location, and size + head/tail hash if present here."""
+        """Each manifest artifact and each capture file: logical location, size + head/tail hash if present here,
+        and (on a shared volume) the path another machine can reach it by."""
+        from . import media_transfer as mt
+
         m = ManifestStore(self._local_state(episode) / "manifest").load()
         rows = []
         for key, spec in sorted(m.doc["artifacts"].items()):
-            if "path" in spec:
-                path = Path(spec["path"])
-                logical = {"path": self.pmap.encode_path(str(path)) or str(path)}
-            else:
-                path = self.profile.root(spec["root"], episode) / spec["name"]
-                logical = {"root": spec["root"], "name": spec["name"]}
-            row = {"artifact": key, **logical, "present": path.is_file()}
-            if path.is_file():
-                fp = Fingerprint.of(path, scope=SCOPE_HEAD_TAIL)
-                row.update(bytes=fp.size_bytes, sha256=fp.sha256, scope=fp.scope)
-            rows.append(row)
+            path, logical = self._artifact_path(episode, spec)
+            rows.append(mt.file_row(key, path, self.pmap, **logical))
+        rows += mt.capture_rows(self.profile, episode, m.doc.get("sources") or {}, self.pmap)
         return rows
 
-    def handoff(self, episode: EpisodeId, *, to: str, actor: str, note: str = "") -> dict:
+    def _artifact_path(self, episode: EpisodeId, spec: dict) -> tuple[Path, dict]:
+        if "path" in spec:
+            path = Path(spec["path"])
+            return path, {"path": self.pmap.encode_path(str(path)) or str(path)}
+        return self.profile.root(spec["root"], episode) / spec["name"], {"root": spec["root"], "name": spec["name"]}
+
+    def local_media_paths(self, episode: EpisodeId) -> dict[str, Path]:
+        """artifact key (or capture:<label>:<kind>) → this machine's file, for staging a transfer."""
+        from . import media_transfer as mt
+
+        m = ManifestStore(self._local_state(episode) / "manifest").load()
+        out = {key: self._artifact_path(episode, spec)[0] for key, spec in m.doc["artifacts"].items()}
+        for key, _name, path in mt.capture_files(self.profile, episode, m.doc.get("sources") or {}):
+            out[key] = path
+        return out
+
+    def stage_media(self, episode: EpisodeId, *, progress=None, cancel=None) -> dict:
+        """Sender: copy the handed-off episode's media into the transfer folder named in its hand-off record."""
+        from . import media_transfer as mt
+
+        marker = frozen_marker(self.profile, episode)
+        if not marker.is_file():
+            raise SharedError(f"{episode} is not handed off on this device")
+        doc = read_json(marker)
+        if not doc.get("transfer"):
+            raise SharedError(f"the hand-off of {episode} did not ask to send the media")
+        return mt.stage(doc.get("media") or [], self.local_media_paths(episode), self.root / doc["transfer"],
+                        progress=progress, cancel=cancel, receiver_volumes=self.volumes_of(str(doc.get("to"))))
+
+    def volumes_of(self, device: str) -> set[str] | None:
+        """The shared volumes another machine declares (its ``machine.json``); None when it has not said."""
+        from . import machines
+
+        path = machines.status_path(self.devices, device)
+        try:
+            vols = read_json(path).get("volumes")
+        except (OSError, FstkError, ValueError):
+            return None
+        return set(vols) if isinstance(vols, list) else None
+
+    def handoff(self, episode: EpisodeId, *, to: str, actor: str, note: str = "", send_media: bool = False) -> dict:
         if to == self.device:
             raise SharedError("an episode cannot be handed off to the same device")
         if to not in self.peers():
@@ -291,6 +328,10 @@ class SharedTree:
         status = self.publish(episode, state="active")
         handoff = {"to": to, "by": actor, "utc": utc_now_iso(), "note": note, "snapshot": status["snapshot"],
                    "manifest_sha256": status["manifest_sha256"], "media": inventory}
+        if send_media:
+            from . import media_transfer as mt
+
+            handoff["transfer"] = mt.transfer_folder(Path(""), episode, handoff["utc"]).as_posix()
         atomic_write_json(marker, {"schema": "fstk-handoff-v1", "from": self.device, **handoff}, exclusive=True)
         atomic_write_json(self._own(episode) / "status.json", {**status, "state": "handed-off",
                                                                "updated_utc": utc_now_iso(), "handoff": handoff})
@@ -391,15 +432,48 @@ class SharedTree:
             raise SharedError("snapshot has no manifest")
         return files
 
+    def capture_folder(self, episode: EpisodeId, manifest: Manifest) -> Path:
+        """Where this machine keeps the episode's captures: its own resolution of the episode's download folder,
+        or this machine's downloads folder when the recorded one is another machine's path."""
+        try:
+            folder = self.profile.episode_downloads(episode, manifest.doc.get("sources") or {})
+        except Exception:
+            folder = None
+        native = folder is not None and Path(folder).is_absolute() and Path(Path(folder).anchor).exists()
+        if not native:
+            try:
+                folder = self.profile.downloads_dir(episode)
+            except FstkError as exc:
+                raise SharedError(f"this machine has no downloads folder for the captures: {exc}") from None
+        return Path(folder)
+
     def _check_media(self, episode: EpisodeId, inventory: list[dict], manifest: Manifest) -> list[dict]:
-        """Compare the sender's media inventory with what exists at this device's resolved paths."""
+        """Compare the sender's media inventory (artifacts and captures) with what exists at this device's paths."""
         rows = []
         listed = {row["artifact"]: row for row in inventory}
-        for key, spec in sorted(manifest.doc["artifacts"].items()):
+        places = {key: (Path(spec["path"]) if "path" in spec else self.profile.root(spec["root"], episode) / spec["name"])
+                  for key, spec in manifest.doc["artifacts"].items()}
+        sent_captures = [(k, r) for k, r in listed.items() if r.get("capture") and r.get("name")]
+        no_folder = ""
+        if sent_captures:                       # only an episode with captures needs this machine's capture folder
+            try:
+                captures = self.capture_folder(episode, manifest)
+                for key, sent in sent_captures:
+                    places.setdefault(key, captures / sent["name"])
+            except SharedError as exc:          # adoption still works; the captures wait for a downloads folder
+                no_folder = str(exc)
+                for key, _sent in sent_captures:
+                    places.setdefault(key, None)
+        for key in sorted(places):
             sent = listed.get(key, {})
-            path = Path(spec["path"]) if "path" in spec else self.profile.root(spec["root"], episode) / spec["name"]
-            row = {"artifact": key, "local_path": str(path), "sender_had_it": bool(sent.get("present"))}
-            if not path.is_file():
+            path = places[key]
+            row = {"artifact": key, "local_path": str(path) if path else "", "sender_had_it": bool(sent.get("present"))}
+            for k in ("bytes", "sha256", "scope", "reachable", "capture", "name"):
+                if sent.get(k) is not None:
+                    row[k] = sent[k]
+            if path is None:
+                row["status"], row["how"] = "missing", no_folder
+            elif not path.is_file():
                 row["status"] = "missing"
             elif sent.get("sha256"):
                 fp = Fingerprint.of(path, scope=sent.get("scope", SCOPE_HEAD_TAIL))
@@ -407,10 +481,50 @@ class SharedTree:
                 row["status"] = "present" if same else "different"
             else:
                 row["status"] = "present (not compared)"
-            if sent.get("bytes"):
-                row["bytes"] = sent["bytes"]
             rows.append(row)
         return rows
+
+    def bring_media(self, episode: EpisodeId, *, progress=None, cancel=None) -> dict:
+        """Receiver: bring the adopted episode's missing media (through the shared folder, or directly from a
+        shared volume), verify each file, and record the outcome in ``media.json`` beside the adoption record."""
+        from . import media_transfer as mt
+
+        state = self.profile.episode_state_dir(episode)
+        adopted_path = state / ADOPTED_MARKER
+        if not adopted_path.is_file():
+            raise SharedError(f"{episode} was not adopted on this device: there is no media to bring")
+        adopted = read_json(adopted_path)
+        source = (adopted.get("from") or {}).get("device")
+        latest = state / "media.json"
+        rows = (read_json(latest).get("media") if latest.is_file() else None) or adopted.get("media") or []
+        transfer = None
+        status_path = self.episode_dir(str(source), episode) / "status.json"
+        with contextlib.suppress(OSError, FstkError):
+            handoff = (read_json(status_path).get("handoff") or {}) if status_path.is_file() else {}
+            if handoff.get("transfer"):
+                transfer = self.root / handoff["transfer"]
+        rows = mt.bring(rows, transfer=transfer, decode=self.pmap.decode_path, progress=progress, cancel=cancel)
+        removed = mt.finish_transfer(transfer, rows)
+        self._point_at_captures(episode, rows)
+        doc = {"schema": "fstk-media-brought-v1", "utc": utc_now_iso(), "from": source, "media": rows,
+               "transfer_removed": removed}
+        atomic_write_json(latest, doc)
+        return doc
+
+    def _point_at_captures(self, episode: EpisodeId, rows: list[dict]) -> None:
+        """Captures brought into this machine's folder: the episode reads them there."""
+        brought = [Path(r["local_path"]).parent for r in rows if r.get("capture") and r.get("status") == "present"]
+        if not brought:
+            return
+        folder = brought[0]
+        store = ManifestStore(self.profile.episode_state_dir(episode) / "manifest")
+        m = store.load()
+        if self.profile.episode_downloads(episode, m.doc.get("sources") or {}) == folder:
+            return
+        with store.transaction(by="fstk", reason=f"captures brought over from the hand-off are in {folder}") as w:
+            src = dict(w.doc.get("sources") or {})
+            src["downloads_override"] = str(folder)
+            w.set_sources(src)
 
 
 def try_publish(profile, episode: EpisodeId) -> str:

@@ -24,7 +24,42 @@ from PySide6.QtWidgets import (
 from fstk.workspace.machines import MachineStatus, local_time, short_name
 
 TONES = {"idle": "#2e7d32", "running": "#1565c0", "not heard from": "#9e9e9e"}
-COLUMNS = ["Machine", "State", "Doing", "Until about", "Waiting in its queue", "Last heard"]
+COLUMNS = ["Machine", "State", "Doing", "Until about", "Waiting in its queue", "Needs a person", "Version",
+           "Last heard"]
+
+
+def awaiting_text(ms: MachineStatus) -> str:
+    """"S02E07 A/V check; S02E09 DVD alignment" (reviews waiting on that machine)."""
+    return "; ".join(f"{a['episode'].split(':')[-1]} {a.get('title') or a.get('review')}" for a in ms.awaiting)
+
+
+def version_text(ms: MachineStatus, mine) -> tuple[str, str]:
+    """(text, tone) of a machine's build against this one's: "CP101 (older)"."""
+    from fstk.build import Build, compare
+
+    b = Build.from_dict(ms.build) if ms.build else None
+    if b is None:
+        return "older than CP102", "warn"                # apps before CP102 did not publish their build
+    if ms.mine:
+        return b.text(), ""
+    how = compare(mine, b)
+    word = {"same": "", "older": " (older)", "newer": " (newer)", "different": " (different)", "unknown": ""}[how]
+    return b.text() + word, ("warn" if how in ("older", "newer", "different") else "")
+
+
+def version_problems(statuses: list[MachineStatus], mine=None) -> list[str]:
+    """Machines heard from recently that run a different build from this one: ["LenovoFlex runs CP99 (older)"]."""
+    from fstk.build import RUNNING
+
+    mine = mine or RUNNING
+    out = []
+    for ms in statuses:
+        if ms.mine or ms.stale:
+            continue
+        text, tone = version_text(ms, mine)
+        if tone:
+            out.append(f"{short_name(ms.machine)} runs {text}")
+    return out
 
 
 class _Loaded(QObject):
@@ -93,17 +128,31 @@ class MachinesView(QWidget):
     def show_statuses(self, statuses) -> None:
         self.statuses = list(statuses or [])
         self.tree.clear()
+        from fstk.build import RUNNING
+
         for ms in self.statuses:
+            version, vtone = version_text(ms, RUNNING)
             row = QTreeWidgetItem([short_name(ms.machine) + (" (this one)" if ms.mine else ""), ms.state, doing(ms),
-                                   until(ms), str(len(ms.queued) or ""), local_time(_when(ms))])
+                                   until(ms), str(len(ms.queued) or ""), awaiting_text(ms), version,
+                                   local_time(_when(ms))])
             row.setForeground(1, QColor(TONES.get(ms.state, "#616161")))
+            if ms.awaiting:
+                row.setForeground(5, QColor("#1565c0"))
+            if vtone:
+                row.setForeground(6, QColor("#e65100"))
+                row.setToolTip(6, "This machine runs a different version of the app. Restart it there (when its "
+                                  "queue is idle) so every machine runs the same code.")
             self.tree.addTopLevelItem(row)
         if not self.statuses:
             self.note.setText(self.problem() or "No machine has reported yet: each running app reports once a minute.")
         else:
             idle = [short_name(m.machine) for m in self.statuses if m.state == "idle" and not m.mine]
-            self.note.setText(("Free now: " + ", ".join(idle) + ". Hand an episode to one with Episode › Hand off…")
-                              if idle else "")
+            notes = (["Free now: " + ", ".join(idle) + ". Hand an episode to one with Episode › Hand off…"]
+                     if idle else [])
+            versions = version_problems(self.statuses)
+            if versions:
+                notes.append("Different versions: " + "; ".join(versions) + ".")
+            self.note.setText(" ".join(notes))
 
 
 def _when(ms: MachineStatus):
@@ -114,13 +163,21 @@ def _when(ms: MachineStatus):
 
 def summary_line(statuses: list[MachineStatus]) -> str:
     """For the picker: "Machines: Lenovo-Legion-5 — idle · LenovoFlex — running … until about 14:30"."""
-    return "Machines: " + " · ".join(ms.describe() for ms in statuses) if statuses else ""
+    if not statuses:
+        return ""
+    parts = []
+    for ms in statuses:
+        text = ms.describe()
+        if ms.awaiting and not ms.stale:
+            text += f"; waiting for a person: {awaiting_text(ms)}"
+        parts.append(text)
+    return "Machines: " + " · ".join(parts)
 
 
 class HandoffDialog(QDialog):
     """Pick the machine to hand an episode to, seeing what each is doing and how long the work would take there."""
 
-    def __init__(self, episode: str, kind: str, rows: list, parent=None):
+    def __init__(self, episode: str, kind: str, rows: list, parent=None, *, media_gib: float | None = None):
         super().__init__(parent)
         self.setWindowTitle(f"Hand off {episode}")
         self.resize(900, 360)
@@ -148,6 +205,17 @@ class HandoffDialog(QDialog):
         self.note = QLineEdit()
         self.note.setPlaceholderText("Note for the other machine (what's done, what's next)")
         lay.addWidget(self.note)
+        from PySide6.QtWidgets import QCheckBox
+
+        size = f" ({media_gib:,.1f} GiB)" if media_gib else ""
+        self.send_media = QCheckBox(f"Send this episode's media through the shared folder{size}, so the other machine "
+                                    "does not download or render it again")
+        self.send_media.setChecked(bool(media_gib))
+        self.send_media.setToolTip("The files are copied into the shared folder in the background (this machine stays "
+                                   "free); the other machine brings them over when it adopts the episode, checks each "
+                                   "one, and removes the shared copy. Files on a disk both machines reach are not "
+                                   "copied: the other machine reads them there.")
+        lay.addWidget(self.send_media)
         self.buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel)
         self.go = self.buttons.addButton("Hand off", QDialogButtonBox.ButtonRole.AcceptRole)
         self.go.setEnabled(False)

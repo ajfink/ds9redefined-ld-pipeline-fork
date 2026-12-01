@@ -118,9 +118,12 @@ def bundle_name(profile, when: float | None = None) -> str:
     import re
     import time
 
+    from fstk.build import RUNNING
+
     machine = re.sub(r"[^A-Za-z0-9._-]+", "-", str(getattr(profile, "machine", "") or "")).strip("-.").removesuffix(".local")
     stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(when))
-    return f"fstk-debug-{machine}-{stamp}.zip" if machine else f"fstk-debug-{stamp}.zip"
+    cp = RUNNING.checkpoint if RUNNING.checkpoint != "?" else ""
+    return "-".join(["fstk-debug", *(x for x in (machine, cp) if x), stamp]) + ".zip"
 
 
 def build_bundle(profile, out: str | Path, *, episodes: list[str] | None = None, logs_dir: Path | None = None) -> dict[str, Any]:
@@ -145,6 +148,10 @@ def build_bundle(profile, out: str | Path, *, episodes: list[str] | None = None,
             except OSError as exc:
                 skipped.append(f"{arc} ({exc})")
 
+        from fstk.build import RUNNING, read_build
+
+        add_text("build.json", json.dumps({"running": RUNNING.to_dict(), "folder_now": read_build().to_dict()},
+                                          indent=2))
         add_text("environment.json", json.dumps(_environment(profile), indent=2, default=str))
         if profile is not None:
             add_text("profile.json", json.dumps(profile.to_dict(), indent=2, default=str))
@@ -172,7 +179,8 @@ def build_bundle(profile, out: str | Path, *, episodes: list[str] | None = None,
                     if top in ("logs", "plans", "manifest", "reports", "approvals", "review"):
                         add_file(f"{base}/{rel}", f, MAX_LOG_BYTES if top == "logs" else MAX_SMALL_BYTES)
         readme = ("FromStunToKill debug bundle\n"
-                  f"created {time.strftime('%Y-%m-%d %H:%M:%S')} local, machine {platform.node()}\n"
+                  f"created {time.strftime('%Y-%m-%d %H:%M:%S')} local, machine {platform.node()}, "
+                  f"build {RUNNING.text()}\n"
                   "Text files only (home folder shown as ~, user name as <user>); no media. Long tool logs are cut to "
                   "their last part.\n\nFiles:\n" + "\n".join(f"  {a}" for a in listing)
                   + ("\n\nNot included:\n" + "\n".join(f"  {s}" for s in skipped) if skipped else ""))

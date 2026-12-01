@@ -46,6 +46,8 @@ class MachineStatus:
     medians: dict[str, float] = field(default_factory=dict)   # stage → median seconds on this machine
     mine: bool = False
     stale: bool = False
+    build: dict = field(default_factory=dict)                # {"checkpoint": "CP102", "commit": "..."} ({} = older app)
+    awaiting: list[dict] = field(default_factory=list)        # [{"episode": .., "review": .., "title": ..}] waiting for a person
 
     @property
     def state(self) -> str:
@@ -123,10 +125,17 @@ def status_path(devices_dir: Path, device: str) -> Path:
 
 
 def publish(devices_dir: Path, *, device: str, machine: str, os_name: str, running: list[Job], queued: list[Job],
-            medians: dict[str, float]) -> dict[str, Any]:
-    """Write this machine's status into its own device folder (never a peer's)."""
+            medians: dict[str, float], awaiting: list[dict] | None = None,
+            volumes: list[str] | None = None) -> dict[str, Any]:
+    """Write this machine's status into its own device folder (never a peer's). ``awaiting``: reviews on this machine
+    that wait for a person (shown on the other machines, so a review waiting here is seen from there)."""
+    from fstk.build import RUNNING
+
     doc = {"schema": SCHEMA, "device": device, "machine": machine, "os": os_name, "updated_utc": utc_now_iso(),
+           "build": RUNNING.to_dict(),
+           "volumes": sorted(volumes or []),        # shared volumes this machine reaches (media hand-off)
            "running": [vars(j) for j in running], "queued": [vars(j) for j in queued],
+           "awaiting": [{k: str(a.get(k) or "") for k in ("episode", "review", "title")} for a in awaiting or []],
            "medians": {k: round(float(v), 1) for k, v in sorted(medians.items())}}
     atomic_write_json(status_path(devices_dir, device), doc)
     return doc
@@ -155,6 +164,9 @@ def read_all(devices_dir: Path, *, me: str, now: datetime | None = None) -> list
                 queued=[Job(**_job(j)) for j in d.get("queued") or []],
                 medians={str(k): float(v) for k, v in (d.get("medians") or {}).items()},
                 mine=folder.name == me,
+                build=dict(d.get("build") or {}) if isinstance(d.get("build"), dict) else {},
+                awaiting=[{k: str(a.get(k) or "") for k in ("episode", "review", "title")}
+                          for a in d.get("awaiting") or [] if isinstance(a, dict)],
                 stale=updated is None or now - updated > timedelta(seconds=STALE_S)))
     return out
 

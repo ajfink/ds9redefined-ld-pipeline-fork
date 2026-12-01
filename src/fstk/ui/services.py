@@ -129,11 +129,37 @@ class Services:
             raise FstkError(self.shared_problem)
         return tree.adopt(EpisodeId.parse(str(episode)), source=source, actor=actor, fork=fork)
 
-    def handoff(self, episode: str | EpisodeId, *, to: str, actor: str, note: str = "") -> dict:
+    def handoff(self, episode: str | EpisodeId, *, to: str, actor: str, note: str = "",
+                send_media: bool = False) -> dict:
         tree = self.shared_tree()
         if tree is None:
             raise FstkError(self.shared_problem)
-        return tree.handoff(EpisodeId.parse(str(episode)), to=to, actor=actor, note=note)
+        return tree.handoff(EpisodeId.parse(str(episode)), to=to, actor=actor, note=note, send_media=send_media)
+
+    def media_gib(self, episode: str | EpisodeId) -> float:
+        """GiB of the episode's media present on this machine (artifacts and captures): what a hand-off could send."""
+        tree = self.shared_tree()
+        if tree is None:
+            return 0.0
+        rows = tree.media_inventory(EpisodeId.parse(str(episode)))
+        return sum(int(r.get("bytes") or 0) for r in rows if r.get("present")) / 2**30
+
+    def stage_media(self, episode: str | EpisodeId, *, progress=None, cancel=None) -> dict:
+        tree = self.shared_tree()
+        if tree is None:
+            raise FstkError(self.shared_problem)
+        return tree.stage_media(EpisodeId.parse(str(episode)), progress=progress, cancel=cancel)
+
+    def bring_media(self, episode: str | EpisodeId, *, progress=None, cancel=None) -> dict:
+        tree = self.shared_tree()
+        if tree is None:
+            raise FstkError(self.shared_problem)
+        return tree.bring_media(EpisodeId.parse(str(episode)), progress=progress, cancel=cancel)
+
+    def was_adopted(self, episode: str | EpisodeId) -> bool:
+        from fstk.workspace.shared import ADOPTED_MARKER
+
+        return (self.profile.episode_state_dir(EpisodeId.parse(str(episode))) / ADOPTED_MARKER).is_file()
 
     def frozen_reason(self, episode: str | EpisodeId) -> str | None:
         from fstk.workspace.shared import frozen_reason
@@ -188,9 +214,22 @@ class Services:
         resume = self.resumable_job(episode, plan)
         if resume is not None:
             return resume
+        self.record_lossless_choice(episode)
         path = ws.state_dir / "plans" / f"{plan['job']}.plan.json"
         atomic_write_json(path, plan)
         return path
+
+    def record_lossless_choice(self, episode: str | EpisodeId, *, actor: str = "app") -> bool:
+        """A new intake starts: the episode takes the app's lossless-intermediate setting as it is now, and keeps it
+        whatever the setting becomes later, until its next intake starts."""
+        want = bool(self.app_prefs().get("lossless_intermediate"))
+        ws = self.workspace(episode)
+        if ws.store.load().get("mode.lossless_intermediate") is want:
+            return want
+        with ws.store.transaction(by=actor, reason="intake started: lossless intermediate "
+                                                   + ("on" if want else "off") + " (the app's setting now)") as m:
+            m.set("mode.lossless_intermediate", want, by=actor, note="taken from the app setting when intake started")
+        return want
 
     def write_delivery_plan(self, episode: str | EpisodeId) -> Path:
         """Everything after intake (``workflow.plans.delivery_plan``)."""
@@ -823,6 +862,60 @@ class Services:
         return json.loads(found[-1].read_text(encoding="utf-8")) if found else None
 
     # ---------------------------------------------------------------- queue
+    def space_forecast(self):
+        """Does the waiting queue fit on its drives? (``workspace.forecast.Forecast``; measured figures only)."""
+        from fstk.workflow.plans import delivery_plan
+        from fstk.workflow.queue import QUEUED
+        from fstk.workspace.forecast import Need, download_need, forecast
+        from fstk.workspace.space import SpaceLedger
+
+        needs, unknown = [], []
+        intake_waiting: set[str] = set()
+        for it in list(self.queue_store().items):
+            if it.status not in (QUEUED, "held"):
+                continue
+            label = f"{it.episode.split(':')[-1]} {it.kind}"
+            try:
+                ep = EpisodeId.parse(it.episode)
+                m = self.workspace(ep).store.load()
+            except (FstkError, OSError, ValueError):
+                unknown.append(label)
+                continue
+            sources = m.doc.get("sources") or {}
+            if it.kind == "intake":
+                intake_waiting.add(it.episode)
+                size = (sources.get("catalog") or {}).get("selected_bytes")
+                if not sources.get("archive_item"):
+                    continue                                   # local captures: nothing to download
+                if not size:
+                    unknown.append(label)
+                    continue
+                folder = self.profile.episode_downloads(ep, sources)
+                needs.append(Need(label, folder, download_need(int(size), folder)))
+            elif it.kind in ("delivery", "reencode"):
+                if it.episode in intake_waiting:
+                    unknown.append(label)                      # its master size is measured by that intake
+                    continue
+                try:
+                    plan = delivery_plan(m)
+                except FstkError:
+                    unknown.append(label)
+                    continue
+                for step in plan["steps"]:
+                    gib = (step.get("params") or {}).get("planned_gib")
+                    if not gib:
+                        continue
+                    if step["stage"] == "stack-render" and (it.kind == "reencode" or m.artifact("stack_master")):
+                        continue                               # the master is already there
+                    root = "prores" if step["stage"] == "stack-render" else "out"
+                    needs.append(Need(f"{label} ({step['id']})", self.profile.root(root, ep), float(gib)))
+        ledger = SpaceLedger.for_profile(self.profile)
+        try:
+            reservations = ledger.reservations()
+        except (FstkError, OSError):
+            reservations = []
+        return forecast(needs, unknown, reserve_gib=self.profile.limits.min_free_gb, reservations=reservations)
+
     def queue_store(self):
         from fstk.workflow.queue import QueueStore
 
@@ -890,7 +983,8 @@ class Services:
 
     # ---------------------------------------------------------------- settings
     APP_PREFS: ClassVar[dict[str, Any]] = {"operator": "", "notifications": True, "catalog_refresh_days": 30, "log_level": "INFO",
-                 "priority": "below_normal", "progress_columns": {}, "pane_sizes": {}}
+                 "priority": "below_normal", "progress_columns": {}, "pane_sizes": {},
+                 "restart_when_idle": False, "lossless_intermediate": False}
 
     def app_prefs(self) -> dict[str, Any]:
         return {**self.APP_PREFS, **(self.profile.ui or {})}
@@ -1292,10 +1386,55 @@ class Services:
         medians = {stage: t.median(stage) for stage in t.data if t.median(stage)}
         try:
             machines.publish(tree.devices, device=tree.device, machine=self.profile.machine, os_name=self.profile.os,
-                             running=running, queued=queued, medians=medians)
+                             running=running, queued=queued, medians=medians, awaiting=self.awaiting_here(),
+                             volumes=list(self.profile.volumes))
         except OSError:
             return False
         return True
+
+    def overview_rows(self) -> list:
+        """The overview board: this machine's episodes (from their own job states) and every peer's published
+        episodes (``workspace.overview.Row``), sorted by episode, this machine first."""
+        from fstk.ui.step_help import step_name
+        from fstk.workspace.overview import row
+
+        rows = []
+        for ep in self.episodes():
+            jobs = []
+            with contextlib.suppress(OSError, ValueError, FstkError):
+                for job in self.jobs(ep):
+                    with contextlib.suppress(OSError, ValueError):
+                        st = self.job_state(ep, job)
+                        jobs.append({"job": job, "steps": {sid: s.get("status") for sid, s in
+                                                           (st.get("steps") or {}).items()}})
+            title = ""
+            with contextlib.suppress(OSError, ValueError, FstkError):
+                title = str(self.workspace(ep).store.load().title or "")
+            waiting = []
+            with contextlib.suppress(OSError, ValueError, FstkError):
+                waiting = [step_name(p.stage) for p in self.pending_reviews(ep)]
+            state = "handed off" if self.frozen_reason(ep) else ""
+            rows.append(row(ep.canonical, title, self.profile.machine, jobs, mine=True, waiting=waiting, state=state))
+        with contextlib.suppress(OSError, ValueError, FstkError):
+            for canonical, presences in self.all_presence().items():
+                for p in presences:
+                    if p.mine:
+                        continue
+                    waiting = [str(w).split("/")[-1] for w in p.detail.get("awaiting_reviews") or []]
+                    rows.append(row(canonical, p.title or "", str(p.detail.get("machine") or p.device),
+                                    list(p.detail.get("jobs") or []), mine=False, waiting=waiting, state=p.state))
+        return sorted(rows, key=lambda r: (r.episode, not r.mine, r.machine))
+
+    def awaiting_here(self) -> list[dict]:
+        """Every review on this machine that waits for a person: [{"episode", "review", "title"}]."""
+        from fstk.ui.step_help import step_name
+
+        out = []
+        for ep in self.episodes():
+            with contextlib.suppress(FstkError, OSError, ValueError):
+                for p in self.pending_reviews(ep):
+                    out.append({"episode": ep.canonical, "review": p.review, "title": step_name(p.stage)})
+        return out
 
     def machines(self) -> list:
         """Every machine's last status, this one first (``workspace.machines.MachineStatus``)."""

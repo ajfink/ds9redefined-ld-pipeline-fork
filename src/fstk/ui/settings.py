@@ -421,6 +421,12 @@ class SettingsDialog(QDialog):
             "operator": "Your name, recorded with every review and decision. Blank uses user@computer.",
             "notifications": "Show a desktop notification when a step needs you, a step fails, or a run ends.",
             "catalog_days": "How old the Archive catalog may get before fstk offers to refresh it.",
+            "restart_idle": "A sync put a newer version in the app's folder: restart into it as soon as nothing runs "
+                            "here (the queue carries on after the restart). Off: the banner offers it instead.",
+            "lossless": "Video quality renders the finished picture once to a lossless FFV1 file, and the encode reads "
+                        "that file instead of running the picture chain a second time. Roughly halves the video "
+                        "time; needs about 30 GB more per episode while it is in use. Each episode keeps the choice "
+                        "it had when its intake started: changing this affects episodes whose intake starts later.",
             "use_suggested": "Move the working folder to the drive suggested above. Only the setting changes; "
                              "nothing is copied or deleted.",
             "reserve": "Free space that must stay on a drive after a step's planned writes. A step that would "
@@ -452,6 +458,12 @@ class SettingsDialog(QDialog):
         self.catalog_days.setSuffix(" days")
         self.catalog_days.setValue(int(prefs["catalog_refresh_days"]))
         form.addRow("Re-check the Archive catalog after:", self.catalog_days)
+        self.restart_idle = QCheckBox("When a newer version arrives, restart by itself once the work here is done")
+        self.restart_idle.setChecked(bool(prefs["restart_when_idle"]))
+        form.addRow("Updates:", self.restart_idle)
+        self.lossless = QCheckBox("Render the finished picture once to a lossless file that the encode reads")
+        self.lossless.setChecked(bool(prefs["lossless_intermediate"]))
+        form.addRow("Lossless intermediate:", self.lossless)
         return w
 
     def _folders(self) -> QWidget:
@@ -680,6 +692,8 @@ class SettingsDialog(QDialog):
                 self.services.save_app_prefs({"operator": self.operator.text().strip(),
                                               "notifications": self.notifications.isChecked(),
                                               "catalog_refresh_days": self.catalog_days.value(),
+                                              "restart_when_idle": self.restart_idle.isChecked(),
+                                              "lossless_intermediate": self.lossless.isChecked(),
                                               "log_level": self.log_level.currentData(),
                                               "priority": self.priority.currentData()})
                 if abs(self.reserve.value() - self.services.profile.limits.min_free_gb) > 1e-9:

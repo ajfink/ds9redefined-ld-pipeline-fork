@@ -22,6 +22,7 @@ from pathlib import Path
 from fstk.config.profile import KNOWN_TOOLS, SCHEMA, Profile, current_os, default_profile_path
 from fstk.core.errors import ConfigError
 from fstk.core.timeutil import utc_now_iso
+from fstk.install import kit as kit_mod
 from fstk.install import orc as orc_install
 from fstk.install import providers
 from fstk.install.discover import TOOL_ORDER, Found, discover, tools_dir
@@ -205,6 +206,31 @@ def _pick_ffmpeg(found: list[Found], run_text: Callable[[list[str]], str], conso
     return first
 
 
+def _kit(profile: Profile, env) -> Path | None:
+    """This platform's install kit, if one is reachable (``fstk.install.kit``)."""
+    app_root = Path(env.get("FSTK_APP_ROOT")) if env.get("FSTK_APP_ROOT") else Path(__file__).resolve().parents[3]
+    return kit_mod.for_platform(kit_mod.kit_roots(app_root=app_root, shared_root=profile.shared_root, env=env))
+
+
+def _usable_kit_copy(found: list[Found], kit: Path | None, system, env, home, run_text) -> list[Found]:
+    """A tool found in the kit: copied to this machine's tools folder and kept only if it runs here."""
+    if kit is None:
+        return found
+    out = []
+    for f in found:
+        if f.how != "install kit":
+            out.append(f)
+            continue
+        try:
+            local = kit_mod.localise(Path(f.path), kit / "tools", tools_dir(system, env, home))
+            if not run_text([str(local), "-version" if "7z" not in local.name else "i"]).strip():
+                continue                                 # does not run on this machine: not self-contained here
+        except Exception:
+            continue
+        out.append(Found(f.name, str(local), "install kit"))
+    return out
+
+
 def _shared_tool_dirs(profile: Profile) -> list[Path]:
     """Folders the owner may keep shared tools in, so every machine can use the same programs."""
     root = profile.shared_root
@@ -217,6 +243,10 @@ def _tools(console: Console, profile: Profile, *, system, env, home, run, run_te
     found_manager = providers.find_manager(system, env) if install else None
     manager, manager_program = found_manager if found_manager else (None, None)
     extra_dirs = _shared_tool_dirs(profile)
+    kit = _kit(profile, env)
+    first_dirs = kit_mod.tool_dirs(kit)
+    if kit is not None:
+        say(f"\nInstall kit: {kit} (its tools are preferred, so every machine of this kind runs the same build)")
     say("\nTools:")
     for name in TOOL_ORDER:
         spec = KNOWN_TOOLS[name]
@@ -229,11 +259,13 @@ def _tools(console: Console, profile: Profile, *, system, env, home, run, run_te
             continue
         elif configured:
             say(f"  changed  {label}: {configured} is gone; looking again")
-        found = discover(name, system=system, env=env, home=home, venv_bin=venv_bin, extra_dirs=extra_dirs)
+        found = discover(name, system=system, env=env, home=home, venv_bin=venv_bin, extra_dirs=extra_dirs,
+                         first_dirs=first_dirs)
+        found = _usable_kit_copy(found, kit, system, env, home, run_text)
         if not found and install:
             found = _try_install(console, name, system, env, home, venv_bin, manager, run,
                                  profile=profile, program=manager_program, extra_dirs=extra_dirs,
-                                 orc_installer=orc_installer)
+                                 orc_installer=orc_installer, kit=kit)
         choice = _choose(console, name, found, run_text, sibling_of=profile.tools.get("ffmpeg"))
         if choice is None:
             choice = _ask_path(console, name, label, spec["required"], system)
@@ -250,11 +282,14 @@ def _tools(console: Console, profile: Profile, *, system, env, home, run, run_te
 
 def _try_install(console: Console, name: str, system: str, env, home: Path, venv_bin, manager, run, *,
                  profile: Profile, program: str | None = None, extra_dirs=(),
-                 orc_installer: Callable | None = None) -> list[Found]:
+                 orc_installer: Callable | None = None, kit: Path | None = None) -> list[Found]:
     def look() -> list[Found]:
         return discover(name, system=system, env=env, home=home, venv_bin=venv_bin, extra_dirs=extra_dirs)
 
     if name == "orc":
+        local = kit_mod.orc_installer(kit)
+        if local is not None and orc_installer is None:
+            orc_installer = _kit_orc_installer(*local)
         return _try_install_orc(console, system, env, home, run, look, orc_installer)
     cmd = providers.install_command(name, manager, program)
     if cmd:
@@ -270,6 +305,32 @@ def _try_install(console: Console, name: str, system: str, env, home: Path, venv
     if name not in ("vspipe", "ffprobe"):
         console.say("  " + providers.guidance(name, system))
     return []
+
+
+def _kit_orc_installer(file: Path, sha: str) -> Callable:
+    """Install Decode-Orc from the kit's installer (no download), after checking its recorded SHA-256."""
+    def install(console, *, system, env, home, run) -> bool:
+        import tempfile
+
+        digest = kit_mod.sha256_file(file)
+        if sha and digest != sha:
+            console.say(f"  The kit's Decode-Orc installer does not match its recorded SHA-256; not used ({file}).")
+            return orc_install.install_orc(console, system=system, env=env, home=home, run=run)
+        console.say(f"  Installing Decode-Orc from the install kit: {file.name} (SHA-256 {digest})")
+        work = Path(tempfile.mkdtemp(prefix="fstk-orc-"))
+        try:
+            if system == "windows":
+                orc_install.install_windows(file, env=env, work=work, say=console.say, run=run,
+                                            fetch_file=lambda url, dest: orc_install.download(url, dest, env))
+            elif system == "macos":
+                orc_install.install_macos(file, home=home, work=work, say=console.say, run=run)
+            else:
+                orc_install.install_linux(file, env=env, home=home, say=console.say, run=run)
+        except (orc_install.OrcInstallError, OSError) as exc:
+            console.say(f"  Decode-Orc could not be installed from the kit: {exc}.")
+            return False
+        return True
+    return install
 
 
 def _try_install_orc(console: Console, system: str, env, home: Path, run, look, orc_installer) -> list[Found]:

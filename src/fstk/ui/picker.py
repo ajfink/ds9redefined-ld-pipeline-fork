@@ -96,6 +96,8 @@ class EpisodePicker(QDialog):
         self.dl_default.clicked.connect(lambda: self.set_download_base(""))
         self.dl_default_path = default_dl
         self.begin = False                                    # True: the caller starts intake once this closes
+        self.begin_list: list = []                            # the episodes whose intake to start (list order)
+        self.bring_after = False                              # adopted with media to bring over
         self.begin_btn = QPushButton("Begin download")
         self.begin_btn.setEnabled(False)
         self.begin_btn.clicked.connect(self.begin_download)
@@ -221,14 +223,8 @@ class EpisodePicker(QDialog):
 
     # ---------------------------------------------------------------- special extended episode (linked pair)
     def set_extended(self, on: bool) -> None:
-        mode = QAbstractItemView.SelectionMode.ExtendedSelection if on else QAbstractItemView.SelectionMode.SingleSelection
-        self.tree.setSelectionMode(mode)
+        self.tree.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.create_btn.setText("Create linked pair" if on else "Create workspace")
-        if not on:
-            current = self.tree.currentItem()
-            self.tree.clearSelection()
-            if current is not None:
-                current.setSelected(True)
         self.selection_changed()
 
     def pair_selection(self) -> list:
@@ -248,8 +244,16 @@ class EpisodePicker(QDialog):
             return str(exc)
         return ""
 
+    def startable_selection(self) -> list:
+        """The selected episodes that "Begin download" can start (selectable, or already a workspace), in list order."""
+        return [d for d in self.pair_selection() if d[0].selectable or d[1].state == "workspace"]
+
     def selection_changed(self) -> None:
         if not self.extended.isChecked():
+            n = len(self.startable_selection())
+            self.begin_btn.setEnabled(n > 0)
+            self.begin_btn.setText(f"Begin download ({n})" if n > 1 else "Begin download")
+            self.update_download_label()
             return
         problem = self.pair_problem()
         self.create_btn.setEnabled(not problem)
@@ -277,7 +281,8 @@ class EpisodePicker(QDialog):
         data = item.data(0, ROLE_ENTRY) if item is not None else None
         self.create_btn.setEnabled(bool(data and data[0].selectable and data[1].state != "workspace"))
         self.open_btn.setEnabled(bool(data and data[1].state == "workspace"))
-        self.begin_btn.setEnabled(bool(data and (data[0].selectable or data[1].state == "workspace")))
+        n = len(self.startable_selection())
+        self.begin_btn.setEnabled(n > 0 or bool(data and (data[0].selectable or data[1].state == "workspace")))
         self.adopt_btn.setEnabled(False)
         if not data:
             self.detail.setPlainText("Select an episode.")
@@ -346,11 +351,42 @@ class EpisodePicker(QDialog):
         self.accept()
 
     def begin_download(self) -> None:
-        """Create (or open) the workspace for the selection, and ask the caller to start its intake."""
+        """Create (or open) the workspace of each selected episode, and ask the caller to start their intakes
+        (``begin_list``, in list order). One episode: as before; several: each gets its own workspace and intake."""
+        many = [] if self.extended.isChecked() else self.startable_selection()
+        if len(many) > 1:
+            self.begin_several(many)
+            return
         self.begin = True
         self.accept_selection()
         if self.chosen is None:                               # cancelled or refused: nothing to begin
             self.begin = False
+        else:
+            self.begin_list = [self.chosen]
+
+    def begin_several(self, chosen: list) -> None:
+        started, problems = [], []
+        for e, st in chosen:
+            try:
+                if st.state == "workspace":
+                    started.append(e.episode_id)
+                    continue
+                existing = "error"
+                ep = self.services.existing_for_catalog(e)
+                if ep is not None:
+                    existing = self.ask_existing(ep)
+                    if not existing:
+                        continue
+                started.append(self.services.create_from_catalog(e, actor=self.actor, existing=existing,
+                                                                  downloads_base=self.dl_base))
+            except FstkError as exc:
+                problems.append(f"{e.series}:{e.code}: {exc}")
+        if problems:
+            QMessageBox.warning(self, "Some episodes were not started", "\n".join(problems))
+        if not started:
+            return
+        self.begin, self.begin_list, self.chosen = True, started, started[0]
+        self.accept()
 
     # ------------------------------------------------------------ download folder
     def choose_download_folder(self) -> None:
@@ -383,8 +419,13 @@ class EpisodePicker(QDialog):
             need = (f", the two parts need {sum((e.selected_bytes or 0) for e, _ in pair) / 1024 ** 3:.1f} GiB"
                     if pair else "")
         else:
+            many = self.startable_selection()
             data = self.selected()
-            need = f", this episode needs {(data[0].selected_bytes or 0) / 1024 ** 3:.1f} GiB" if data else ""
+            if len(many) > 1:
+                need = (f", the {len(many)} selected episodes need "
+                        f"{sum((e.selected_bytes or 0) for e, _ in many) / 1024 ** 3:.1f} GiB")
+            else:
+                need = f", this episode needs {(data[0].selected_bytes or 0) / 1024 ** 3:.1f} GiB" if data else ""
         kind = "this episode only" if self.dl_base else "the app's folder"
         self.dl_label.setText(f"Download to: {where} ({kind}; {free}{need})")
 
@@ -419,12 +460,13 @@ class EpisodePicker(QDialog):
         except FstkError as exc:
             QMessageBox.warning(self, "Cannot adopt", str(exc))
             return
-        missing = [r for r in report["media"] if r["status"] != "present"]
-        if missing or report["unmapped_tokens"]:
-            text = "\n".join(f"{r['artifact']}: {r['status']} — {r['local_path']}" for r in missing)
-            if report["unmapped_tokens"]:
-                text += "\nPaths this machine profile cannot place: " + ", ".join(report["unmapped_tokens"])
-            QMessageBox.information(self, "Adopted — media to bring over", text)
+        missing = [r for r in report["media"] if r["status"] != "present" and r.get("sender_had_it")]
+        if report["unmapped_tokens"]:
+            QMessageBox.information(self, "Adopted — paths to check", "Paths this machine profile cannot place: "
+                                    + ", ".join(report["unmapped_tokens"]))
+        # the media the sender had and this machine lacks are brought over by the window (Episode › Bring the
+        # media over), from the shared folder or a shared disk, each file checked
+        self.bring_after = bool(missing)
         self.chosen = e.episode_id
         self.accept()
 

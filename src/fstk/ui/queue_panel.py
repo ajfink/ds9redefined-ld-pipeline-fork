@@ -80,8 +80,9 @@ class AddSeveralDialog(QDialog):
 
 
 class QueuePanel(QWidget):
-    def __init__(self, runner, *, current_episode, episodes, notify=None, sleep=None, parent=None):
+    def __init__(self, runner, *, current_episode, episodes, notify=None, sleep=None, forecast=None, parent=None):
         super().__init__(parent)
+        self.forecast = forecast                # () -> workspace.forecast.Forecast (None: not shown)
         self.runner, self.store = runner, runner.store
         self.current_episode, self.all_episodes = current_episode, episodes
         self.notify, self.sleep = notify, sleep
@@ -130,6 +131,14 @@ class QueuePanel(QWidget):
         lay.addLayout(bar)
         self.summary = QLabel()
         lay.addWidget(self.summary)
+        self.space_line = QLabel()
+        self.space_line.setWordWrap(True)
+        self.space_line.setToolTip("What the items still waiting will write, added up per drive in queue order, "
+                                   "against the free space now (minus running work's reservations and the reserve). "
+                                   "Downloads count the catalog size minus what is on disk; a delivery counts its "
+                                   "master and encode once intake has measured the episode.")
+        lay.addWidget(self.space_line)
+        self._space_key = None
 
         self.table = QTableWidget(0, len(COLUMNS))
         self.table.setHorizontalHeaderLabels(COLUMNS)
@@ -246,10 +255,32 @@ class QueuePanel(QWidget):
         if heavy:
             parts.append(f"heavy job: {heavy}")
         self.summary.setText(" · ".join(parts))
+        self._refresh_space(items)
         self.start_button.setText("Stop queue" if self.runner.running and not other else "Start queue")
         self.start_button.setToolTip("Start nothing new; running items carry on" if self.runner.running
                                      else self.start_button.toolTip())
         self._update_buttons()
+
+    def _refresh_space(self, items) -> None:
+        """Recompute the space forecast when the waiting items change (and once a minute: downloads grow)."""
+        import time
+
+        if self.forecast is None:
+            self.space_line.setVisible(False)
+            return
+        key = (tuple((i.id, i.status) for i in items), int(time.monotonic() // 60))
+        if key == self._space_key:
+            return
+        self._space_key = key
+        try:
+            fc = self.forecast()
+        except Exception:
+            self.space_line.setVisible(False)
+            return
+        text = fc.line()
+        self.space_line.setVisible(bool(text))
+        self.space_line.setText(text)
+        self.space_line.setStyleSheet("color: #c62828;" if fc.short else "")
 
     def _update_buttons(self) -> None:
         it = self._selected()

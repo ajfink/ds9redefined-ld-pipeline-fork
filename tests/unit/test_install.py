@@ -757,3 +757,26 @@ def _no_real_downloads(monkeypatch):
     for module in (orc_inst,):
         monkeypatch.setattr(module, "fetch_json", refuse)
         monkeypatch.setattr(module, "download", refuse)
+
+
+def test_setup_prefers_the_install_kit_and_runs_a_local_copy(tmp_path):
+    """P2: a kit's FFmpeg beats the machine's own, is copied to this machine's tools folder, and is used from
+    there; a kit copy that does not run here is skipped."""
+    from fstk.install.kit import platform_tag
+
+    env, _ = _fake_machine(tmp_path)
+    kit_tools = tmp_path / "kit" / platform_tag("linux") / "tools"
+    for name in ("ffmpeg", "ffprobe"):
+        _exe(kit_tools / name / name)
+    env = {**env, "FSTK_KIT": str(tmp_path / "kit")}
+    path = tmp_path / "p" / "machine.json"
+    wiz.run_setup(wiz.Console(interactive=False, out=lambda t: None), profile_path=path, system="linux", env=env,
+                  home=tmp_path, run_text=lambda c: " libx265", install=False, doctor=_doctor_ok,
+                  venv_bin=tmp_path / "x")
+    chosen = Path(Profile.load(path).tool("ffmpeg"))
+    assert "kit" in chosen.parts and kit_tools not in chosen.parents and chosen.is_file()
+    path2 = tmp_path / "p2" / "machine.json"
+    wiz.run_setup(wiz.Console(interactive=False, out=lambda t: None), profile_path=path2, system="linux", env=env,
+                  home=tmp_path, run_text=lambda c: "" if "kit" in str(c[0]) else " libx265", install=False,
+                  doctor=_doctor_ok, venv_bin=tmp_path / "x")
+    assert "kit" not in Path(Profile.load(path2).tool("ffmpeg")).parts     # the kit's copy did not run: not used
