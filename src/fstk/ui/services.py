@@ -1535,6 +1535,20 @@ class Services:
             manifest = None
         return plan_removal(self.profile, ep, manifest)
 
+    def taken_over_by(self, episode: str | EpisodeId) -> str:
+        """The device this machine's hand-off of the episode went to, once that device has taken it over ("" while
+        not handed off, or not taken over yet). Removing the episode here is then allowed (Flex 2026-12-01)."""
+        ep = EpisodeId.parse(str(episode))
+        tree = self.shared_tree()
+        if tree is None:
+            return ""
+        with contextlib.suppress(OSError, ValueError, FstkError):
+            record = tree.handoff_record(ep)
+            to = str((record or {}).get("to") or "")
+            if to and to in tree.adopted_by(ep):
+                return to
+        return ""
+
     def remove_episode(self, episode: str | EpisodeId, scope: str | set[str] | frozenset[str],
                        actor: str = "ui", *, handed_over: bool = False) -> list[str]:
         from fstk.workspace.removal import remove_episode
@@ -1548,7 +1562,14 @@ class Services:
         if any(i.episode == str(ep) and i.status == "running" for i in store.items):
             raise FstkError(f"{ep} is running in the queue. Stop that item (Queue tab) before removing the episode. "
                             "Nothing was deleted.")
-        removed = remove_episode(self.profile, ep, scope, manifest, actor=actor, handed_over=handed_over)
+        taken = "" if handed_over else self.taken_over_by(ep)
+        removed = remove_episode(self.profile, ep, scope, manifest, actor=actor,
+                                 handed_over=handed_over or bool(taken))
+        if taken and not self.profile.episode_state_dir(ep).is_dir():   # the project went: it lives there now
+            tree = self.shared_tree()
+            with contextlib.suppress(OSError, FstkError):
+                if tree is not None:
+                    tree.mark_released(ep, {"device": taken})
         store.drop_episode(str(ep))                    # its waiting queue items would only fail now
         return removed
 

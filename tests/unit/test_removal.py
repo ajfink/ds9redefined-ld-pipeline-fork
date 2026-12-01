@@ -302,3 +302,21 @@ def test_a_file_locked_for_a_moment_is_tried_again(tmp_path, monkeypatch):
     refusals["n"] = 99
     left = removal._retry(removal._delete(tmp_path / "reports"), tmp_path / "reports", waits=(0, 0))
     assert [p for p, _ in left] == [held]
+
+
+@pytest.mark.gui
+def test_remove_dialog_says_whether_a_handed_off_episode_can_go(tmp_path, qtbot, monkeypatch):
+    from fstk.ui.remove import RemoveDialog
+
+    _prof, svc, _media, _dl = build(tmp_path)
+    monkeypatch.setattr(svc, "frozen_reason", lambda ep: "DS9:S01E20 was handed off to LEGION-1")
+    monkeypatch.setattr(svc, "taken_over_by", lambda ep: "")
+    dlg = RemoveDialog(svc, "DS9:S01E20")
+    qtbot.addWidget(dlg)
+    dlg.boxes["project"].setChecked(True)
+    assert not dlg.remove_button.isEnabled()                  # not taken over yet: it would lose what it needs
+    monkeypatch.setattr(svc, "taken_over_by", lambda ep: "LEGION-1A2B3C4D")
+    dlg = RemoveDialog(svc, "DS9:S01E20")
+    qtbot.addWidget(dlg)
+    dlg.boxes["project"].setChecked(True)
+    assert dlg.remove_button.isEnabled()

@@ -2166,3 +2166,19 @@ Three causes, all fixed:
 - **The wait did not survive a restart.** `Services.awaiting_media()` rebuilds it from the records: an episode taken over here (not forked), with media still missing per `media.json` / the adoption record, nothing run here and nothing in the queue.
 - With CP113, once the first step passes here the sender is told and frees its copy.
 - Tests: `test_ui` (Add to queue / start with an empty queue start the dispatcher; an episode queued by hand still starts the queue; retried brings, quiet, then queued), `test_shared_workspace` (`awaiting_media` until the media come).
+
+## CP116 — Stack reference shows Orc's real progress (owner, 2026-12-01)
+
+Owner (screenshot: Stack reference at 0 % after 17 min, "about 2h 57m left (rough)"): "Is there a finer-grained progress reporting metric we can add to the Stack reference stage? The percentage complete bar doesn't really measure actual completed % to 100%."
+- Before: the bar moved only between refresh passes, in steps of 1/3 (the most passes allowed), so a whole pass (≈ 35 min for five captures) sat at 0 %, and an episode needing the usual two passes never got past 67 %.
+- Orc's own progress lines during `tools refresh` are now read (`tools/orc.py`: `parse_refresh_progress`, `Orc.refresh(on_progress=)`): `[4/6] field_mapping on 'Frame Map P1':  58% Extracting VBI and signal quality data... - Frame 48256 / 83115` → one task per capture's frame map, then the alignment. A pass's share = (finished tasks + this task's percent) / tasks, never going back within a pass (Orc restarts a task's percent for its sub-phases).
+- Passes: the first reference candidate is a guess (the first capture) unless one was recorded, and Orc usually prefers another, which a second pass confirms (S02E11: L1 → P2 → P2). So with a guess, pass 1 fills the first half and pass 2 the second; with a recorded reference, one pass fills the bar. A pass reused after a stop starts the bar at its end.
+- What it is doing: "refresh pass 1 of 2 (reference candidate L1): Frame Map P1 (4 of 6) 58% — Extracting VBI and signal quality data, frame 48,256 of 83,115". Reported when the percent changes (at most every 2 s otherwise). The time-left estimate now has real progress to go on.
+- Tests: `test_stack_stages` (Orc's lines read; the bar follows them through both passes, never back within a pass; frame numbers in the message).
+
+## CP117 — A handed-off episode the target took over can be removed by hand (owner, 2026-12-01)
+
+Owner (Flex screenshot): Remove on a handed-off episode said "was handed off to LENOVO-LEGION-5 … this device no longer runs it" and removed nothing, so its 382 GB of captures could not be freed. (Flex runs CP111: CP113's automatic clean-up arrives with the update.)
+- `Services.taken_over_by(episode)`: the hand-off's target once it has taken the episode over (its adoption is published). Then Remove works on the sending machine (`remove_episode(..., handed_over=True)`), and once the project is gone its shared status says `released`, so it is never offered as a hand-off again.
+- Not taken over yet: still refused, since removing would lose what the target needs. The Remove window now says which: "Handed off to <machine>, which has taken it over: it can be removed here. Check that its media arrived there first", or in red "… has not taken it over yet …" with Remove disabled.
+- Tests: `test_shared_workspace` (refused before the takeover, removed after, status released), `test_removal` (the window's note and Remove button).

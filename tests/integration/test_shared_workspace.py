@@ -603,3 +603,24 @@ def test_an_episode_taken_over_without_its_media_is_remembered_until_they_come(p
     lt.stage_media(EP)
     mt.bring_media(EP)
     assert svc.awaiting_media() == []
+
+
+def test_a_hand_off_the_target_took_over_can_be_removed_by_hand_on_the_sender(pair):
+    """Flex 2026-12-01: Remove refused a handed-off episode ("this device no longer runs it") even after the
+    Legion had taken it over, so its 382 GB of captures could not be freed."""
+    from fstk.core.errors import FstkError
+    from fstk.ui.services import Services
+
+    pc_a, mac, folder = pair
+    master = _stacked(pc_a, folder, master_bytes=b"m" * 1000)
+    lt, mt = SharedTree(pc_a), SharedTree(mac)
+    lt.handoff(EP, to=mt.device, actor="a")
+    svc = Services(pc_a)
+    assert svc.taken_over_by(EP) == ""
+    with pytest.raises(FstkError, match="handed off"):          # not taken over yet: it would lose what it needs
+        svc.remove_episode(EP, {"project", "files"})
+    mt.adopt(EP, source=lt.device, actor="b")
+    assert svc.taken_over_by(EP) == mt.device
+    svc.remove_episode(EP, {"project", "files"})
+    assert not master.exists() and not pc_a.episode_state_dir(EP).exists()
+    assert json.loads((lt._own(EP) / "status.json").read_text())["state"] == "released"

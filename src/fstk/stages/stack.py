@@ -103,6 +103,37 @@ def _load_pass(path: Path, order: list[str], key: str) -> dict | None:
     return None
 
 
+def _pass_span(n: int, expected: int) -> tuple[float, float]:
+    """The part of the step's bar refresh pass ``n`` covers. ``expected``: 2 when the first candidate is a guess
+    (Orc usually prefers another capture, and a second pass confirms it: S02E11 L1 → P2 → P2), 1 when a reference
+    was recorded. A pass beyond that (rare: Orc changed its mind again) re-spans the bar as 1 of n passes."""
+    total = max(expected, n)
+    return (n - 1) / total, n / total
+
+
+def _pass_progress(ctx, n: int, candidate: str, expected: int):
+    """Orc's own progress through one refresh (one task per capture's frame map, then the alignment) as the
+    step's bar, within this pass's span. Never goes back within a pass (Orc restarts a task's percentage for its
+    sub-phases)."""
+    import time
+
+    lo, hi = _pass_span(n, expected)
+    seen = {"fraction": 0.0, "at": 0.0, "head": ""}
+    of = f" of {expected}" if n <= expected and expected > 1 else ""
+
+    def on_progress(p) -> None:
+        within = max(seen["fraction"], p.fraction)
+        head = f"refresh pass {n}{of} (reference candidate {candidate}): {p.node} ({p.task} of {p.tasks}) {p.percent}%"
+        now = time.monotonic()
+        if head == seen["head"] and now - seen["at"] < 2:
+            return
+        frames = f", frame {p.frame:,} of {p.frames:,}" if p.frame is not None and p.frames else ""
+        seen.update(fraction=within, at=now, head=head)
+        ctx.report(lo + (hi - lo) * within, f"{head} — {p.message.rstrip('.…')}{frames}")
+
+    return on_progress
+
+
 @register
 class StackReference(Stage):
     id = "stack-reference"
@@ -142,12 +173,13 @@ class StackReference(Stage):
         passes = []
         decision = None
         final_project_text = None
+        expected = 1 if recorded in labels else 2
         for n in range(1, MAX_REFERENCE_PASSES + 1):
             ctx.check_cancel()
             order = [first, *[c for c in labels if c != first]]
             where = sorted(labels).index(first) + 1 if first in labels else 0
-            ctx.report((n - 1) / MAX_REFERENCE_PASSES,
-                       f"[capture {where} of {len(labels)}] refresh pass {n}: reference candidate {first}")
+            lo, hi = _pass_span(n, expected)
+            ctx.report(lo, f"[capture {where} of {len(labels)}] refresh pass {n}: reference candidate {first}")
             text = build_stack_project(template, order, paths, Path(plan.data["master"]),
                                        f"{ctx.episode.code} weighted stack (pass {n})")
             project = scratch / f"pass{n}.orcprj"
@@ -155,17 +187,16 @@ class StackReference(Stage):
             key = _text_sha(text, paths)
             saved = _load_pass(scratch / f"pass{n}.result.json", order, key)
             if saved is not None and not refreshed_project.is_file():
-                ctx.report(n / MAX_REFERENCE_PASSES,
-                           f"refresh pass {n}: the saved result has no refreshed project; running it again")
+                ctx.report(lo, f"refresh pass {n}: the saved result has no refreshed project; running it again")
                 saved = None
             if saved is not None:                       # this refresh finished before an earlier run stopped
-                ctx.resume_from(n / MAX_REFERENCE_PASSES,
-                                f"refresh pass {n}: kept from the interrupted run (its saved result is reused)")
+                ctx.resume_from(hi, f"refresh pass {n}: kept from the interrupted run (its saved result is reused)")
                 decision, exit_code = saved["decision"], saved["orc_exit"]
                 refreshed_text = refreshed_project.read_text(encoding="utf-8")
             else:
                 atomic_write_bytes(project, text.encode("utf-8"))
-                refreshed = orc.refresh(project, log_name=f"orc-refresh-pass{n}", cancel=ctx.cancel)
+                refreshed = orc.refresh(project, log_name=f"orc-refresh-pass{n}", cancel=ctx.cancel,
+                                        on_progress=_pass_progress(ctx, n, first, expected))
                 decision = source_alignment_decision(refreshed.report, order)
                 exit_code = refreshed.process.returncode
                 # Orc rewrites the project with the measured frame maps and alignment map; that text is what the

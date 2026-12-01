@@ -48,6 +48,19 @@ class RemoveDialog(QDialog):
         self.resize(660, 480)
         lay = QVBoxLayout(self)
         lay.addWidget(QLabel(f"<b>Remove {episode}</b> — tick what should go:"))
+        self.blocked = ""                              # why nothing can be removed here now
+        frozen = services.frozen_reason(episode)
+        if frozen:
+            taken = services.taken_over_by(episode)
+            to = (taken or "").rsplit("-", 1)[0]
+            handed = QLabel(f"Handed off to {to}, which has taken it over: it can be removed here. Check that its "
+                            "media arrived there first (its banner said \"here and checked\")." if taken else
+                            "Handed off, and the other machine has not taken it over yet: removing it here would "
+                            "lose what it needs. Take it back first, or wait until it is taken over.")
+            handed.setWordWrap(True)
+            handed.setStyleSheet("color: gray;" if taken else "color: #b00020;")
+            lay.addWidget(handed)
+            self.blocked = "" if taken else frozen
         self.boxes: dict[str, QCheckBox] = {}
         self.notes: dict[str, QLabel] = {}
         where = {"entry": "", "project": _where(self.plan.project), "files": _where(self.plan.files),
@@ -150,7 +163,7 @@ class RemoveDialog(QDialog):
             self.total.setText(f"<b>Total to free: {gib(freed)}</b>")
         else:
             self.total.setText("No files are deleted.")
-        self.remove_button.setEnabled(bool(parts))
+        self.remove_button.setEnabled(bool(parts) and not self.blocked)
 
     # ------------------------------------------------------------------ do it
     def describe(self, parts: frozenset[str]) -> str:

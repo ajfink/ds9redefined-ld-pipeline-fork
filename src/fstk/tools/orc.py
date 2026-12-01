@@ -310,12 +310,23 @@ class Orc:
         digest = sha256_file(exe) if exe.is_file() else None
         return {"version": self.version(), "exe": exe.name, "exe_sha256": digest}
 
-    def refresh(self, project: Path, *, log_name: str = "orc-refresh", cancel=None) -> RefreshResult:
-        """Refresh analysis/maps only (never ``--process``); parse the JSON from mixed output."""
+    def refresh(self, project: Path, *, log_name: str = "orc-refresh", cancel=None,
+                on_progress=None) -> RefreshResult:
+        """Refresh analysis/maps only (never ``--process``); parse the JSON from mixed output. ``on_progress``
+        gets each of Orc's task progress lines parsed (``RefreshProgress``)."""
         texts: list[str] = []
+
+        def line_seen(stream: str, line: str) -> None:
+            if stream == "stdout":
+                return
+            texts.append(line)
+            if on_progress is not None:
+                step = parse_refresh_progress(line)
+                if step is not None:
+                    on_progress(step)
+
         res = process.run([self.exe, "tools", "refresh", str(project), "--json"], capture_stdout=True,
-                          log_path=self._log(log_name), cancel=cancel,
-                          on_line=lambda s, line: texts.append(line) if s != "stdout" else None)
+                          log_path=self._log(log_name), cancel=cancel, on_line=line_seen)
         stdout = (res.stdout or b"").decode("utf-8", errors="replace")
         report = parse_refresh_report([stdout, "\n".join(texts)])
         return RefreshResult(report, res)
@@ -344,3 +355,38 @@ class Orc:
         return process.run([self.exe, str(project), "--process", "--log-file", str(orc_log),
                             "--log-out", "both"], log_path=self._log(log_name), on_line=on_line,
                            cancel=cancel)
+
+
+@dataclass(frozen=True)
+class RefreshProgress:
+    """One of Orc's progress lines during ``tools refresh``, e.g.
+    ``[4/6] field_mapping on 'Frame Map P1':  58% Extracting VBI and signal quality data... - Frame 48256 / 83115``."""
+    task: int                 # 4
+    tasks: int                # 6
+    kind: str                 # field_mapping
+    node: str                 # Frame Map P1
+    percent: int              # 58
+    message: str              # Extracting VBI and signal quality data...
+    frame: int | None = None  # 48256
+    frames: int | None = None  # 83115
+
+    @property
+    def fraction(self) -> float:
+        """Share of the whole refresh: finished tasks plus this one's percentage."""
+        return min(1.0, max(0.0, (self.task - 1 + min(self.percent, 100) / 100) / max(self.tasks, 1)))
+
+
+_REFRESH_PROGRESS = re.compile(r"\[(\d+)/(\d+)\]\s+(\w+) on '([^']*)':\s*(\d+)%\s*(.*?)\s*$")
+_REFRESH_FRAME = re.compile(r"^(.*?)\s*-\s*Frame\s+(\d+)\s*/\s*(\d+)\s*$")
+
+
+def parse_refresh_progress(line: str) -> RefreshProgress | None:
+    m = _REFRESH_PROGRESS.search(line)
+    if not m:
+        return None
+    task, tasks, kind, node, pct, msg = m.groups()
+    frame = frames = None
+    f = _REFRESH_FRAME.match(msg)
+    if f:
+        msg, frame, frames = f.group(1), int(f.group(2)), int(f.group(3))
+    return RefreshProgress(int(task), int(tasks), kind, node, int(pct), msg.strip(), frame, frames)

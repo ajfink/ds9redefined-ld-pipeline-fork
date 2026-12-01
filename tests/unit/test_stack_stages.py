@@ -47,9 +47,22 @@ class FakeOrc:
         self.preferred, self.coverage, self.flip_flop, self.render_frames = preferred, coverage, flip_flop, render_frames
         self.refreshes = 0
 
-    def refresh(self, project, *, log_name="", cancel=None):
+    def refresh(self, project, *, log_name="", cancel=None, on_progress=None):
         self.refreshes += 1
         order = project_source_labels(project)
+        if on_progress is not None:                # Orc's own lines: one task per frame map, then the alignment
+            from fstk.tools.orc import parse_refresh_progress
+
+            tasks = len(order) + 1
+            for k, label in enumerate(order, start=1):
+                for line in (f"[{k}/{tasks}] field_mapping on 'Frame Map {label}':   0% Initializing disc mapper...",
+                             f"[{k}/{tasks}] field_mapping on 'Frame Map {label}':  20% Running disc mapper...",
+                             f"[{k}/{tasks}] field_mapping on 'Frame Map {label}':   0% Initializing disc mapper "
+                             "analysis...",
+                             f"[{k}/{tasks}] field_mapping on 'Frame Map {label}':  58% Extracting VBI and signal "
+                             "quality data... - Frame 48256 / 83115"):
+                    on_progress(parse_refresh_progress(line))
+            on_progress(parse_refresh_progress(f"[{tasks}/{tasks}] source_alignment on 'Align':  100% done"))
         _orc_rewrites(project, order, sum(self.coverage))
         pref = order[1] if self.flip_flop else self.preferred
         stats = {"sourceCount": len(order), "suggestedReference": order.index(pref) + 1,
@@ -532,3 +545,32 @@ def test_an_unfinished_master_from_a_stopped_render_is_moved_aside_and_rendered_
     aside = master.with_name("S01E20-stack-master.previous-attempt.mkv")
     assert aside.read_bytes() == b"cut off" and master.read_bytes() != b"cut off"
     assert ws.store.load().artifact("stack_master")["name"] == master.name
+
+
+def test_orc_refresh_progress_lines_are_read():
+    from fstk.tools.orc import parse_refresh_progress
+
+    p = parse_refresh_progress("[orc-cli] [4/6] field_mapping on 'Frame Map P1':  58% Extracting VBI and signal "
+                               "quality data... - Frame 48256 / 83115")
+    assert (p.task, p.tasks, p.node, p.percent, p.frame, p.frames) == (4, 6, "Frame Map P1", 58, 48256, 83115)
+    assert p.message == "Extracting VBI and signal quality data..." and abs(p.fraction - (3.58 / 6)) < 1e-9
+    assert parse_refresh_progress("[orc-cli] [2026-12-01 12:26:14.780] [core] [info] tbc_source: …") is None
+
+
+def test_the_reference_bar_follows_orcs_own_progress_through_both_passes(env):
+    """Owner 2026-12-01: the Stack reference bar sat at 0% for the whole first refresh (half an hour). It now
+    follows Orc's progress lines: pass 1 fills the first half (a second pass usually confirms Orc's pick), pass 2
+    the rest; never back within a pass; frame numbers in the message."""
+    prof, _ws, ledger = env
+    events = []
+    plan = {"schema": PLAN_SCHEMA, "episode": str(EP), "job": "ref-progress", "steps": [REF]}
+    state = Engine(prof, plan, actor="op", ledger=ledger, events=events.append,
+                   tool_overrides={"orc": FakeOrc(preferred="P6")}).run()
+    assert state["steps"]["ref"]["status"] == "passed"
+    seen = [(e["fraction"], e["message"]) for e in events if e.get("kind") == "progress" and e.get("step") == "ref"
+            and "Frame Map" in e.get("message", "")]
+    p1 = [f for f, m in seen if m.startswith("refresh pass 1 of 2")]
+    p2 = [f for f, m in seen if m.startswith("refresh pass 2 of 2")]
+    assert p1 and p2 and p1 == sorted(p1) and p2 == sorted(p2)
+    assert 0 < max(p1) <= 0.5 <= min(p2) < max(p2) <= 1.0
+    assert any("frame 48,256 of 83,115" in m for _f, m in seen)
