@@ -480,6 +480,21 @@ def cmd_episode_create(args) -> int:
     return 0
 
 
+def cmd_episode_comb_test(args) -> int:
+    """Compare NTSC comb-filter settings on short windows of the episode's own stack (needs its captures)."""
+    from fstk.ui.services import Services
+
+    svc = Services(_profile(args))
+    rep = svc.comb_test(args.episode, starts=args.at or None,
+                        progress=lambda k, what: print(f"[{k:4.0%}] {what}", flush=True))
+    lines = [f"comb-filter test of {rep['episode']}: suggested {rep['suggested']}"]
+    for name, score in sorted(rep["scores"].items(), key=lambda kv: kv[1]):
+        lines.append(f"  {name:12} score {score}")
+    lines.append(f"report: {rep['html']}")
+    _print(args, rep, "\n".join(lines))
+    return 0
+
+
 def cmd_episode_dvd(args) -> int:
     """Record the episode's DVD reference (a file, found under dvd_root, or none)."""
     from fstk.core.identity import EpisodeId
@@ -683,6 +698,12 @@ def build_parser() -> argparse.ArgumentParser:
     g2.add_argument("--find", action="store_true")
     g2.add_argument("--none", action="store_true")
     ed.set_defaults(func=cmd_episode_dvd)
+    ect = epi.add_parser("comb-test", help="compare NTSC comb-filter settings on short windows of the episode's stack")
+    ect.add_argument("episode")
+    ect.add_argument("--at", type=int, action="append", metavar="FRAME",
+                     help="start of a 120-frame window (0-based stack frame); repeat for more (default: 20/50/80 %%)")
+    ect.add_argument("--json", action="store_true")
+    ect.set_defaults(func=cmd_episode_comb_test)
 
     sh = sub.add_parser("share", help="shared multi-machine workspace (ADR 0002)").add_subparsers(
         dest="sub", required=True)

@@ -745,6 +745,57 @@ class Services:
                  len(done.left))
         return done
 
+    # ---------------------------------------------------------------- comb-filter test
+    def comb_test_ready(self, episode: str | EpisodeId) -> str:
+        """"" when the comb-filter test can run on this episode here, else why not."""
+        from fstk.workspace.capture_release import capture_names
+
+        try:
+            ws = self.workspace(episode)
+            m = ws.store.load()
+        except (FstkError, OSError) as exc:
+            return str(exc)
+        if self.frozen_reason(episode):
+            return "it is handed off to another machine"
+        spec = m.artifact("stack_project")
+        if not spec or not m.is_set("stack.frames"):
+            return "its stack project is not made yet (intake's stack reference makes it)"
+        project = Path(spec["path"]) if "path" in spec else self.profile.root(spec["root"], ws.episode) / spec["name"]
+        if not project.is_file():
+            return f"its stack project is not on this machine ({project})"
+        try:
+            folder = self.profile.episode_downloads(ws.episode, m.doc.get("sources") or {})
+        except (FstkError, OSError, ValueError) as exc:
+            return f"this machine has no folder for its captures ({exc})"
+        tbcs = [n for n in capture_names(m) if n.lower().endswith(".tbc")]
+        missing = [n for n in tbcs if not (folder / n).is_file()]
+        if not tbcs or missing:
+            return ("its captures are not on this machine" + (" (they were deleted after the stack)"
+                                                              if m.doc.get("sources", {}).get("captures_released") else ""))
+        return ""
+
+    def comb_test(self, episode: str | EpisodeId, *, starts: list[int] | None = None, progress=None, cancel=None):
+        """Render a few short windows of the episode's stack with each comb-filter setting and compare them
+        (``quality.comb_test``). Returns the report; its folder holds ``report.html``."""
+        from fstk.quality import comb_test
+        from fstk.tools.ffmpeg import FFmpeg
+        from fstk.tools.orc import Orc
+
+        why = self.comb_test_ready(episode)
+        if why:
+            raise FstkError(f"the comb-filter test cannot run on {episode}: {why}")
+        ws = self.workspace(episode)
+        m = ws.store.load()
+        spec = m.artifact("stack_project")
+        project = Path(spec["path"]) if "path" in spec else self.profile.root(spec["root"], ws.episode) / spec["name"]
+        out = comb_test.report_dir(self.profile, ws.episode)
+        logs = out / "logs"
+        logs.mkdir(parents=True, exist_ok=True)
+        report = comb_test.run(self.profile, ws.episode, m, project, orc=Orc(self.profile.tool("orc"), log_dir=logs),
+                               ff=FFmpeg.from_profile(self.profile, log_dir=logs), out_dir=out, starts=starts,
+                               progress=progress, cancel=cancel)
+        return {**report, "folder": str(out), "html": str(out / "report.html")}
+
     # ---------------------------------------------------------------- EFM capture review
     def _ctx(self, episode: str | EpisodeId, actor: str = "ui"):
         from fstk.stages.base import StageContext
