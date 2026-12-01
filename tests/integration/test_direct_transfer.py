@@ -214,3 +214,21 @@ def test_mtx_bring_prefers_a_shared_disk_over_the_network(tmp_path):
 
     out = mtx.bring([row], transfer=None, decode=lambda t: str(src), remote=NoNetwork())
     assert out[0]["status"] == "present" and out[0]["how"].startswith("directly from ")
+
+
+def test_the_server_says_which_files_it_is_sending_while_it_sends_them(serving, monkeypatch):
+    """The close warning and "Restart when idle" need to know a peer is fetching from this machine."""
+    pc, mac, folder, tree, server = serving
+    monkeypatch.setattr(direct, "CHUNK", 64 * 1024)
+    _stack(pc, size=32 * 2**20)                  # more than the socket buffers hold: the server is mid-send
+    tree.handoff(EP, to=SharedTree(mac).device, actor="a", send_media=True, via="direct")
+    mt = SharedTree(mac)
+    mt.adopt(EP, source=tree.device, actor="b")
+    seen = []
+
+    def progress(done, total, name):
+        seen.extend(server.sending())
+
+    mt.bring_media(EP, progress=progress)
+    assert any(s["name"] == "master.mkv" and s["what"] == "sending" and s["peer"] == "127.0.0.1" for s in seen)
+    assert server.sending() == []                                # nothing left once done

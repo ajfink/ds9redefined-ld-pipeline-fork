@@ -1072,6 +1072,27 @@ class MainWindow(QMainWindow):
         queue_busy = getattr(self, "queue_runner", None) is not None and self.queue_runner.busy()
         return self.thread is not None or queue_busy
 
+    def transfers_here(self) -> list[str]:
+        """Files being copied by this app right now, one line each: a hand-off's media being brought over or sent
+        into the shared folder, and files another machine is fetching from this one (a direct hand-off)."""
+        lines = []
+        for episode, p in list((getattr(self, "_media_progress", None) or {}).items()):
+            way = "bringing over" if p.get("how") == "bring" else "sending"
+            total = int(p.get("total") or 0)
+            size = f" ({int(p.get('done') or 0) / 2**30:,.1f} of {total / 2**30:,.1f} GiB)" if total else ""
+            lines.append(f"{way} {episode}'s media{size}")
+        with contextlib.suppress(Exception):
+            for s in self.services.media_server_sending():
+                total = int(s.get("total") or 0)
+                size = f" ({int(s.get('done') or 0) / 2**30:,.1f} of {total / 2**30:,.1f} GiB)" if total else ""
+                verb = "checking" if s.get("what") == "checking" else "sending"
+                lines.append(f"{verb} {s.get('name')} for another machine ({s.get('peer')}){size}")
+        return lines
+
+    def busy_or_moving(self) -> bool:
+        """Work runs here, or files are being transferred: "Restart when idle" waits for both."""
+        return self.busy_here() or bool(self.transfers_here())
+
     def check_code_updated(self) -> bool:
         """The app's files changed since it started (a sync): parts loaded later would mix old and new code.
         Offer a restart now (nothing running) or once the queue is idle (the queue carries on after a restart)."""
@@ -1083,7 +1104,7 @@ class MainWindow(QMainWindow):
         self.code_watch.stop()
         newer = f"A newer version ({now.text()})" if now.key != RUNNING.key else "A newer version"
         self.append_log(f"the app's folder now holds {now.text()} (this window runs {RUNNING.text()}); restart to use it")
-        busy = self.busy_here()
+        busy = self.busy_or_moving()
         text = (f"{newer} of FromStunToKill is in the app's folder; this window runs {RUNNING.text()}. "
                 + ("Restart once the work here is done: finished steps are kept and the queue carries on."
                    if busy else "Restart to use it."))
@@ -1096,7 +1117,7 @@ class MainWindow(QMainWindow):
     def restart_when_idle(self) -> None:
         """Restart as soon as nothing runs here: the queue stops taking new work only at the end of each item, so
         this waits for the running item (or window run) to finish, then restarts; the queue resumes after."""
-        if not self.busy_here():
+        if not self.busy_or_moving():
             self.restart_app()
             return
         if getattr(self, "_idle_watch", None) is None:
@@ -1107,9 +1128,10 @@ class MainWindow(QMainWindow):
         if getattr(self, "queue_runner", None) is not None:
             with contextlib.suppress(Exception):
                 self.queue_runner.pause_new()           # nothing new starts; the running item finishes
-        self.append_log("will restart when the running work here has finished")
-        self.set_banner("Will restart with the new version once the running work has finished (the queue carries on "
-                        "after the restart).", "info", [("Don't restart", self.cancel_restart_when_idle)], kind="needs")
+        self.append_log("will restart when the running work and file transfers here have finished")
+        self.set_banner("Will restart with the new version once the running work and any file transfers have finished "
+                        "(the queue carries on after the restart).", "info",
+                        [("Don't restart", self.cancel_restart_when_idle)], kind="needs")
 
     def cancel_restart_when_idle(self) -> None:
         if getattr(self, "_idle_watch", None) is not None:
@@ -1120,7 +1142,7 @@ class MainWindow(QMainWindow):
         self.set_banner("Not restarting. Restart the app yourself to use the new version.", "info")
 
     def _restart_if_idle(self) -> None:
-        if not self.busy_here():
+        if not self.busy_or_moving():               # a file transfer would be cut off (owner 2026-12-01)
             self._idle_watch.stop()
             self.restart_app()
 
@@ -1310,9 +1332,10 @@ class MainWindow(QMainWindow):
             LOG.warning("media server not started: %s", exc)
             self.append_log(f"the media of handed-off episodes are not offered: {exc}", "warn")
 
-    def move_media(self, how: str, episode: str) -> None:
+    def move_media(self, how: str, episode: str, *, quiet: bool = False) -> None:
         """Send ("send": copy into the shared folder) or bring ("bring": copy out, verify) an episode's media in
-        the background, with progress in the banner and the log."""
+        the background, with progress in the banner and the log. ``quiet``: an automatic retry of a bring; it only
+        speaks up when something came over or everything is here."""
         import threading
 
         from PySide6.QtCore import QObject
@@ -1325,17 +1348,29 @@ class MainWindow(QMainWindow):
         if getattr(self, "_media_jobs", None) is None:
             self._media_jobs = {}
         if episode in self._media_jobs:
-            QMessageBox.information(self, "Already copying", f"{episode}'s media are already being copied.")
+            if not quiet:
+                QMessageBox.information(self, "Already copying", f"{episode}'s media are already being copied.")
             return
+        if getattr(self, "_bring_tries", None) is None:
+            self._bring_tries = {}
+        import time as _time
+
+        self._bring_tries[episode] = _time.monotonic()
         bridge = Bridge(self)
         cancel = threading.Event()
         verb = "Sending" if how == "send" else "Bringing over"
         state = {"last": 0.0}
+        if getattr(self, "_media_progress", None) is None:
+            self._media_progress = {}
+        moved = self._media_progress[episode] = {"how": how, "done": 0, "total": 0, "t0": None, "done0": 0}
 
         def progress(done: int, total: int, name: str) -> None:
             import time
 
             now = time.monotonic()
+            if moved["t0"] is None:                  # rate from here on (a resumed copy starts part-way)
+                moved["t0"], moved["done0"] = now, done
+            moved.update(done=done, total=total, now=now)
             if now - state["last"] >= 2 or done >= total:
                 state["last"] = now
                 bridge.step.emit(f"{verb} {episode}'s media: {done / 2**30:,.1f} of {total / 2**30:,.1f} GiB ({name})")
@@ -1350,8 +1385,13 @@ class MainWindow(QMainWindow):
 
         def finished(result) -> None:
             self._media_jobs.pop(episode, None)
+            self._media_progress.pop(episode, None)
             bridge.deleteLater()
+            self.publish_machine_status()            # the other machines see it end now, not a minute later
             if isinstance(result, Exception):
+                if quiet:                                # an automatic retry: tried again in a few minutes
+                    LOG.info("bring %s: %s", episode, result)
+                    return
                 self.append_log(f"{verb.lower()} {episode}'s media stopped: {result}")
                 self.set_banner(f"{verb} {episode}'s media stopped: {result}", "warn",
                                 [("Try again", lambda: self.move_media(how, episode))])
@@ -1367,6 +1407,16 @@ class MainWindow(QMainWindow):
                 text = (f"{episode}'s media are here and checked." if not left else
                         f"{episode}: {len(left)} media file(s) still missing — "
                         + "; ".join(f"{r['artifact']}: {r.get('how') or r.get('status')}" for r in left[:4]))
+                counts = getattr(self, "_missing_counts", None)
+                if counts is None:
+                    counts = self._missing_counts = {}
+                before = counts.get(episode)
+                counts[episode] = len(left)
+                if quiet and left and before == len(left):       # an automatic retry that brought nothing new
+                    LOG.info("bring %s: still %d missing", episode, len(left))
+                    if self.episode == episode:
+                        self.show_episode(episode)
+                    return
             self.append_log(text)
             self.set_banner(text, "info" if how == "send" or "still missing" not in text else "warn",
                             [] if how == "send" or "still missing" not in text
@@ -1374,7 +1424,8 @@ class MainWindow(QMainWindow):
             waiting = getattr(self, "_queue_after_bring", None) or set()
             if how == "bring" and episode in waiting:
                 if "still missing" in text:
-                    self.append_log(f"{episode}: its remaining work is queued once the missing media are here")
+                    self.append_log(f"{episode}: its remaining work is queued once the missing media are here "
+                                    "(this machine tries again every few minutes)")
                 else:
                     waiting.discard(episode)
                     self._queue_next_run(episode)
@@ -1385,7 +1436,9 @@ class MainWindow(QMainWindow):
         bridge.done.connect(finished)
         self._media_jobs[episode] = cancel
         threading.Thread(target=work, name=f"media-{how}", daemon=True).start()
-        self.set_banner(f"{verb} {episode}'s media…", "info", [("Stop", cancel.set)])
+        if not quiet:                                 # a retry shows up once something comes over
+            self.set_banner(f"{verb} {episode}'s media…", "info", [("Stop", cancel.set)])
+        self.publish_machine_status()                # shown as receiving / sending on every machine right away
 
     def bring_media(self) -> None:
         """Episode › Bring the media over: for an episode adopted from another machine."""
@@ -1967,6 +2020,9 @@ class MainWindow(QMainWindow):
             return
         if waiting and runner.running:
             self._resume_queue()
+        elif runner.running:                            # shown as running: work added later must start too
+            with contextlib.suppress(FstkError):
+                runner.start()
 
     def machine_jobs(self) -> tuple[list, list]:
         """(running, waiting) work of this machine for its shared status: the window's own run and the queue's."""
@@ -1998,7 +2054,37 @@ class MainWindow(QMainWindow):
                     running.append(Job(it.episode, it.kind, step, when, "queue"))
                 elif it.status in (QUEUED, HELD):
                     queued.append(Job(it.episode, it.kind, "", "", "queue"))
-        return running, queued
+        moving, after = self._media_transfer_jobs()
+        return moving + running, queued + after
+
+    def _media_transfer_jobs(self) -> tuple[list, list]:
+        """A hand-off's media being copied, for the machine status: (transfers, runs that join the queue once
+        their media are here). Shown as "receiving" / "sending" on every machine (owner 2026-12-01)."""
+        import time
+        from datetime import UTC, datetime, timedelta
+
+        from fstk.workspace.machines import RECEIVING, SENDING, Job
+
+        moving, after = [], []
+        waiting = getattr(self, "_queue_after_bring", None) or set()
+        for episode, p in list((getattr(self, "_media_progress", None) or {}).items()):
+            done, total = int(p.get("done") or 0), int(p.get("total") or 0)
+            step = f"{done / 2**30:,.1f} of {total / 2**30:,.1f} GiB" if total else "starting"
+            if p.get("how") == "bring" and episode in waiting:
+                step += "; then joins the queue"
+            eta = ""
+            t0 = p.get("t0")
+            if t0 is not None and total > done:
+                elapsed, copied = time.monotonic() - t0, done - int(p.get("done0") or 0)
+                if elapsed >= 10 and copied > 0:
+                    eta = (datetime.now(UTC) + timedelta(seconds=(total - done) * elapsed / copied)).isoformat()
+            moving.append(Job(episode, RECEIVING if p.get("how") == "bring" else SENDING, step, eta, "window"))
+        for episode in sorted(waiting):
+            kind = "remaining work"
+            with contextlib.suppress(Exception):
+                kind = "delivery" if self.services.intake_done(episode) else "intake"
+            after.append(Job(episode, kind, "after its media arrive", "", "handoff"))
+        return moving, after
 
     def _open_from_overview(self, canonical: str) -> None:
         self.select_episode(canonical)
@@ -2012,6 +2098,37 @@ class MainWindow(QMainWindow):
         load_async(self.services.machines, self._peers_loaded, self)
         load_async(self.services.incoming_handoffs, self._incoming_loaded, self)
         load_async(self.services.declined_handoffs, self._declines_loaded, self)
+        load_async(self.services.completed_handoffs, self._completed_loaded, self)
+        if not getattr(self, "_after_bring_seeded", False):        # kept across a restart: read from the records
+            self._after_bring_seeded = True
+            load_async(self.services.awaiting_media, self._awaiting_media_loaded, self)
+        else:
+            self._retry_brings()
+
+    def _awaiting_media_loaded(self, episodes) -> None:
+        if episodes:
+            waiting = getattr(self, "_queue_after_bring", None)
+            if waiting is None:
+                waiting = self._queue_after_bring = set()
+            waiting.update(episodes)
+            self.append_log("waiting for the media of " + ", ".join(sorted(episodes))
+                            + " to come over; their work joins the queue then")
+        self._retry_brings()
+
+    BRING_RETRY_S: ClassVar[int] = 120
+
+    def _retry_brings(self) -> None:
+        """A taken-over episode whose media were not all there yet (the sender still copying, or not reachable):
+        bring them again every few minutes until they are all here; then its work joins the queue."""
+        import time
+
+        tries = getattr(self, "_bring_tries", None) or {}
+        jobs = getattr(self, "_media_jobs", None) or {}
+        for episode in sorted(getattr(self, "_queue_after_bring", None) or set()):
+            if episode in jobs or time.monotonic() - tries.get(episode, -1e9) < self.BRING_RETRY_S:
+                continue
+            LOG.info("bring %s: trying again", episode)
+            self.move_media("bring", episode, quiet=True)
 
     # ---------------------------------------------------------------- hand-offs addressed to this machine
     def _handoff_key(self, item: dict) -> tuple:
@@ -2118,6 +2235,10 @@ class MainWindow(QMainWindow):
             blocker = self.services.run_blocker(episode)
             if blocker:
                 self.append_log(f"{episode}: not queued again — {blocker}")
+                if "in the queue" in blocker:            # added by hand meanwhile: make sure the queue runs it
+                    with contextlib.suppress(FstkError):
+                        self.queue_runner.start()
+                    self.queue_panel.refresh()
                 return None
             writer = self.services.write_delivery_plan if kind == "delivery" else self.services.write_intake_plan
             self.services.enqueue_plan(writer(episode))
@@ -2151,6 +2272,93 @@ class MainWindow(QMainWindow):
             self.notify("Hand-off declined", text)
             self.set_banner(text + " It is still handed off here.", "warn",
                             [("Take it back", lambda *_, e=d["episode"]: self._take_back(e))])
+
+    # ---------------------------------------------------------------- a finished hand-off (owner 2026-12-01)
+    def confirm_handoff(self, episode: str, step: str) -> None:
+        """Receiver: a step of a taken-over episode passed here. Once its media are all here and checked, the
+        sender is told (once), and it frees its copy."""
+        from fstk.ui.machines_view import load_async
+
+        told = getattr(self, "_receipts", None)
+        if told is None:
+            told = self._receipts = set()
+        if episode in told:
+            return
+        try:
+            if not self.services.was_adopted(episode):
+                return
+        except (FstkError, OSError, ValueError):
+            return
+        told.add(episode)
+
+        def work():
+            try:
+                return self.services.confirm_handoff_received(episode, step=step, actor=self.actor)
+            except Exception as exc:              # reported, never silent
+                return None, str(exc)
+
+        def done(result) -> None:
+            doc, why = result if isinstance(result, tuple) else (None, "")
+            if doc:
+                source = str(doc.get("from") or "").rsplit("-", 1)[0]
+                self.append_log(f"{episode}: told {source} the hand-off is complete (media here and checked, "
+                                f"{step} passed here); {source} removes its copy")
+            elif why:
+                told.discard(episode)            # asked again at the next step
+                self.append_log(f"{episode}: the sending machine keeps its copy for now: {why}", "warn")
+
+        load_async(work, done, self)
+
+    def _completed_loaded(self, items) -> None:
+        """Sender: the target confirmed a hand-off: remove the episode here and free its files, then say so."""
+        from fstk.ui.machines_view import load_async
+
+        busy = getattr(self, "_finishing", None)
+        if busy is None:
+            busy = self._finishing = set()
+        for it in items or []:
+            episode = it["episode"]
+            if episode in busy:
+                continue
+            busy.add(episode)                      # once per session; a failed removal is retried from its banner
+
+            def work(e=episode):
+                try:
+                    return self.services.finish_handoff(e, actor=self.actor)
+                except Exception as exc:          # reported, never silent
+                    return exc
+
+            load_async(work, lambda result, e=episode: self._handoff_finished(e, result), self)
+
+    def _handoff_finished(self, episode: str, result) -> None:
+        if isinstance(result, Exception):
+            text = f"{episode} is running on the other machine, but its copy here could not be removed: {result}"
+            self.append_log(text, "warn")
+            self.set_banner(text, "warn", [("Try again", lambda *_, e=episode: self._retry_finish(e))])
+            return
+        from fstk.workspace.machines import short_name
+
+        to = short_name(str(result.get("to") or ""))
+        text = (f"{episode} is complete on {to}: its media arrived there checked and its work is running. Removed "
+                f"here, {result.get('bytes', 0) / 2**30:,.1f} GiB freed.")
+        if result.get("kept"):
+            text += " Kept: " + "; ".join(result["kept"])
+        self.append_log(text)
+        self.notify("Hand-off complete", f"{episode} runs on {to}; removed here")
+        if self.episode == episode and self.thread is None:
+            self.tracker = None
+            self.progress_panel.set_tracker(None)
+            self.progress_panel.set_runs([], None)
+        self.refresh()
+        if not self.episodes.count():
+            self.title.setText("No episode selected")
+            self.details.set_rows([])
+        self.set_banner(text, "good")
+        self.publish_machine_status()
+
+    def _retry_finish(self, episode: str) -> None:
+        (getattr(self, "_finishing", None) or set()).discard(episode)
+        self.check_peers()
 
     def _take_back(self, episode: str) -> None:
         try:
@@ -2208,7 +2416,28 @@ class MainWindow(QMainWindow):
         threading.Thread(target=work, name="machine-status", daemon=True).start()
 
     def closeEvent(self, event) -> None:
-        """Closing mid-run stops it cleanly: tools are ended, unfinished files removed, state saved."""
+        """Closing mid-run stops it cleanly: tools are ended, unfinished files removed, state saved. File
+        transfers in progress are named first, with the choice not to close (owner 2026-12-01)."""
+        moving = self.transfers_here()
+        if moving:
+            box = QMessageBox(self)
+            box.setIcon(QMessageBox.Warning)
+            box.setWindowTitle("Files are being transferred")
+            box.setText("Files are being transferred:\n\n" + "\n".join(f"• {m}" for m in moving[:6])
+                        + ("\n…" if len(moving) > 6 else "")
+                        + "\n\nClosing the app stops these transfers. What was copied is kept and the copy picks "
+                        "up from there next time, but the other machine waits until this app is open again.")
+            keep = box.addButton("Keep the app open", QMessageBox.RejectRole)
+            close = box.addButton("Close anyway", QMessageBox.AcceptRole)
+            box.setDefaultButton(keep)
+            box.exec()
+            if box.clickedButton() is not close:
+                LOG.info("action close: kept open for %d transfer(s)", len(moving))
+                event.ignore()
+                return
+            LOG.info("action close: closing with %d transfer(s) in progress", len(moving))
+            for cancel in list((getattr(self, "_media_jobs", None) or {}).values()):
+                cancel.set()
         if getattr(self, "pack_thread", None) is not None:   # an opening pack being made: stop its DVD read
             self.pack_cancel.set()
             self.pack_thread.quit()
@@ -2664,6 +2893,8 @@ class MainWindow(QMainWindow):
             self.progress_panel.update_final_file()
         if kind == "step-passed" and event.get("step") == "stack-render" and ep:
             QTimer.singleShot(0, lambda e=ep: self.offer_release_captures(e))
+        if kind == "step-passed" and ep:
+            self.confirm_handoff(ep, str(event.get("step") or ""))
         name = self._name_of(event.get("step"))
         short = ep.split(":")[-1]
         if kind == "step-awaiting-review":

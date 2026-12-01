@@ -207,3 +207,49 @@ def test_restart_starts_the_new_copy_only_after_this_one_let_go(tmp_path, qtbot,
                         lambda *a, **k: seen.append(w.queue_runner._runner_lock is None) or True)
     w.restart_app()
     assert seen == [True]                                   # started after the queue-runner lock was released
+
+
+def test_closing_during_a_file_transfer_warns_and_can_stay_open(tmp_path, qtbot, monkeypatch):
+    """Owner 2026-12-01: closing while files are being transferred warns, with the choice not to close."""
+    import threading
+
+    from fstk.ui import app as app_mod
+
+    svc, _plan, MainWindow, _ep = _window(tmp_path, qtbot)
+    w = MainWindow(svc, actor="op")
+    qtbot.addWidget(w)
+    cancel = threading.Event()
+    w._media_jobs = {"DS9:S02E12": cancel}
+    w._media_progress = {"DS9:S02E12": {"how": "bring", "done": 19 * 2**30, "total": 382 * 2**30}}
+    monkeypatch.setattr(svc, "media_server_sending",
+                        lambda: [{"name": "x-L1.tbc", "peer": "10.0.0.5", "done": 0, "total": 2**30, "what": "sending"}])
+    assert w.transfers_here() == ["bringing over DS9:S02E12's media (19.0 of 382.0 GiB)",
+                                  "sending x-L1.tbc for another machine (10.0.0.5) (0.0 of 1.0 GiB)"]
+    texts, choice = [], {"button": "Keep the app open"}
+
+    def exec_(box):
+        texts.append(box.text())
+        box.clickedButton = lambda: next(b for b in box.buttons() if b.text() == choice["button"])
+        return 0
+
+    monkeypatch.setattr(app_mod.QMessageBox, "exec", exec_)
+    assert w.close() is False and not cancel.is_set()               # kept open
+    assert "bringing over DS9:S02E12's media" in texts[0]
+    choice["button"] = "Close anyway"
+    assert w.close() is True and cancel.is_set()                   # the copy stops; its part is kept for next time
+
+
+def test_restart_when_idle_waits_for_file_transfers(tmp_path, qtbot, monkeypatch):
+    svc, _plan, MainWindow, _ep = _window(tmp_path, qtbot)
+    w = MainWindow(svc, actor="op")
+    qtbot.addWidget(w)
+    restarted = []
+    monkeypatch.setattr(w, "restart_app", lambda: restarted.append(True))
+    w._media_progress = {"DS9:S02E12": {"how": "bring", "done": 1, "total": 2}}
+    w.restart_when_idle()
+    assert restarted == [] and w._idle_watch.isActive()
+    w._restart_if_idle()
+    assert restarted == []                                         # still copying
+    w._media_progress = {}
+    w._restart_if_idle()
+    assert restarted == [True] and not w._idle_watch.isActive()

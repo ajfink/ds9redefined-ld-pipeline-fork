@@ -24,6 +24,9 @@ SCHEMA = "fstk-machine-status-v1"
 FILE = "machine.json"
 EVERY_S = 60              # how often a running app writes its status
 STALE_S = 5 * 60          # older than this: "not heard from since …"
+RECEIVING = "receiving hand-off"   # Job.kind while a hand-off's media are brought over to this machine
+SENDING = "sending hand-off"       # Job.kind while an episode's media are copied into the shared folder
+TRANSFER_STATES = {RECEIVING: "receiving", SENDING: "sending"}
 
 
 @dataclass
@@ -32,7 +35,7 @@ class Job:
     kind: str                     # intake | delivery | reencode | a run started in the window
     step: str = ""
     eta_utc: str = ""             # when the machine expects to finish it ("" = cannot tell yet)
-    source: str = "queue"         # queue | window
+    source: str = "queue"         # queue | window | handoff (queued once its media are here)
 
 
 @dataclass
@@ -53,7 +56,11 @@ class MachineStatus:
     def state(self) -> str:
         if self.stale:
             return "not heard from"
-        return "running" if self.running else "idle"
+        if not self.running:
+            return "idle"
+        moving = {TRANSFER_STATES.get(j.kind) for j in self.running}
+        # only copying a hand-off's media: say which way; any other work → running
+        return moving.pop() if len(moving) == 1 and None not in moving else "running"
 
     @property
     def free_at(self) -> datetime | None:
@@ -80,7 +87,7 @@ class MachineStatus:
                 eta = _parse(j.eta_utc)
                 until = f" until about {local_time(eta, now)}" if eta else ""
                 parts.append(f"{j.episode} {j.kind}" + (f" ({j.step})" if j.step else "") + until)
-            text = f"{name} — running " + "; ".join(parts)
+            text = f"{name} — {self.state} " + "; ".join(parts)
         if self.queued:
             text += f"; {len(self.queued)} waiting in its queue"
         return text

@@ -971,6 +971,151 @@ def test_an_accepted_episode_with_media_to_bring_is_queued_once_they_are_here(se
     w.ask_incoming_handoff({"episode": "DS9:S01E20", "from": "FLEX-1", "handoff": {"utc": "x"}})
     qtbot.waitUntil(lambda: not (w._media_jobs or {}), timeout=5000)
     assert w.queue_runner.store.items == []                   # not without its media
+    running, queued = w.machine_jobs()                        # its run waits for the media in the machine status
+    assert running == [] and [(j.episode, j.step, j.source) for j in queued] == [
+        ("DS9:S01E20", "after its media arrive", "handoff")]
     w.move_media("bring", "DS9:S01E20")                       # Try again
+    qtbot.waitUntil(lambda: bool(w.queue_runner.store.items), timeout=5000)
+    assert [(i.episode, i.status) for i in w.queue_runner.store.items] == [("DS9:S01E20", "queued")]
+
+
+def test_the_machine_status_shows_a_hand_off_being_received(services, qtbot, monkeypatch, tmp_path):
+    """Owner 2026-12-01: while a hand-off's media come over, this machine reports "receiving" with how far it is
+    and that the run joins the queue after, published at once (not up to a minute later)."""
+    import threading
+
+    from fstk.workspace.machines import RECEIVING
+
+    w = _takeover_window(services, qtbot, monkeypatch, tmp_path)
+    gate, published = threading.Event(), []
+    monkeypatch.setattr(w, "publish_machine_status", lambda: published.append(dict(w._media_progress)))
+
+    def bring(ep, progress=None, cancel=None):
+        progress(19 * 2**30, 382 * 2**30, "DS9-S02E12-L1.tbc")
+        gate.wait(5)
+        return {"media": [{"artifact": "stack_master", "status": "present"}]}
+
+    monkeypatch.setattr(services, "bring_media", bring)
+    w._queue_after_bring = {"DS9:S01E20"}
+    w.move_media("bring", "DS9:S01E20")
+    assert published and "DS9:S01E20" in published[0]          # published when the copy starts
+    qtbot.waitUntil(lambda: (w._media_progress.get("DS9:S01E20") or {}).get("total", 0) > 0, timeout=5000)
+    running, queued = w.machine_jobs()
+    assert [(j.episode, j.kind) for j in running] == [("DS9:S01E20", RECEIVING)]
+    assert running[0].step == "19.0 of 382.0 GiB; then joins the queue"
+    assert [j.step for j in queued] == ["after its media arrive"]
+    gate.set()
+    qtbot.waitUntil(lambda: not w._media_jobs, timeout=5000)
+    assert w.machine_jobs()[0] == [] and published[-1] == {}   # and again when it ends
+
+
+def test_a_step_passed_on_a_taken_over_episode_tells_the_sender_once(services, qtbot, monkeypatch):
+    """Owner 2026-12-01: once the receiving machine has the media checked and works on the episode, the sender is
+    told (and frees its copy)."""
+    from fstk.ui.app import MainWindow
+
+    w = MainWindow(services, actor="op")
+    qtbot.addWidget(w)
+    calls, answers = [], [(None, "not every file the sender had is here and checked (stack_master: missing)"),
+                          ({"from": "FLEX-1A2B3C4D", "media": []}, "")]
+    monkeypatch.setattr(services, "was_adopted", lambda ep: True)
+    monkeypatch.setattr(services, "confirm_handoff_received",
+                        lambda ep, step, actor: calls.append((ep, step)) or answers.pop(0))
+    w.confirm_handoff("DS9:S01E20", "video-quality")
+    qtbot.waitUntil(lambda: "keeps its copy for now" in w.log.toPlainText(), timeout=5000)
+    w.confirm_handoff("DS9:S01E20", "encode")                     # asked again at the next step
+    qtbot.waitUntil(lambda: "told FLEX the hand-off is complete" in w.log.toPlainText(), timeout=5000)
+    w.confirm_handoff("DS9:S01E20", "qc-report")                  # told once
+    assert calls == [("DS9:S01E20", "video-quality"), ("DS9:S01E20", "encode")]
+
+
+def test_a_confirmed_hand_off_is_removed_on_the_sender_and_said(services, qtbot, monkeypatch):
+    from fstk.ui.app import MainWindow
+
+    w = MainWindow(services, actor="op")
+    qtbot.addWidget(w)
+    monkeypatch.setattr(w, "notify", lambda *a: None)
+    monkeypatch.setattr(w, "publish_machine_status", lambda: None)
+    done = []
+    monkeypatch.setattr(services, "finish_handoff", lambda ep, actor: done.append(ep) or {
+        "episode": ep, "to": "Lenovo-Legion-5", "removed": ["x"], "kept": [], "bytes": 382 * 2**30})
+    item = {"episode": "DS9:S01E20", "to": "LEGION-1", "receipt": {}}
+    w._completed_loaded([item])
+    qtbot.waitUntil(lambda: "complete on Lenovo-Legion-5" in w.banner.label.text(), timeout=5000)
+    assert "382.0 GiB freed" in w.banner.label.text()
+    w._completed_loaded([item])                                   # once
+    assert done == ["DS9:S01E20"]
+
+
+def test_a_removal_that_fails_on_the_sender_offers_try_again(services, qtbot, monkeypatch):
+    from fstk.core.errors import FstkError
+    from fstk.ui.app import MainWindow
+
+    w = MainWindow(services, actor="op")
+    qtbot.addWidget(w)
+    tries = []
+
+    def finish(ep, actor):
+        tries.append(ep)
+        raise FstkError("1 file(s) could not be deleted")
+
+    monkeypatch.setattr(services, "finish_handoff", finish)
+    monkeypatch.setattr(w, "check_peers", lambda: w._completed_loaded([{"episode": "DS9:S01E20", "to": "L"}]))
+    w._completed_loaded([{"episode": "DS9:S01E20", "to": "L"}])
+    qtbot.waitUntil(lambda: "could not be removed" in w.banner.label.text(), timeout=5000)
+    buttons = [w.banner.buttons.itemAt(i).widget() for i in range(w.banner.buttons.count())]
+    next(b for b in buttons if b.text() == "Try again").click()
+    qtbot.waitUntil(lambda: len(tries) == 2, timeout=5000)
+
+
+def test_work_added_by_hand_to_a_queue_shown_as_running_starts(services, qtbot, monkeypatch, tmp_path):
+    """Legion 2026-12-01: the Queue tab said "Queue running · 0 running · 4 waiting" and nothing started: the
+    queue was saved as running, but this window's dispatcher had never started (the queue was empty at start)."""
+    from fstk.ui.app import MainWindow
+
+    w = MainWindow(services, actor="op")
+    qtbot.addWidget(w)
+    started = []
+    monkeypatch.setattr(w.queue_runner, "start", lambda: started.append(True))
+    store = w.queue_runner.store
+    store.running = True
+    store.save()
+    w.queue_panel.add("DS9:S01E20", ("intake",))
+    assert started == [True]
+    w._adopt_queue()                                     # at start, with nothing waiting: the dispatcher runs too
+    assert started == [True, True]
+
+
+def test_an_episode_already_queued_by_hand_still_gets_the_queue_going(services, qtbot, monkeypatch, tmp_path):
+    w = _takeover_window(services, qtbot, monkeypatch, tmp_path)
+    started = []
+    monkeypatch.setattr(w.queue_runner, "start", lambda: started.append(True))
+    monkeypatch.setattr(services, "run_blocker", lambda ep: f"{ep} is already in the queue: intake, waiting its turn")
+    assert w._queue_next_run("DS9:S01E20") is None
+    assert started == [True]
+
+
+def test_media_not_there_yet_are_brought_again_until_they_are_then_queued(services, qtbot, monkeypatch, tmp_path):
+    """Legion 2026-12-01: S02E11's captures were not in the shared folder yet (Flex still copying); the bring
+    stopped and nothing tried again. Now it is tried again every few minutes, quietly, also after a restart."""
+    w = _takeover_window(services, qtbot, monkeypatch, tmp_path)
+    monkeypatch.setattr(services, "awaiting_media", lambda: ["DS9:S01E20"])
+    missing = {"artifact": "capture:L1:tbc", "status": "missing", "sender_had_it": True,
+               "how": "not in the shared folder yet"}
+    answers = [{"media": [missing]}, {"media": [missing]}, {"media": [{**missing, "status": "present"}]}]
+    monkeypatch.setattr(services, "bring_media", lambda ep, progress=None, cancel=None: answers.pop(0))
+    for name in ("machines", "incoming_handoffs", "declined_handoffs", "completed_handoffs"):
+        monkeypatch.setattr(services, name, lambda: [])
+    w.check_peers()                                        # seeded from the records, brought at once
+    qtbot.waitUntil(lambda: len(answers) == 2 and not w._media_jobs, timeout=5000)
+    assert "still missing" in w.log.toPlainText() and w.queue_runner.store.items == []
+    w.check_peers()                                        # too soon: not again yet
+    assert len(answers) == 2
+    w._bring_tries["DS9:S01E20"] -= w.BRING_RETRY_S
+    w.check_peers()
+    qtbot.waitUntil(lambda: len(answers) == 1 and not w._media_jobs, timeout=5000)
+    assert w.log.toPlainText().count("still missing") == 1     # a retry that brought nothing says nothing
+    w._bring_tries["DS9:S01E20"] -= w.BRING_RETRY_S
+    w.check_peers()
     qtbot.waitUntil(lambda: bool(w.queue_runner.store.items), timeout=5000)
     assert [(i.episode, i.status) for i in w.queue_runner.store.items] == [("DS9:S01E20", "queued")]

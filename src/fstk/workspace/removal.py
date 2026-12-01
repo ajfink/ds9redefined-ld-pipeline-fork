@@ -304,17 +304,19 @@ def _left_behind(failed: list[tuple[Path, OSError]]) -> str:
     return "; ".join(shown) + more
 
 
-def remove_episode(profile, episode: EpisodeId, scope, manifest=None, *, actor: str = "ui") -> list[str]:
+def remove_episode(profile, episode: EpisodeId, scope, manifest=None, *, actor: str = "ui",
+                   handed_over: bool = False) -> list[str]:
     """Do the removal of ``scope`` (a set of ``PARTS``, or an older scope name). Returns what was removed. Raises
     FstkError (before deleting anything) if a path fails its safety check. The project record goes last so a
-    half-finished removal can be retried."""
+    half-finished removal can be retried. ``handed_over``: the sender's copy of a hand-off the target confirmed
+    (``Services.finish_handoff``), the one removal allowed while the episode is handed off."""
     from fstk.workspace.shared import frozen_reason
 
     parts = parts_of(scope)
     if not parts:
         raise FstkError("nothing was chosen to remove")
     plan = plan_removal(profile, episode, manifest)
-    reason = frozen_reason(profile, episode)
+    reason = None if handed_over else frozen_reason(profile, episode)
     if reason:
         raise FstkError(reason)
     busy = running_jobs(profile, episode)

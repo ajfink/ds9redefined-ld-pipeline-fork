@@ -35,6 +35,24 @@ def test_status_round_trip_and_stale_machines(tmp_path):
     assert mac.describe().startswith("Andrews-MacBook-Pro-2 — not heard from since")
 
 
+def test_a_machine_copying_hand_off_media_says_receiving_or_sending(tmp_path):
+    """Owner 2026-12-01: the Legion showed "idle" while it brought over a hand-off's media and had its run waiting
+    to join the queue."""
+    devices = tmp_path / "devices"
+    mc.publish(devices, device="LEGION-2", machine="Lenovo-Legion-5", os_name="windows",
+               running=[mc.Job("DS9:S02E12", mc.RECEIVING, "19.0 of 382.2 GiB; then joins the queue", "", "window")],
+               queued=[mc.Job("DS9:S02E12", "delivery", "after its media arrive", "", "handoff")], medians={})
+    mc.publish(devices, device="FLEX-1", machine="LenovoFlex", os_name="windows",
+               running=[mc.Job("DS9:S02E13", mc.SENDING, "1.0 of 2.0 GiB"),
+                        mc.Job("DS9:S02E07", "delivery", "encode")], queued=[], medians={})
+    me, flex = mc.read_all(devices, me="LEGION-2")
+    assert me.state == "receiving" and len(me.queued) == 1
+    assert me.describe().startswith("Lenovo-Legion-5 — receiving DS9:S02E12 receiving hand-off (19.0 of 382.2 GiB")
+    assert flex.state == "running"                                  # other work besides the copy
+    flex.running = flex.running[:1]
+    assert flex.state == "sending"
+
+
 def test_estimate_counts_only_what_that_machine_has_measured():
     est = mc.estimate(["video-quality", "encode-final", "qc-report"], {"video-quality": 11000, "encode-final": 7800})
     assert est.seconds == 18800 and est.unmeasured == ["qc-report"]

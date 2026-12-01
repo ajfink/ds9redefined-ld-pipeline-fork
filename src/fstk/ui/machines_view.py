@@ -23,7 +23,8 @@ from PySide6.QtWidgets import (
 
 from fstk.workspace.machines import MachineStatus, local_time, short_name
 
-TONES = {"idle": "#2e7d32", "running": "#1565c0", "not heard from": "#9e9e9e"}
+TONES = {"idle": "#2e7d32", "running": "#1565c0", "receiving": "#00838f", "sending": "#00838f",
+         "not heard from": "#9e9e9e"}
 COLUMNS = ["Machine", "State", "Doing", "Until about", "Waiting in its queue", "Needs a person", "Version",
            "Last heard"]
 

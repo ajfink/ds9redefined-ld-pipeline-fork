@@ -518,3 +518,88 @@ def test_a_hand_off_to_a_machine_that_already_has_the_episode_says_why_it_waits(
     lt.handoff(EP, to=mt.device, actor="a")
     (item,) = mt.incoming_handoffs()
     assert "already has a project" in item["blocked"]
+
+
+def _confirmed(pair):
+    """PC-A hands off a stacked episode with its media; the Mac takes it over, brings the master and runs a step."""
+    pc_a, mac, folder = pair
+    master = _stacked(pc_a, folder, master_bytes=b"m" * 300_000)
+    lt, mt = SharedTree(pc_a), SharedTree(mac)
+    lt.handoff(EP, to=mt.device, actor="a", send_media=True)
+    lt.stage_media(EP)
+    mt.adopt(EP, source=lt.device, actor="b")
+    doc, why = mt.confirm_received(EP, step="video-quality", actor="b")
+    assert doc is None and "stack_master: missing" in why              # not before the media are here and checked
+    assert lt.completed_handoffs() == []
+    mt.bring_media(EP)
+    doc, why = mt.confirm_received(EP, step="video-quality", actor="b")
+    assert why == "" and doc["from"] == lt.device and doc["running"] == "video-quality"
+    assert [m["artifact"] for m in doc["media"]] == ["stack_master"]
+    assert mt.confirm_received(EP, step="encode", actor="b") == (None, "")   # told once
+    return lt, mt, master, folder
+
+
+def test_a_confirmed_hand_off_removes_the_episode_and_its_files_on_the_sender(pair):
+    """Owner 2026-12-01: once the hand-off is complete, the files checked and the receiving machine working on
+    the episode, the sending machine is told, removes the episode and deletes its files to free the room."""
+    from fstk.ui.services import Services
+
+    pc_a, mac, _ = pair
+    lt, mt, master, folder = _confirmed(pair)
+    (it,) = lt.completed_handoffs()
+    assert it["episode"] == EP.canonical and it["to"] == mt.device
+    result = Services(pc_a).finish_handoff(EP, actor="a")
+    assert result["to"] == "MAC" and result["bytes"] >= 300_000
+    assert not master.exists() and not pc_a.episode_state_dir(EP).exists()
+    assert folder.is_dir() and any("a folder you chose" in k for k in result["kept"])   # never deleted unasked
+    status = json.loads((lt._own(EP) / "status.json").read_text())
+    assert status["state"] == "released" and status["released_to"] == mt.device
+    assert lt.completed_handoffs() == [] and mt.incoming_handoffs() == []         # never offered again
+    assert (mac.root("prores", EP) / "master.mkv").is_file()                     # the receiver's copy is untouched
+
+
+def test_the_sender_keeps_what_the_receiver_reads_on_a_shared_volume(pair, monkeypatch):
+    from fstk.ui.services import Services
+    from fstk.workspace import portable
+
+    pc_a, _, _ = pair
+    lt, mt, master, _ = _confirmed(pair)
+    path = mt._received_path(EP)
+    receipt = json.loads(path.read_text())
+    receipt["media"][0]["shared_path"] = "{volume:media-hdd}/the-master"
+    path.write_text(json.dumps(receipt))
+    real = portable.PathMap.decode_path
+    monkeypatch.setattr(portable.PathMap, "decode_path",
+                        lambda self, v: str(master) if v == "{volume:media-hdd}/the-master" else real(self, v))
+    result = Services(pc_a).finish_handoff(EP, actor="a")
+    assert master.is_file() and any("MAC reads files there" in k for k in result["kept"])
+    assert not pc_a.episode_state_dir(EP).exists()
+
+
+def test_without_a_receipt_nothing_is_removed(pair):
+    from fstk.core.errors import FstkError
+    from fstk.ui.services import Services
+
+    pc_a, mac, folder = pair
+    master = _stacked(pc_a, folder, master_bytes=b"m" * 1000)
+    SharedTree(pc_a).handoff(EP, to=SharedTree(mac).device, actor="a")
+    with pytest.raises(FstkError, match="no confirmed hand-off"):
+        Services(pc_a).finish_handoff(EP, actor="a")
+    assert master.is_file() and pc_a.episode_state_dir(EP).is_dir()
+
+
+def test_an_episode_taken_over_without_its_media_is_remembered_until_they_come(pair):
+    from fstk.ui.services import Services
+
+    pc_a, mac, folder = pair
+    _stacked(pc_a, folder, master_bytes=b"m" * 1000)
+    lt, mt = SharedTree(pc_a), SharedTree(mac)
+    lt.handoff(EP, to=mt.device, actor="a", send_media=True)
+    mt.adopt(EP, source=lt.device, actor="b")                   # the master is not in the shared folder yet
+    svc = Services(mac)
+    assert svc.awaiting_media() == [EP.canonical]
+    mt.bring_media(EP)
+    assert svc.awaiting_media() == [EP.canonical]               # still not sent
+    lt.stage_media(EP)
+    mt.bring_media(EP)
+    assert svc.awaiting_media() == []

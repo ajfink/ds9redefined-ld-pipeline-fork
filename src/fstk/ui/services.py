@@ -10,6 +10,7 @@ import contextlib
 import json
 import logging
 import os
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -17,7 +18,7 @@ from typing import Any, ClassVar
 
 from fstk.config.profile import Profile
 from fstk.core.errors import FstkError
-from fstk.core.fsio import LockHeldError
+from fstk.core.fsio import LockHeldError, read_json
 from fstk.core.identity import EpisodeId
 from fstk.manifest.registry import FIELDS, field_def
 from fstk.stages.base import get_stage
@@ -128,6 +129,87 @@ class Services:
         tree = self.shared_tree()
         return tree.incoming_handoffs() if tree else []
 
+    def confirm_handoff_received(self, episode: str | EpisodeId, *, step: str, actor: str) -> tuple[dict | None, str]:
+        """Receiver: a step of a taken-over episode passed here; tell the sender once its media are all here and
+        checked (``SharedTree.confirm_received``)."""
+        tree = self.shared_tree()
+        if tree is None:
+            return None, ""
+        return tree.confirm_received(EpisodeId.parse(str(episode)), step=step, actor=actor)
+
+    def awaiting_media(self) -> list[str]:
+        """Episodes taken over here whose media are not all here yet and that have not run here: their work joins
+        the queue once the media are brought (kept across a restart: read from the adoption and media records)."""
+        from fstk.workspace.shared import ADOPTED_MARKER, still_missing
+
+        out = []
+        for ep in self.episodes():
+            with contextlib.suppress(OSError, ValueError, FstkError):
+                state = self.profile.episode_state_dir(ep)
+                adopted = state / ADOPTED_MARKER
+                if not adopted.is_file() or self.jobs(ep) or self.queue_item(ep) is not None:
+                    continue
+                doc = read_json(adopted)
+                if (doc.get("from") or {}).get("fork"):
+                    continue
+                latest = state / "media.json"
+                rows = (read_json(latest).get("media") if latest.is_file() else None) or doc.get("media") or []
+                if still_missing(rows):
+                    out.append(ep.canonical)
+        return out
+
+    def completed_handoffs(self) -> list[dict]:
+        """This machine's hand-offs whose target confirmed it has everything, checked, and works on it."""
+        tree = self.shared_tree()
+        return tree.completed_handoffs() if tree else []
+
+    def finish_handoff(self, episode: str | EpisodeId, *, actor: str) -> dict:
+        """Sender, once the target confirmed the hand-off (owner 2026-12-01): remove the episode here and delete
+        its files to free the room. Kept: a capture folder the person chose (fstk never deletes one unasked) and
+        any folder the target itself reads on a shared volume. Then the shared status says it lives there now.
+        Returns {"episode", "to", "removed", "kept", "bytes"}."""
+        from fstk.workspace.removal import _inside
+
+        tree = self.shared_tree()
+        if tree is None:
+            raise FstkError(self.shared_problem)
+        ep = EpisodeId.parse(str(episode))
+        record = tree.handoff_record(ep)
+        receipt = tree.received(ep, record or {}) if record else None
+        if receipt is None:
+            raise FstkError(f"{ep} has no confirmed hand-off from this machine")
+        theirs = []
+        for row in receipt.get("media") or []:
+            local = tree.pmap.decode_path(str(row.get("shared_path") or "")) if row.get("shared_path") else None
+            if local:
+                theirs.append(Path(local))
+
+        def overlaps(folder: Path) -> bool:
+            f = folder.resolve(strict=False)
+            return any(p.resolve(strict=False) == f or _inside(p, folder) for p in theirs)
+
+        to = receipt.get("machine") or receipt.get("device") or record.get("to")
+        plan = self.removal_plan(ep)
+        parts, kept = {"project", "files", "captures"}, []
+        if any(overlaps(i.path) for i in plan.project):
+            raise FstkError(f"{ep}: {to} reads files inside this machine's project folder; nothing was deleted")
+        for part, items in (("files", plan.files), ("captures", plan.captures)):
+            for item in items:
+                if item.chosen:
+                    kept.append(f"{item.label} ({item.path}): a folder you chose; delete it yourself if you no "
+                                "longer need it")
+                    parts.discard(part)
+                elif item.exists and overlaps(item.path):
+                    kept.append(f"{item.label} ({item.path}): {to} reads files there")
+                    parts.discard(part)
+        freed = plan.total_bytes(parts)
+        removed = self.remove_episode(ep, parts, actor=actor, handed_over=True)
+        with contextlib.suppress(OSError, FstkError):
+            tree._drop_transfer(record)
+        tree.mark_released(ep, receipt)
+        LOG_SETTINGS.info("hand-off finished episode=%s to=%s freed=%d kept=%d", ep, to, freed, len(kept))
+        return {"episode": ep.canonical, "to": to, "removed": removed, "kept": kept, "bytes": freed}
+
     def decline_handoff(self, episode: str | EpisodeId, *, source: str, handoff: dict, actor: str,
                         why: str = "") -> None:
         tree = self.shared_tree()
@@ -188,6 +270,11 @@ class Services:
             self._media_server = server
             LOG_SETTINGS.info("media server listening on port %d", server.port)
         return publish_address(tree.own_device_dir(), device=tree.device, port=server.port)
+
+    def media_server_sending(self) -> list[dict]:
+        """Files another machine is fetching from this one right now (a direct hand-off)."""
+        server = getattr(self, "_media_server", None)
+        return server.sending() if server is not None else []
 
     def stop_media_server(self) -> None:
         from fstk.workspace.direct import withdraw_address
@@ -516,7 +603,7 @@ class Services:
         if item is not None and item.status in (RUNNING, QUEUED, HELD):
             return self.describe_queue_item(item)
         mine = os.getpid()
-        others = [r for r in running_jobs(self.profile, ep) if f"pid {mine}" not in r]
+        others = [r for r in running_jobs(self.profile, ep) if not re.search(rf"\(pid {mine}\b", r)]  # pid 1 ≠ pid 12
         if others:
             return (f"{ep} is being run by another FromStunToKill window or program: {'; '.join(others)}. Wait for it "
                     "to finish, or stop it there first.")
@@ -1449,7 +1536,7 @@ class Services:
         return plan_removal(self.profile, ep, manifest)
 
     def remove_episode(self, episode: str | EpisodeId, scope: str | set[str] | frozenset[str],
-                       actor: str = "ui") -> list[str]:
+                       actor: str = "ui", *, handed_over: bool = False) -> list[str]:
         from fstk.workspace.removal import remove_episode
 
         ep = episode if isinstance(episode, EpisodeId) else EpisodeId.parse(episode)
@@ -1461,7 +1548,7 @@ class Services:
         if any(i.episode == str(ep) and i.status == "running" for i in store.items):
             raise FstkError(f"{ep} is running in the queue. Stop that item (Queue tab) before removing the episode. "
                             "Nothing was deleted.")
-        removed = remove_episode(self.profile, ep, scope, manifest, actor=actor)
+        removed = remove_episode(self.profile, ep, scope, manifest, actor=actor, handed_over=handed_over)
         store.drop_episode(str(ep))                    # its waiting queue items would only fail now
         return removed
 

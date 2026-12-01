@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import itertools
 import json
 import os
 import socket
@@ -82,6 +83,23 @@ class MediaServer:
         self.port = 0
         self._hashes: dict[tuple, str] = {}
         self._lock = threading.Lock()
+        self._sending: dict[int, dict] = {}          # one entry per file being sent or hashed right now
+        self._tokens = itertools.count(1)
+
+    def sending(self) -> list[dict]:
+        """Files a peer is fetching from this machine right now: {"name", "peer", "done", "total", "what"}."""
+        with self._lock:
+            return [dict(v) for v in self._sending.values()]
+
+    def _begin(self, path: Path, peer: str, what: str, total: int, start: int = 0) -> int:
+        with self._lock:
+            token = next(self._tokens)
+            self._sending[token] = {"name": path.name, "peer": peer, "done": start, "total": total, "what": what}
+            return token
+
+    def _end(self, token: int) -> None:
+        with self._lock:
+            self._sending.pop(token, None)
 
     def start(self) -> int:
         if self.httpd is not None:
@@ -160,7 +178,11 @@ class MediaServer:
                 if len(parts) == 6:
                     if parts[5] != "sha256":
                         return self._json(404, {"error": "not found"})
-                    return self._json(200, {"sha256": server.full_hash(path), "bytes": path.stat().st_size})
+                    token = server._begin(path, self.client_address[0], "checking", path.stat().st_size)
+                    try:
+                        return self._json(200, {"sha256": server.full_hash(path), "bytes": path.stat().st_size})
+                    finally:
+                        server._end(token)
                 return self._send(path)
 
             def _send(self, path: Path) -> None:
@@ -181,16 +203,21 @@ class MediaServer:
                 key = server._key(path)
                 digest = hashlib.sha256() if start == 0 else None
                 sent = 0
+                token = server._begin(path, self.client_address[0], "sending", size, start)
+                entry = server._sending[token]
                 try:
                     with path.open("rb") as fh:
                         fh.seek(start)
                         while block := fh.read(CHUNK):
                             self.wfile.write(block)
                             sent += len(block)
+                            entry["done"] = start + sent
                             if digest is not None:
                                 digest.update(block)
                 except (BrokenPipeError, ConnectionResetError, OSError):
                     return                              # the receiver stopped; it resumes from its .partial
+                finally:
+                    server._end(token)
                 if digest is not None and sent == size:
                     with server._lock:
                         server._hashes[key] = digest.hexdigest()

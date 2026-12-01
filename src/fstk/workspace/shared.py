@@ -221,6 +221,104 @@ class SharedTree:
                                 "utc": d.get("utc")})
         return out
 
+    # ------------------------------------------------------------------ a finished hand-off (owner 2026-12-01)
+    def _received_path(self, episode: EpisodeId, device: str | None = None) -> Path:
+        return (self.episode_dir(device, episode) if device else self._own(episode)) / RECEIVED_FILE
+
+    def _volume_path(self, path: str) -> str | None:
+        """``path`` as a shared-volume token path ({volume:…}/…), or None when it is on this machine only."""
+        vols = {k: v for k, v in self.pmap.table.items() if k.startswith("volume:")}
+        return portable.PathMap(self.pmap.windows, vols).encode_path(path) if vols and path else None
+
+    def confirm_received(self, episode: EpisodeId, *, step: str, actor: str) -> tuple[dict | None, str]:
+        """Receiver, once its own run of a taken-over episode has passed a step: tell the sender the hand-off is
+        complete (every file the sender had is here and checked, and the work goes on here), so the sender frees
+        its copy (``completed_handoffs``). Written once per hand-off in this machine's own folder. Returns (the
+        receipt when written now, why not when the media are not all here and checked; else "")."""
+        state = self.profile.episode_state_dir(episode)
+        adopted_path = state / ADOPTED_MARKER
+        if not adopted_path.is_file():
+            return None, ""
+        adopted = read_json(adopted_path)
+        frm = adopted.get("from") or {}
+        source = frm.get("device")
+        if not source or frm.get("fork"):
+            return None, ""
+        mine = self._received_path(episode)
+        with contextlib.suppress(OSError, ValueError, FstkError):
+            old = read_json(mine) if mine.is_file() else {}
+            if old.get("from") == source and old.get("snapshot") == frm.get("snapshot"):
+                return None, ""                          # already told
+        status_path = self.episode_dir(str(source), episode) / "status.json"
+        if not status_path.is_file():
+            return None, ""
+        status = read_json(status_path)
+        h = status.get("handoff") or {}
+        if status.get("state") != "handed-off" or h.get("to") != self.device or h.get("snapshot") != frm.get("snapshot"):
+            return None, ""                              # that hand-off no longer stands there
+        latest = state / "media.json"
+        rows = (read_json(latest).get("media") if latest.is_file() else None) or adopted.get("media") or []
+        unchecked = [r for r in rows if r.get("sender_had_it") and r.get("needed") is not False
+                     and r.get("status") not in ("present", NOT_NEEDED)]   # what the work left needs, checked
+        if unchecked:
+            return None, ("not every file the sender had is here and checked ("
+                          + "; ".join(f"{r['artifact']}: {r.get('status')}" for r in unchecked[:4]) + ")")
+        media = []
+        for r in rows:
+            if r.get("status") != "present":
+                continue
+            row = {"artifact": r["artifact"], "bytes": r.get("bytes"), "sha256": r.get("sha256"), "how": r.get("how", "")}
+            shared = self._volume_path(str(r.get("local_path") or ""))
+            if shared:
+                row["shared_path"] = shared              # the sender must not delete what this machine reads there
+            media.append(row)
+        doc = {"schema": "fstk-handoff-received-v1", "episode": episode.canonical, "from": source,
+               "handoff_utc": h.get("utc"), "snapshot": h.get("snapshot"), "device": self.device,
+               "machine": self.profile.machine, "running": step, "media": media, "by": actor, "utc": utc_now_iso()}
+        self._own(episode).mkdir(parents=True, exist_ok=True)
+        atomic_write_json(mine, doc)
+        return doc, ""
+
+    def received(self, episode: EpisodeId, handoff: dict) -> dict | None:
+        """The target's receipt for this very hand-off of this machine, if it wrote one."""
+        to = str(handoff.get("to") or "")
+        if not to:
+            return None
+        with contextlib.suppress(OSError, ValueError, FstkError):
+            path = self._received_path(episode, to)
+            doc = read_json(path) if path.is_file() else None
+            if doc and doc.get("from") == self.device and doc.get("handoff_utc") == handoff.get("utc") \
+                    and doc.get("snapshot") == handoff.get("snapshot"):
+                return doc
+        return None
+
+    def completed_handoffs(self) -> list[dict]:
+        """This machine's standing hand-offs that the target confirmed: ``episode``, ``to``, ``receipt``."""
+        out = []
+        for marker in sorted((self.profile.data_root / "episodes").glob(f"*/*/{HANDOFF_MARKER}")):
+            with contextlib.suppress(OSError, ValueError, FstkError):
+                ep = EpisodeId.parse(f"{marker.parent.parent.name}:{marker.parent.name}")
+                doc = read_json(marker)
+                if frozen_marker(self.profile, ep) != marker:
+                    continue
+                receipt = self.received(ep, doc)
+                if receipt:
+                    out.append({"episode": ep.canonical, "to": doc["to"], "receipt": receipt})
+        return out
+
+    def mark_released(self, episode: EpisodeId, receipt: dict) -> None:
+        """After the sender removed its copy: its shared status says the episode lives on the receiver now (never
+        offered again as a hand-off)."""
+        own = self._own(episode) / "status.json"
+        previous = {}
+        with contextlib.suppress(OSError, ValueError, FstkError):
+            previous = read_json(own) if own.is_file() else {}
+        own.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write_json(own, {**previous, "schema": previous.get("schema") or STATUS_SCHEMA, "device": self.device,
+                                "machine": self.profile.machine, "episode": episode.canonical, "state": "released",
+                                "updated_utc": utc_now_iso(), "released_to": receipt.get("device"),
+                                "released_utc": utc_now_iso()})
+
     def active_elsewhere(self, episode: EpisodeId) -> list[Presence]:
         return [p for p in self.presence(episode) if not p.mine and p.state == "active"]
 
@@ -702,6 +800,7 @@ def try_publish(profile, episode: EpisodeId) -> str:
 
 
 NOT_NEEDED = "not needed"
+RECEIVED_FILE = "handoff-received.json"   # the target's "here, checked and running" (a finished hand-off)
 
 
 def still_missing(rows: list[dict]) -> list[dict]:

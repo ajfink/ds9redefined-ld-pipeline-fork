@@ -1,6 +1,8 @@
 """Queue tab: episodes' work run one after another, unattended (``fstk.workflow.queue``)."""
 from __future__ import annotations
 
+import contextlib
+
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -312,6 +314,9 @@ class QueuePanel(QWidget):
                 added.append(k)
             except FstkError as exc:
                 QMessageBox.information(self, "Not added", str(exc))
+        if added and self.runner.running and self.runner.other_runner() is None:
+            with contextlib.suppress(FstkError):       # "Queue running": what is added starts in its turn
+                self.runner.start()
         if added:
             self.refresh()
 
