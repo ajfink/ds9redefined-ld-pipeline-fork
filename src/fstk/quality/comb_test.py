@@ -220,8 +220,10 @@ def run(profile, episode, manifest, project: Path, *, orc, ff, out_dir: Path, st
               "variants": [vars(v) for v in variants], "results": results, "stills": {}}
 
     def say(k: float, what: str) -> None:
-        if progress:
-            progress(k, what)
+        from fstk.tools.process import PAUSE
+
+        if progress:      # Pause freezes every tool the app runs, this one's too (Flex 2026-12-01: it sat at 0 %)
+            progress(k, what + (" — held: the app is paused (Resume on the Progress tab)" if PAUSE.is_paused else ""))
 
     for n, v in enumerate(variants):
         if cancel is not None and cancel.is_set():
@@ -239,7 +241,8 @@ def run(profile, episode, manifest, project: Path, *, orc, ff, out_dir: Path, st
         res, _log = orc.process_project(proj, log_name=f"comb-test-{v.name}", cancel=cancel, on_line=orc_line)
         if not video.is_file() or video.stat().st_size == 0:
             raise ArtifactError(f"Orc made no test render for {v.name} ({res.describe()})")
-        count = ff.count_frames(video)
+        say((n + 0.6) / total, f"counting {v.name}'s frames")
+        count = ff.count_frames(video, cancel=cancel)
         if count != len(wins) * WINDOW:
             raise ArtifactError(f"{v.name}: {count} frames rendered, expected {len(wins) * WINDOW}")
         info = ff.probe(video).only("video").raw

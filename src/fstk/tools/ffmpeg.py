@@ -136,9 +136,11 @@ class FFmpeg:
     def _log(self, name: str) -> Path | None:
         return self.log_dir / f"{name}.log" if self.log_dir else None
 
-    def _probe_json(self, args: list[str], path: Path, *, what: str) -> dict[str, Any]:
+    def _probe_json(self, args: list[str], path: Path, *, what: str, cancel=None) -> dict[str, Any]:
         res = process.run([self.ffprobe, "-v", "error", *args, "-of", "json", str(path)],
-                          capture_stdout=True, log_path=self._log("ffprobe"))
+                          capture_stdout=True, log_path=self._log("ffprobe"), cancel=cancel)
+        if res.cancelled:
+            raise ToolError(f"ffprobe {what} of {path} was stopped")
         if not res.exited_cleanly:
             raise ToolError(f"ffprobe {what} failed for {path}: {res.describe()}")
         try:
@@ -155,11 +157,11 @@ class FFmpeg:
                         for i, s in enumerate(data.get("streams") or []))
         return MediaInfo(p, data.get("format") or {}, streams)
 
-    def count_frames(self, path: str | Path, stream: str = "v:0") -> int:
+    def count_frames(self, path: str | Path, stream: str = "v:0", *, cancel=None) -> int:
         """Decode-count frames of one stream (``nb_read_frames``)."""
         p = Path(path)
         data = self._probe_json(["-count_frames", "-select_streams", stream,
-                                 "-show_entries", "stream=nb_read_frames"], p, what="frame count")
+                                 "-show_entries", "stream=nb_read_frames"], p, what="frame count", cancel=cancel)
         streams = data.get("streams") or []
         if len(streams) != 1 or not str(streams[0].get("nb_read_frames", "")).isdigit():
             raise ArtifactError(f"{p.name}: ffprobe did not report a decoded frame count for {stream}")
