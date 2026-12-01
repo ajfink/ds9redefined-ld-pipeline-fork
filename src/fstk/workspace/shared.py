@@ -362,7 +362,25 @@ class SharedTree:
         atomic_write_json(marker.with_name(f"handoff-reclaimed-{utc_stamp()}.json"),
                           {**doc, "reclaimed_by": actor, "reclaimed_utc": utc_now_iso()}, exclusive=True)
         os.replace(marker, marker.with_name(f".handoff-superseded-{utc_stamp()}.json"))
+        self._drop_transfer(doc)
         self.publish(episode, state="active")
+
+    def _drop_transfer(self, handoff: dict) -> None:
+        """A taken-back hand-off's copies in the shared folder go (nobody adopted it, so nobody brings them): a
+        retry starts with that room free (Flex 2026-12-01: the send stopped on space, the share kept the part)."""
+        rel = str(handoff.get("transfer") or "")
+        if not rel:
+            return
+        folder = (self.root / rel).resolve(strict=False)
+        transfers = (self.root / "transfer").resolve(strict=False)
+        if transfers not in folder.parents or not folder.is_dir():
+            return
+        shutil.rmtree(folder, ignore_errors=True)
+
+    def handoff_record(self, episode: EpisodeId) -> dict | None:
+        """This device's hand-off of the episode, while it stands (None when not handed off from here)."""
+        marker = frozen_marker(self.profile, episode)
+        return read_json(marker) if marker.is_file() else None
 
     # ------------------------------------------------------------------ adopt
     def adopt(self, episode: EpisodeId, *, source: str, actor: str, fork: bool = False) -> dict:

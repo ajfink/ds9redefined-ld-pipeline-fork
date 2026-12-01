@@ -55,6 +55,18 @@ def _fmt_time(seconds: float) -> str:
     return f"{int(seconds // 3600)}:{int(seconds // 60 % 60):02d}:{seconds % 60:06.3f}"
 
 
+def release_all_media() -> int:
+    """Every player in the app lets go of its file (before files are deleted). Returns how many were holding one."""
+    from PySide6.QtWidgets import QApplication
+
+    n = 0
+    for w in QApplication.allWidgets():
+        if isinstance(w, MediaPane) and w.source:
+            w.release()
+            n += 1
+    return n
+
+
 class MediaPane(QWidget):
     """Lazy QMediaPlayer with a position slider; optional video surface; keeps position on source swap."""
 
@@ -128,6 +140,15 @@ class MediaPane(QWidget):
         self.status.setText(Path(path).name)
         if playing:
             self.player.play()
+
+    def release(self) -> None:
+        """Stop and let go of the file: Windows cannot delete a file a player still has open (Legion 2026-12-01: an
+        approved delivery review kept its last A/V clip open, so Remove left it behind)."""
+        if self.player is not None:
+            self.player.stop()
+            self.player.setSource(QUrl())
+        self.source = None
+        self.status.setText("not loaded")
 
     def is_playing(self) -> bool:
         if self.player is None:
@@ -260,6 +281,10 @@ class EfmCaptureReview(QDialog):
         self._poll.setInterval(200)
         self._poll.timeout.connect(self._collect)
         self.populate()
+
+    def done(self, result: int) -> None:
+        self.media.release()                             # closed windows must not keep a clip open
+        super().done(result)
 
     def populate(self) -> None:
         try:
@@ -633,6 +658,10 @@ class DeliveryReview(QDialog):
             self.summary.setText("No QC report yet: run the qc-report stage first.")
             for b in (self.approve_button, self.rerun_button, self.reject_button):
                 b.setEnabled(False)
+
+    def done(self, result: int) -> None:
+        self.media.release()                             # closed windows must not keep a clip open
+        super().done(result)
 
     def _fill_quality(self) -> None:
         text, png = self.services.episode_quality(self.episode)

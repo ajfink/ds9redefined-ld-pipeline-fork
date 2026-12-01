@@ -834,7 +834,7 @@ class MainWindow(QMainWindow):
         self.title.setToolTip(frozen or "\n".join(p.describe() for p in others))
         self.show_override_flag(episode)
         self.set_run_enabled(not frozen and self.thread is None)
-        self.handoff_button.setEnabled(not frozen)
+        self.handoff_button.setEnabled(True)            # handed off: send again, hand off again or take it back
         self._update_run_button(episode)
         self._allow_intake_beside_run(episode, frozen)
         self.details.set_rows(self.services.manifest_rows(episode))
@@ -1378,6 +1378,8 @@ class MainWindow(QMainWindow):
 
         if not self.episode:
             return
+        if self.services.frozen_reason(self.episode) and not self._handoff_again():
+            return
         peers = self.services.peers()
         if not peers:
             QMessageBox.information(self, "No other machine", self.services.shared_problem or
@@ -1400,6 +1402,63 @@ class MainWindow(QMainWindow):
         dlg = HandoffDialog(self.episode, kind, rows, parent=self, media_gib=media)
         if dlg.exec() and dlg.chosen:
             self.handoff_to(dlg.chosen, dlg.note.text(), dlg.send_media.isChecked())
+
+    def _handoff_choice(self, episode: str, record: dict) -> str | None:
+        """Ask what to do with a standing hand-off: "send", "again", "back" or None (cancel)."""
+        to = record.get("to") or "the other machine"
+        box = QMessageBox(QMessageBox.Icon.Question, "Handed off",
+                          f"{episode} is handed off to {to}, which has not taken it over yet.", parent=self)
+        box.setInformativeText(
+            ("Send the media again: copy them into the shared folder once more (after making room there).\n"
+             if record.get("transfer") else "")
+            + "Hand off again: take it back and choose the machine and the media again.\n"
+            "Take it back: it runs on this machine again.")
+        buttons = {}
+        if record.get("transfer"):
+            buttons[box.addButton("Send the media again", QMessageBox.ButtonRole.AcceptRole)] = "send"
+        buttons[box.addButton("Hand off again…", QMessageBox.ButtonRole.AcceptRole)] = "again"
+        buttons[box.addButton("Take it back", QMessageBox.ButtonRole.DestructiveRole)] = "back"
+        box.setDefaultButton(box.addButton(QMessageBox.StandardButton.Cancel))
+        box.exec()
+        return buttons.get(box.clickedButton())
+
+    def _handoff_again(self) -> bool:
+        """Hand off… on an episode this machine handed off (Flex 2026-12-01: the send stopped for lack of space in
+        the shared folder and the action stayed greyed out). True: go on to the hand-off window."""
+        episode = self.episode
+        try:
+            record = self.services.handoff_record(episode)
+        except (FstkError, OSError) as exc:
+            QMessageBox.warning(self, "Hand off", str(exc))
+            return False
+        if record is None:
+            QMessageBox.information(self, "Hand off", self.services.frozen_reason(episode) or "")
+            return False
+        if record.get("taken_by"):
+            QMessageBox.information(self, "Hand off", f"{episode} was taken over by "
+                                    f"{', '.join(record['taken_by'])}; it carries on there. Hand it back from that "
+                                    "machine to run it here again.")
+            return False
+        choice = self._handoff_choice(episode, record)
+        LOG.info("action handoff-again episode=%s choice=%s", episode, choice)
+        if choice == "send":
+            self.move_media("send", episode)
+            return False
+        if choice in ("again", "back"):
+            if episode in (getattr(self, "_media_jobs", None) or {}):
+                QMessageBox.information(self, "Hand off", "Its media are still being copied: stop that first.")
+                return False
+            try:
+                self.services.reclaim(episode, actor=self.actor)
+            except (FstkError, OSError) as exc:
+                QMessageBox.warning(self, "Hand off", str(exc))
+                return False
+            self.append_log(f"took back the hand-off of {episode}; its copies in the shared folder were removed")
+            self.show_episode(episode)
+            if choice == "back":
+                self.set_banner(f"{episode} runs on this machine again.", "good")
+            return choice == "again"
+        return False
 
     # ---------------------------------------------------------------- episodes
     def open_picker(self) -> None:

@@ -842,3 +842,44 @@ def test_begin_download_for_several_episodes_queues_each_intake(services, tmp_pa
     items = [i for i in w.queue_runner.store.items if i.episode == "DS9:S01E20"]
     assert len(items) == 1 and "intake(s) queued" in w.banner.text()
     assert told and "DS9:S01E20" in told[0]          # the second one is already queued: said, not added twice
+
+
+@pytest.mark.parametrize("choice", ["send", "back", "again", None])
+def test_hand_off_stays_available_on_a_handed_off_episode(services, qtbot, monkeypatch, choice):
+    """Flex 2026-12-01: after a hand-off whose media send failed, Hand off… was greyed out with no way to retry."""
+    from fstk.ui.app import MainWindow
+
+    w = MainWindow(services, actor="op")
+    qtbot.addWidget(w)
+    w.select_episode("DS9:S01E20")
+    monkeypatch.setattr(services, "frozen_reason", lambda ep: "handed off to mac-1")
+    monkeypatch.setattr(services, "handoff_record",
+                        lambda ep: {"to": "mac-1", "transfer": "transfer/x", "taken_by": []})
+    calls = []
+    monkeypatch.setattr(services, "reclaim", lambda ep, actor: calls.append(("reclaim", ep)))
+    monkeypatch.setattr(services, "peers", lambda: [])               # the hand-off window would come next
+    monkeypatch.setattr(w, "move_media", lambda how, ep: calls.append((how, ep)))
+    monkeypatch.setattr(w, "_handoff_choice", lambda ep, rec: choice)
+    monkeypatch.setattr("fstk.ui.app.QMessageBox.information", lambda *a: calls.append(("told", a[2])))
+    w.show_episode("DS9:S01E20")
+    assert w.handoff_button.isEnabled()
+    w.ask_handoff()
+    expected = {"send": [("send", "DS9:S01E20")], "back": [("reclaim", "DS9:S01E20")],
+                "again": [("reclaim", "DS9:S01E20"), "the hand-off window"], None: []}[choice]
+    seen = [c if c[0] != "told" else "the hand-off window" for c in calls]   # no peers here: it says so
+    assert seen == expected
+
+
+def test_a_hand_off_already_taken_over_is_not_taken_back(services, qtbot, monkeypatch):
+    from fstk.ui.app import MainWindow
+
+    w = MainWindow(services, actor="op")
+    qtbot.addWidget(w)
+    w.select_episode("DS9:S01E20")
+    monkeypatch.setattr(services, "frozen_reason", lambda ep: "handed off to mac-1")
+    monkeypatch.setattr(services, "handoff_record", lambda ep: {"to": "mac-1", "taken_by": ["mac-1"]})
+    monkeypatch.setattr(services, "reclaim", lambda *a, **k: pytest.fail("must not take back an adopted hand-off"))
+    told = []
+    monkeypatch.setattr("fstk.ui.app.QMessageBox.information", lambda *a: told.append(a[2]))
+    w.ask_handoff()
+    assert told and "taken over by mac-1" in told[0]

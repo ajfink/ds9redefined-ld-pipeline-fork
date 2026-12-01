@@ -437,3 +437,26 @@ def test_cli_share_commands(pair, capsys):
     assert "adopted VOY:S01E01" in capsys.readouterr().out
     assert main(["--profile", str(pc_a.path), "share", "reclaim", "VOY:S01E01"]) == 2
     assert "already adopted" in capsys.readouterr().err
+
+
+def test_a_send_that_ran_out_of_room_can_be_taken_back_and_handed_off_again(pair, monkeypatch):
+    """Flex 2026-12-01: the send stopped for lack of space in the shared folder and Hand off stayed greyed out.
+    Taking the hand-off back removes its partial copies from the shared folder, so a retry starts with that room."""
+    from fstk.workspace import media_transfer as mtx
+
+    pc_a, mac, folder = pair
+    _stacked(pc_a, folder, master_bytes=b"m" * 5000)
+    lt, mt = SharedTree(pc_a), SharedTree(mac)
+    handoff = lt.handoff(EP, to=mt.device, actor="a", send_media=True)
+    transfer = pc_a.shared_root / handoff["transfer"]
+    transfer.mkdir(parents=True)
+    (transfer / "partial-left-over.bin").write_bytes(b"p" * 100)
+    monkeypatch.setattr(mtx.shutil, "disk_usage", lambda p: type("U", (), {"free": 10})())
+    with pytest.raises(mtx.TransferError, match="free"):
+        lt.stage_media(EP)
+    assert lt.handoff_record(EP)["to"] == mt.device
+    lt.reclaim(EP, actor="a")
+    assert lt.handoff_record(EP) is None and not transfer.exists()
+    assert (pc_a.shared_root / "transfer").is_dir()                 # only that hand-off's folder went
+    again = lt.handoff(EP, to=mt.device, actor="a", send_media=False)
+    assert again["to"] == mt.device and "transfer" not in again

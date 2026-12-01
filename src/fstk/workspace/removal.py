@@ -259,10 +259,40 @@ def holders(path: Path) -> list[str]:
     for proc in psutil.process_iter(["pid", "name"]):
         try:
             if any(os.path.normcase(os.path.abspath(f.path)) == target for f in proc.open_files()):
-                found.append(f"{proc.info['name']} (pid {proc.info['pid']})")
+                me = " — FromStunToKill itself" if proc.info["pid"] == os.getpid() else ""
+                found.append(f"{proc.info['name']} (pid {proc.info['pid']}{me})")
         except (psutil.Error, OSError):
             continue
     return found
+
+
+RETRY_WAITS = (0.5, 1.0, 2.0, 3.0)                     # seconds: Windows lets go of a closed file a moment later
+
+
+def _retry(failed: list[tuple[Path, OSError]], root: Path, waits=RETRY_WAITS) -> list[tuple[Path, OSError]]:
+    """Try what was left behind again a few times. A file a player has just closed, or that Defender or the search
+    indexer is still reading (a newly written video), stays locked for a moment; one refusal is not final. Folders
+    under ``root`` (and ``root`` itself) that the retries leave empty go too; nothing above ``root`` is touched."""
+    import time
+
+    tried = [p for p, _exc in failed]
+    for wait in waits:
+        if not failed:
+            break
+        time.sleep(wait)
+        again: list[tuple[Path, OSError]] = []
+        for path, _exc in failed:
+            again += _delete(path)
+        failed = again
+    for path in tried:
+        for parent in path.parents:
+            if parent.resolve(strict=False) != root.resolve(strict=False) and not _inside(parent, root):
+                break
+            try:
+                parent.rmdir()
+            except OSError:
+                break
+    return failed
 
 
 def _left_behind(failed: list[tuple[Path, OSError]]) -> str:
@@ -316,7 +346,7 @@ def remove_episode(profile, episode: EpisodeId, scope, manifest=None, *, actor: 
         if item.exists:
             if item in plan.project and failed:
                 break                                  # keep the project so the removal can be retried
-            left = _delete(item.path)
+            left = _retry(_delete(item.path), item.path)
             failed += left
             removed.append(str(item.path) + (f" ({len(left)} file(s) left)" if left else ""))
     if failed:

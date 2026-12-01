@@ -136,6 +136,22 @@ class Services:
             raise FstkError(self.shared_problem)
         return tree.handoff(EpisodeId.parse(str(episode)), to=to, actor=actor, note=note, send_media=send_media)
 
+    def handoff_record(self, episode: str | EpisodeId) -> dict | None:
+        """This machine's standing hand-off of the episode, with ``taken_by`` (machines that adopted it)."""
+        tree = self.shared_tree()
+        if tree is None:
+            return None
+        ep = EpisodeId.parse(str(episode))
+        doc = tree.handoff_record(ep)
+        return None if doc is None else {**doc, "taken_by": tree.adopted_by(ep)}
+
+    def reclaim(self, episode: str | EpisodeId, *, actor: str) -> None:
+        """Take back a hand-off nobody has adopted yet: the episode runs here again, its transfer copies go."""
+        tree = self.shared_tree()
+        if tree is None:
+            raise FstkError(self.shared_problem)
+        tree.reclaim(EpisodeId.parse(str(episode)), actor=actor)
+
     def media_gib(self, episode: str | EpisodeId) -> float:
         """GiB of the episode's media present on this machine that the work left needs (artifacts, and the captures
         until the episode is stacked): what a hand-off would send."""

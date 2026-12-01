@@ -273,3 +273,32 @@ def test_adding_a_catalog_episode_that_has_a_project_can_keep_or_replace_it(tmp_
     old = svc.workspace(EP).store.read().sha256
     create_from_catalog(prof, Entry, actor="t", existing="replace")
     assert svc.workspace(EP).store.read().sha256 != old and media.exists()
+
+
+def test_a_file_locked_for_a_moment_is_tried_again(tmp_path, monkeypatch):
+    """Windows lets go of a file a player just closed (or Defender is still scanning) a moment later: one refusal is
+    not final. A file still held after the retries is reported, as before."""
+    from fstk.workspace import removal
+
+    folder = tmp_path / "reports" / "av-proxy"
+    folder.mkdir(parents=True)
+    held = folder / "chunk-08.mp4"
+    held.write_bytes(b"x")
+    real_unlink, refusals = Path.unlink, {"n": 2}
+
+    def unlink(self, *a, **k):
+        if self == held and refusals["n"]:
+            refusals["n"] -= 1
+            raise PermissionError(32, "The process cannot access the file because it is being used by another process")
+        return real_unlink(self, *a, **k)
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+    monkeypatch.setattr(removal.os, "chmod", lambda *a: None)
+    left = removal._retry(removal._delete(tmp_path / "reports"), tmp_path / "reports", waits=(0, 0, 0))
+    assert left == [] and not held.exists() and not (tmp_path / "reports").exists() and tmp_path.is_dir()
+
+    held.parent.mkdir(parents=True)
+    held.write_bytes(b"x")
+    refusals["n"] = 99
+    left = removal._retry(removal._delete(tmp_path / "reports"), tmp_path / "reports", waits=(0, 0))
+    assert [p for p, _ in left] == [held]

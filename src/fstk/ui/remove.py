@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from PySide6.QtWidgets import (
+    QApplication,
     QCheckBox,
     QDialog,
     QFrame,
@@ -190,6 +191,10 @@ class RemoveDialog(QDialog):
             return
         if "captures" in parts and self.chosen_folder and not self.confirm_chosen_folder():
             return
+        from fstk.ui.reviews import release_all_media
+
+        release_all_media()                              # this app's own players must not hold what is deleted
+        QApplication.processEvents()
         try:
             self.removed = self.services.remove_episode(self.episode, set(parts))
         except (FstkError, OSError) as exc:

@@ -369,3 +369,44 @@ def test_delivery_marks_move_on_to_the_next_chunk_and_show_on_the_timeline(tmp_p
     assert [t["tone"] for t in dlg.timeline.ticks] == ["good"] * 3 and dlg.approve_button.isEnabled()
     dlg.show()
     assert dlg.decide("APPROVED") and not dlg.isVisible()          # approving closes the window
+
+
+class _Player:
+    """Stands in for QMediaPlayer (a real one needs an audio device, which the test machine has not got)."""
+
+    def __init__(self, source=""):
+        self.calls, self.src = [], source
+
+    def stop(self):
+        self.calls.append("stop")
+
+    def setSource(self, url):                            # Qt's name
+        self.calls.append("setSource")
+        self.src = url.toLocalFile()
+
+
+@pytest.mark.parametrize("close", ["accept", "reject"])
+def test_closing_the_delivery_review_stops_playback_and_lets_go_of_the_clip(tmp_path, qtbot, close):
+    """Legion 2026-12-01: after approval the window closed but its clip kept playing, and Windows could not delete
+    the A/V clip the closed window still had open."""
+    from fstk.ui import reviews
+
+    prof, ws, report = _delivery_env(tmp_path, {"pass": 2, "fail": 0, "failed_gates": [], "unverified_gates": []})
+    dlg = reviews.DeliveryReview(Services(prof), "DS9:S01E20", actor="op")
+    qtbot.addWidget(dlg)
+    clip = str(tmp_path / "chunk-08.mp4")
+    dlg.media.player, dlg.media.source = _Player(clip), clip      # playing the clip
+    getattr(dlg, close)()
+    assert dlg.media.player.calls == ["stop", "setSource"] and dlg.media.player.src == ""
+    assert dlg.media.source is None
+
+
+def test_release_all_media_frees_every_player_in_the_app(tmp_path, qtbot):
+    from fstk.ui.reviews import MediaPane, release_all_media
+
+    a, b = MediaPane(), MediaPane()
+    qtbot.addWidget(a)
+    qtbot.addWidget(b)
+    a.player, a.source = _Player("c.wav"), "c.wav"
+    assert release_all_media() == 1 and a.source is None and a.player.calls == ["stop", "setSource"]
+    assert b.source is None
