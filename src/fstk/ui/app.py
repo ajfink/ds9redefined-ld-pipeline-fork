@@ -515,6 +515,10 @@ class MainWindow(QMainWindow):
         self.bring_media_action = A("Bring the media over", self.bring_media,
                                     "For an episode handed over from another machine: copy its media (captures, "
                                     "master, audio…) here from the shared folder or a shared disk, checking each file")
+        self.release_action = A("Delete the captures…", self.ask_release_captures,
+                                "Once the stack master is rendered and the EFM audio chosen, nothing reads the "
+                                "downloaded captures again: delete them to make room (they can be downloaded again "
+                                "from the Archive)")
         self.leftovers_action = A("Remove leftover files…", self.open_leftovers,
                                   "After the final output is approved: delete files of failed or replaced attempts "
                                   "that cannot be used again (it lists them first). Done for you on approval; use this "
@@ -558,7 +562,8 @@ class MainWindow(QMainWindow):
         m.addAction(quit_action)
         m = bar.addMenu("&Episode")
         for a in (self.pick_button, None, self.dvd_button, self.efm_button, self.delivery_button, None,
-                  self.leftovers_action, self.handoff_button, self.bring_media_action, self.remove_button):
+                  self.release_action, self.leftovers_action, self.handoff_button, self.bring_media_action,
+                  self.remove_button):
             m.addSeparator() if a is None else m.addAction(a)
         m = bar.addMenu("&Run")
         for a in (self.intake_button, self.deliver_button, None, self.pause_action, self.cancel_action, None,
@@ -803,7 +808,7 @@ class MainWindow(QMainWindow):
             self.episodes.setCurrentItem(item)
         menu = QMenu(self)
         for a in (self.pick_button, None, self.dvd_button, self.efm_button, self.delivery_button, None,
-                  self.leftovers_action, self.handoff_button, self.remove_button):
+                  self.release_action, self.leftovers_action, self.handoff_button, self.remove_button):
             menu.addSeparator() if a is None else menu.addAction(a)
         menu.exec(self.episodes.viewport().mapToGlobal(pos))
 
@@ -850,6 +855,9 @@ class MainWindow(QMainWindow):
         if current is not None:
             self._label_episode(current, episode)
         self._needs_you(episode)
+        self.release_action.setEnabled(not frozen)
+        if not frozen and self.banner.isHidden():          # stacked before the prompt existed, or the prompt was missed
+            self.offer_release_captures(episode)
 
     REVIEW_NAMES: ClassVar[dict[str, str]] = {"dvd-alignment": "DVD alignment", "cadence-review": "Film cadence",
                     "retime-audio": "Retimed 5.1 audio",
@@ -1327,7 +1335,9 @@ class MainWindow(QMainWindow):
                         f"{(result.get('bytes') or 0) / 2**30:,.1f} GiB); the other machine brings them over.")
             else:
                 rows = result.get("media") or []
-                left = [r for r in rows if r.get("status") != "present" and r.get("sender_had_it")]
+                from fstk.workspace.shared import still_missing
+
+                left = still_missing(rows)
                 text = (f"{episode}'s media are here and checked." if not left else
                         f"{episode}: {len(left)} media file(s) still missing — "
                         + "; ".join(f"{r['artifact']}: {r.get('how') or r.get('status')}" for r in left[:4]))
@@ -1436,6 +1446,83 @@ class MainWindow(QMainWindow):
             return
         self._log_cleanup(self.services.clean_leftovers(episode, actor=self.actor))
 
+    # ---------------------------------------------------------------- captures after the stack
+    def offer_release_captures(self, episode: str) -> bool:
+        """The one-click prompt once the stack is done: "Delete" / "Don't delete yet". Asked once per episode
+        (until the person answers); Episode › Delete the captures… does it later. True when the prompt is shown."""
+        offered = getattr(self, "_release_offered", None)
+        if offered is None:
+            offered = self._release_offered = set()
+        if episode in offered:
+            return False
+        try:
+            plan = self.services.capture_release_offer(episode)
+        except (FstkError, OSError) as exc:
+            LOG.info("capture release not offered episode=%s: %s", episode, exc)
+            return False
+        if plan is None:
+            return False
+        offered.add(episode)
+        short = episode.split(":")[-1]
+        note = f" Note: {'; '.join(plan.notes)}." if plan.notes else ""
+        self.set_banner(f"{short} is stacked: its captures ({plan.gib:,.1f} GiB, {len(plan.files)} files) are no "
+                        "longer needed and can be downloaded again from the Archive. Delete them to make room?" + note,
+                        "info", [("Delete", lambda *_, e=episode: self.release_captures(e)),
+                                 ("Don't delete yet", lambda *_, e=episode: self.keep_captures(e))], kind="needs")
+        return True
+
+    def release_captures(self, episode: str) -> None:
+        LOG.info("action release-captures episode=%s", episode)
+        short = episode.split(":")[-1]
+        try:
+            done = self.services.release_captures(episode, actor=self.actor)
+        except (FstkError, OSError) as exc:
+            self.set_banner(f"{short}: the captures were not deleted: {exc}", "warn")
+            return
+        text = f"{short}: deleted {len(done.files)} capture file(s), {done.bytes / 2**30:,.1f} GiB freed."
+        if done.left:
+            text += (f" {len(done.left)} could not be deleted (open in another program?): "
+                     + "; ".join(f"{p.name}: {why}" for p, why in done.left[:3]))
+        self.append_log(text, "warn" if done.left else "info")
+        self.set_banner(text, "warn" if done.left else "good",
+                        [("Try again", lambda *_, e=episode: self.release_captures(e))] if done.left else [])
+        if self.episode == episode:
+            self.show_episode(episode)
+
+    def keep_captures(self, episode: str) -> None:
+        LOG.info("action keep-captures episode=%s", episode)
+        with contextlib.suppress(FstkError, OSError):
+            self.services.defer_capture_release(episode, actor=self.actor)
+        self.set_banner(f"{episode.split(':')[-1]}: the captures are kept. Episode › Delete the captures… deletes "
+                        "them when you want the room.", "info")
+
+    def ask_release_captures(self) -> None:
+        """Episode › Delete the captures…: the same deletion, asked for from the menu (confirmed first)."""
+        episode = self.episode
+        if not episode:
+            return
+        try:
+            plan = self.services.capture_release(episode)
+        except (FstkError, OSError) as exc:
+            QMessageBox.warning(self, "Delete the captures", str(exc))
+            return
+        if not plan.ready:
+            QMessageBox.information(self, "Delete the captures",
+                                    f"The captures of {episode} are not deleted: {plan.why_not or 'nothing to delete'}.")
+            return
+        box = QMessageBox(QMessageBox.Icon.Question, "Delete the captures",
+                          f"Delete the {len(plan.files)} capture file(s) of {episode}, {plan.gib:,.1f} GiB, from "
+                          f"{plan.folder}? The stack master and the EFM audio are made, so nothing still to do reads "
+                          "them; they can be downloaded again from the Archive. Deleting cannot be undone."
+                          + (f"\n\nNote: {'; '.join(plan.notes)}." if plan.notes else ""), parent=self)
+        box.setDetailedText("\n".join(str(p) for p in plan.files))
+        delete = box.addButton("Delete", QMessageBox.ButtonRole.DestructiveRole)
+        box.addButton(QMessageBox.StandardButton.Cancel)
+        box.setDefaultButton(QMessageBox.StandardButton.Cancel)
+        box.exec()
+        if box.clickedButton() is delete:
+            self.release_captures(episode)
+
     def open_remove(self) -> None:
         episode = self.episode
         LOG.info("action remove-open episode=%s", episode)
@@ -1510,6 +1597,14 @@ class MainWindow(QMainWindow):
 
     def run_intake(self) -> None:
         LOG.info("action run-intake episode=%s", self.episode)
+        gib = self.services.redownload_gib(self.episode) if self.episode else 0.0
+        if gib and QMessageBox.question(
+                self, "Download the captures again?",
+                f"The captures of {self.episode} were deleted after the stack. Intake reads them, so it downloads "
+                f"them again first ({gib:,.1f} GiB). The delivery does not need them. Run intake anyway?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+            return
         self._run_episode_work("intake", self.services.write_intake_plan, "Cannot plan intake")
 
     def start_intakes(self, episodes: list[str]) -> None:
@@ -2285,6 +2380,8 @@ class MainWindow(QMainWindow):
             return                                       # the Progress tab shows these; the log keeps the steps
         if kind == "step-passed" and ep == self.episode and self.progress_panel.tracker is self.tracker:
             self.progress_panel.update_final_file()
+        if kind == "step-passed" and event.get("step") == "stack-render" and ep:
+            QTimer.singleShot(0, lambda e=ep: self.offer_release_captures(e))
         name = self._name_of(event.get("step"))
         short = ep.split(":")[-1]
         if kind == "step-awaiting-review":

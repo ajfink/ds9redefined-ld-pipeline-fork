@@ -1,0 +1,150 @@
+"""Deleting the captures once the stack is done (owner, 2026-12-01): when it is offered, what goes, what is kept."""
+from __future__ import annotations
+
+import pytest
+
+from fstk.config.profile import SCHEMA, Profile
+from fstk.core.identity import EpisodeId
+from fstk.ui.services import Services
+from fstk.workflow.engine import Engine, EpisodeWorkspace
+from fstk.workflow.plans import intake_plan
+from fstk.workspace.capture_release import captures_needed, plan_release, release
+from fstk.workspace.episodes import create_from_local
+from tests.integration.test_intake_flow import _local_folder
+
+EP = EpisodeId.parse("VOY:S01E01")
+
+
+def _episode(tmp_path, *, stacked=True, archive=True):
+    prof = Profile.from_dict({"schema": SCHEMA, "machine": "T", "os": "linux", "data_root": str(tmp_path / "data"),
+                              "media_root": str(tmp_path / "media"), "limits": {"min_free_gb": 0.001}},
+                             path=tmp_path / "machine.json")
+    folder = _local_folder(tmp_path / "caps")
+    create_from_local(prof, folder, actor="a")
+    Engine(prof, intake_plan(EP, download=False, job="inv", include_stack_reference=False, include_efm=False),
+           actor="a").run()
+    ws = EpisodeWorkspace(prof, EP)
+    with ws.store.transaction(by="t", reason="fixture") as m:
+        if archive:
+            src = dict(m.doc["sources"])
+            src["archive_item"] = "voy-s01e01-item"
+            m.set_sources(src)
+        if stacked:
+            master = prof.root("prores", EP) / "VOY-S01E01-stack-master.mkv"
+            master.parent.mkdir(parents=True, exist_ok=True)
+            master.write_bytes(b"m" * 5000)
+            m.set_artifact("stack_master", root="prores", name=master.name)
+            m.set("stack.frames", 100, by="t")
+    return prof, ws, folder
+
+
+def test_offered_only_once_stacked_and_only_for_archive_captures(tmp_path):
+    prof, ws, _folder = _episode(tmp_path / "a", stacked=False)
+    plan = plan_release(prof, EP, ws.store.load())
+    assert not plan.ready and "stack master is not rendered" in plan.why_not
+    prof, ws, _folder = _episode(tmp_path / "b", archive=False)
+    plan = plan_release(prof, EP, ws.store.load())
+    assert not plan.ready and "did not come from the Archive" in plan.why_not
+    prof, ws, _folder = _episode(tmp_path / "c")
+    master = prof.root("prores", EP) / "VOY-S01E01-stack-master.mkv"
+    master.unlink()                                            # named, but not on this disk
+    assert "not on this machine" in plan_release(prof, EP, ws.store.load()).why_not
+
+
+def test_the_efm_audio_must_be_chosen_first(tmp_path):
+    prof, ws, _folder = _episode(tmp_path)
+    with ws.store.transaction(by="t", reason="efm") as m:
+        src = dict(m.doc["sources"])
+        caps = [dict(c) for c in src["captures"]]
+        caps[0]["files"] = {**caps[0]["files"], "efm": {"name": "VOY-S01E01-Caretaker-L1.efm", "bytes": 10}}
+        src["captures"] = caps
+        m.set_sources(src)
+    m = ws.store.load()
+    assert "EFM audio" in captures_needed(m, master_present=True)
+    with ws.store.transaction(by="t", reason="efm chosen") as w:
+        w.set("audio.capture", "L1", by="t", note="test")
+    assert captures_needed(ws.store.load(), master_present=True) is None
+
+
+def test_not_while_a_step_reads_them_or_an_intake_waits(tmp_path):
+    prof, ws, _folder = _episode(tmp_path)
+    m = ws.store.load()
+    assert "stack-render is reading them" in plan_release(prof, EP, m, busy_stages={"stack-render"}).why_not
+    assert plan_release(prof, EP, m, busy_stages={"video-quality"}).ready      # a step that does not read them
+    assert "intake" in plan_release(prof, EP, m, intake_queued=True).why_not
+
+
+def test_only_the_inventoried_captures_go(tmp_path):
+    prof, ws, folder = _episode(tmp_path)
+    (folder / "my-notes.txt").write_text("mine")
+    partial = folder / "VOY-S01E01-Caretaker-L1.tbc.partial"
+    partial.write_bytes(b"p" * 10)
+    plan = plan_release(prof, EP, ws.store.load())
+    assert plan.ready and len(plan.files) == 5 and plan.bytes == 2 * 100 + 2 * 2 + 10
+    done = release(plan)
+    assert not done.left and done.bytes == plan.bytes and not done.folder_removed
+    assert sorted(p.name for p in folder.iterdir()) == ["my-notes.txt"]
+    after = plan_release(prof, EP, ws.store.load())
+    assert not after.ready and "no captures" in after.why_not
+
+
+def test_the_folder_goes_when_nothing_else_is_in_it(tmp_path):
+    prof, ws, folder = _episode(tmp_path)
+    done = release(plan_release(prof, EP, ws.store.load()))
+    assert done.folder_removed and not folder.exists()
+
+
+def test_services_record_the_deletion_and_remember_dont_delete_yet(tmp_path):
+    prof, ws, folder = _episode(tmp_path)
+    svc = Services(prof)
+    assert svc.capture_release_offer(EP) is not None
+    svc.defer_capture_release(EP, actor="op")
+    assert svc.capture_release_offer(EP) is None            # asked once: the menu still does it
+    assert svc.capture_release(EP).ready
+    done = svc.release_captures(EP, actor="op")
+    assert done.files and not list(folder.glob("*.tbc"))
+    rec = ws.store.load().doc["sources"]["captures_released"]
+    assert rec["complete"] and rec["by"] == "op" and rec["bytes"] == done.bytes and len(rec["files"]) == 4
+    with pytest.raises(Exception, match="not deleted"):
+        svc.release_captures(EP, actor="op")
+    assert svc.redownload_gib(EP) == pytest.approx(done.bytes / 2**30)   # a hand-run intake asks first
+
+
+@pytest.mark.gui
+def test_the_prompt_offers_delete_and_dont_delete_yet(tmp_path, qtbot):
+    from PySide6.QtWidgets import QPushButton
+
+    from fstk.ui.app import MainWindow
+
+    prof, ws, folder = _episode(tmp_path)
+    w = MainWindow(Services(prof), actor="op")
+    qtbot.addWidget(w)
+    w.banner.setVisible(False)
+    w._release_offered = set()
+    assert w.offer_release_captures(EP.canonical)
+    assert "captures" in w.banner.label.text() and "Delete them to make room?" in w.banner.label.text()
+    labels = [w.banner.buttons.itemAt(i).widget().text() for i in range(w.banner.buttons.count())]
+    assert labels == ["Delete", "Don't delete yet"]
+    assert not w.offer_release_captures(EP.canonical)       # not asked twice in one sitting
+    delete = next(w.banner.buttons.itemAt(i).widget() for i in range(w.banner.buttons.count())
+                  if isinstance(w.banner.buttons.itemAt(i).widget(), QPushButton)
+                  and w.banner.buttons.itemAt(i).widget().text() == "Delete")
+    delete.click()
+    assert not list(folder.glob("*.tbc")) and "GiB freed" in w.banner.label.text()
+
+
+@pytest.mark.gui
+def test_dont_delete_yet_keeps_them_and_is_not_asked_again(tmp_path, qtbot):
+    from fstk.ui.app import MainWindow
+
+    prof, ws, folder = _episode(tmp_path)
+    w = MainWindow(Services(prof), actor="op")
+    qtbot.addWidget(w)
+    w._release_offered = set()
+    assert w.offer_release_captures(EP.canonical)
+    w.keep_captures(EP.canonical)
+    assert list(folder.glob("*.tbc")) and "kept" in w.banner.label.text()
+    w2 = MainWindow(Services(prof), actor="op")             # a new sitting: still not asked
+    qtbot.addWidget(w2)
+    w2._release_offered = set()
+    assert not w2.offer_release_captures(EP.canonical)

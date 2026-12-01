@@ -460,7 +460,9 @@ class EpisodePicker(QDialog):
         except FstkError as exc:
             QMessageBox.warning(self, "Cannot adopt", str(exc))
             return
-        missing = [r for r in report["media"] if r["status"] != "present" and r.get("sender_had_it")]
+        from fstk.workspace.shared import still_missing
+
+        missing = still_missing(report["media"])
         if report["unmapped_tokens"]:
             QMessageBox.information(self, "Adopted — paths to check", "Paths this machine profile cannot place: "
                                     + ", ".join(report["unmapped_tokens"]))

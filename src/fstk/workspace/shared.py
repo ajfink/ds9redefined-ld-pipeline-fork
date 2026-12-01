@@ -266,13 +266,21 @@ class SharedTree:
         """Each manifest artifact and each capture file: logical location, size + head/tail hash if present here,
         and (on a shared volume) the path another machine can reach it by."""
         from . import media_transfer as mt
+        from .capture_release import captures_needed, master_present
 
         m = ManifestStore(self._local_state(episode) / "manifest").load()
         rows = []
         for key, spec in sorted(m.doc["artifacts"].items()):
             path, logical = self._artifact_path(episode, spec)
+            if key in mt.FULL_CHECK:
+                logical["verify"] = mt.VERIFY_FULL
             rows.append(mt.file_row(key, path, self.pmap, **logical))
-        rows += mt.capture_rows(self.profile, episode, m.doc.get("sources") or {}, self.pmap)
+        sources = m.doc.get("sources") or {}
+        why = captures_needed(m, master_present=master_present(self.profile, episode, m))
+        if why is None:                     # stacked, EFM chosen: the work left does not read the captures
+            rows += mt.capture_rows(self.profile, episode, sources, self.pmap, needed=False)
+        else:
+            rows += mt.capture_rows(self.profile, episode, sources, self.pmap)
         return rows
 
     def _artifact_path(self, episode: EpisodeId, spec: dict) -> tuple[Path, dict]:
@@ -468,10 +476,12 @@ class SharedTree:
             sent = listed.get(key, {})
             path = places[key]
             row = {"artifact": key, "local_path": str(path) if path else "", "sender_had_it": bool(sent.get("present"))}
-            for k in ("bytes", "sha256", "scope", "reachable", "capture", "name"):
+            for k in ("bytes", "sha256", "scope", "reachable", "capture", "name", "needed", "verify"):
                 if sent.get(k) is not None:
                     row[k] = sent[k]
-            if path is None:
+            if sent.get("needed") is False and (path is None or not path.is_file()):
+                row["status"], row["how"] = NOT_NEEDED, "the episode is stacked: the work left does not read it"
+            elif path is None:
                 row["status"], row["how"] = "missing", no_folder
             elif not path.is_file():
                 row["status"] = "missing"
@@ -536,6 +546,14 @@ def try_publish(profile, episode: EpisodeId) -> str:
         return f"published {episode} snapshot {doc['snapshot']} ({doc['state']})"
     except (FstkError, OSError) as exc:
         return f"not published: {exc}"
+
+
+NOT_NEEDED = "not needed"
+
+
+def still_missing(rows: list[dict]) -> list[dict]:
+    """Rows the sender had that are not here yet (a capture the work left does not need is not missing)."""
+    return [r for r in rows if r.get("status") not in ("present", NOT_NEEDED) and r.get("sender_had_it")]
 
 
 def media_line(row: dict) -> str:

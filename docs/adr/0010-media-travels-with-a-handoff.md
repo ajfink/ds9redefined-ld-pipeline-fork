@@ -26,3 +26,7 @@ copying by hand). That blocked the other multi-machine ideas (splitting work, ro
 * A hand-off after intake no longer costs a re-download; a hand-off after the render no longer costs a re-render.
 * The share needs room for the media while a transfer is in flight; the sender checks the free space first.
 * Not measured yet: copy speed over the owner's network; Windows ↔ macOS file names in the transfer folder.
+
+## Amended by ADR 0013 (2026-12-01)
+Once the episode is stacked, its captures are listed as not needed and do not travel; the stack master and the
+lossless intermediate are checked on every byte, not by head/tail hash.

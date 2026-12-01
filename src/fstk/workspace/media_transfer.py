@@ -11,12 +11,23 @@ it is put in place:
   (when the person ticks it in the hand-off window), writes ``complete.json`` last, and the receiver copies them
   out and removes the folder once everything verified.
 
-Captures (the downloaded TBC/JSON/EFM files) travel too, so the receiver can stack without downloading. A file
-that cannot be brought is listed with the reason; nothing is guessed, and nothing in place is overwritten.
+Captures (the downloaded TBC/JSON/EFM files) travel too, so the receiver can stack without downloading. Once the
+episode is stacked (the lossless master rendered and the EFM audio chosen), nothing left to do reads them, so they
+are listed as not needed and neither sent nor brought: moving a stacked episode costs the master and the working
+files, not 300–600 GiB of captures.
+
+The final encode must come from a lossless source, so the files it is made from (the stack master and the lossless
+intermediate, :data:`FULL_CHECK`) are checked on every byte, not by size and head/tail hash only: the sender hashes
+each one as it reads it into the shared folder, the receiver hashes what it reads and then its own copy, and all
+must agree. A file brought directly from a shared disk has no sender hash; there the receiver's copy must match
+every byte it read.
+
+A file that cannot be brought is listed with the reason; nothing is guessed, and nothing in place is overwritten.
 """
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import os
 import shutil
 from collections.abc import Callable
@@ -32,6 +43,9 @@ CHUNK = 8 * 1024 * 1024
 TRANSFER_DIR = "transfer"
 COMPLETE = "complete.json"
 Progress = Callable[[int, int, str], None]          # (bytes done, bytes total, file name)
+#: The files the final encode is made from: checked on every byte when they move between machines.
+FULL_CHECK = frozenset({"stack_master", "lossless_intermediate"})
+VERIFY_FULL = "every-byte"
 
 
 class TransferError(FstkError):
@@ -58,10 +72,21 @@ def capture_files(profile, episode: EpisodeId, sources: dict) -> list[tuple[str,
     return out
 
 
-def capture_rows(profile, episode: EpisodeId, sources: dict, pmap) -> list[dict]:
-    """Inventory rows for the episode's capture files (sources.captures), on this machine."""
-    return [file_row(key, path, pmap, capture=True, name=name)
-            for key, name, path in capture_files(profile, episode, sources)]
+def capture_rows(profile, episode: EpisodeId, sources: dict, pmap, *, needed: bool = True) -> list[dict]:
+    """Inventory rows for the episode's capture files (sources.captures), on this machine.
+
+    ``needed=False`` (the episode is stacked): listed for the record, with their size, but not hashed, sent or
+    brought."""
+    if needed:
+        return [file_row(key, path, pmap, capture=True, name=name)
+                for key, name, path in capture_files(profile, episode, sources)]
+    rows = []
+    for key, name, path in capture_files(profile, episode, sources):
+        row = {"artifact": key, "capture": True, "name": name, "present": path.is_file(), "needed": False}
+        if row["present"]:
+            row["bytes"] = path.stat().st_size
+        rows.append(row)
+    return rows
 
 
 def file_row(key: str, path: Path, pmap, **extra) -> dict:
@@ -82,8 +107,25 @@ def transfer_folder(shared_root: Path, episode: EpisodeId, handoff_utc: str) -> 
     return Path(shared_root) / TRANSFER_DIR / f"{episode.slug}-{stamp}"
 
 
-def _copy(src: Path, dst: Path, *, progress: Progress | None, done: int, total: int, cancel=None) -> int:
-    """Copy ``src`` to ``dst`` through ``dst.partial`` (never over an existing file). Returns bytes copied."""
+def every_byte(row: dict) -> bool:
+    return row.get("verify") == VERIFY_FULL
+
+
+def full_hash(path: Path, *, cancel=None) -> str:
+    """SHA-256 of the whole file (stoppable)."""
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as fh:
+        while block := fh.read(CHUNK):
+            if cancel is not None and cancel.is_set():
+                raise TransferError("stopped by the person")
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def _copy(src: Path, dst: Path, *, progress: Progress | None, done: int, total: int, cancel=None,
+          digest=None) -> int:
+    """Copy ``src`` to ``dst`` through ``dst.partial`` (never over an existing file). Returns bytes copied.
+    ``digest`` (a hashlib object) is fed every byte read, so a whole-file hash costs no second read."""
     if dst.exists():
         raise TransferError(f"{dst} already exists; it is never overwritten")
     dst.parent.mkdir(parents=True, exist_ok=True)
@@ -94,6 +136,8 @@ def _copy(src: Path, dst: Path, *, progress: Progress | None, done: int, total: 
             while block := a.read(CHUNK):
                 if cancel is not None and cancel.is_set():
                     raise TransferError("stopped by the person; the unfinished copy was removed")
+                if digest is not None:
+                    digest.update(block)
                 b.write(block)
                 n += len(block)
                 if progress:
@@ -133,27 +177,36 @@ def stage(rows: list[dict], sources: dict[str, Path], folder: Path, *, progress:
         return bool(receiver_volumes) and reach.startswith("{volume:") and \
             reach[len("{volume:"):].split("}", 1)[0] in receiver_volumes
 
-    wanted = [r for r in rows if r.get("present") and r["artifact"] in sources and not direct(r)]
+    wanted = [r for r in rows if r.get("present") and r.get("needed", True) and r["artifact"] in sources
+              and not direct(r)]
     total = sum(int(r.get("bytes") or 0) for r in wanted)
     need = total - sum(int(r.get("bytes") or 0) for r in wanted if (folder / staged_name(r)).is_file())
     free = shutil.disk_usage(folder).free
     if need > free:
         raise TransferError(f"the shared folder has {free / 2**30:.1f} GiB free; the media need {need / 2**30:.1f} GiB")
     done = 0
-    files = {}
+    files, hashes = {}, {}
     for r in wanted:
-        dst = folder / staged_name(r)
+        src, dst = sources[r["artifact"]], folder / staged_name(r)
         if dst.is_file() and not verify(dst, r):
+            if every_byte(r):                              # its whole-file hash comes from the source itself
+                if progress:
+                    progress(done, total, f"{src.name} (checking every byte)")
+                hashes[r["artifact"]] = full_hash(src, cancel=cancel)
             done += int(r.get("bytes") or 0)              # copied by an earlier, interrupted staging
         else:
             if dst.exists():
                 dst.unlink()
-            done += _copy(sources[r["artifact"]], dst, progress=progress, done=done, total=total, cancel=cancel)
+            digest = hashlib.sha256() if every_byte(r) else None
+            done += _copy(src, dst, progress=progress, done=done, total=total, cancel=cancel, digest=digest)
             why = verify(dst, r)
             if why:
                 raise TransferError(f"{dst.name}: {why} after copying")
+            if digest is not None:
+                hashes[r["artifact"]] = digest.hexdigest()
         files[r["artifact"]] = staged_name(r)
-    doc = {"schema": "fstk-media-transfer-v1", "utc": utc_now_iso(), "files": files, "bytes": total}
+    doc = {"schema": "fstk-media-transfer-v1", "utc": utc_now_iso(), "files": files, "bytes": total,
+           "sha256_full": hashes}
     atomic_write_json(folder / COMPLETE, doc)
     return doc
 
@@ -171,10 +224,12 @@ def bring(rows: list[dict], *, transfer: Path | None, decode: Callable[[str], st
     """Bring each row whose ``status`` is missing to its ``local_path``: from the transfer folder when it is
     complete, else directly from a reachable volume path. Every copy is verified against the row; a file that
     does not verify is removed again. Returns the rows with ``status`` and ``how`` updated."""
-    staged = {}
+    staged, sender_full = {}, {}
     if transfer is not None and (transfer / COMPLETE).is_file():
         with contextlib.suppress(Exception):
-            staged = dict(read_json(transfer / COMPLETE).get("files") or {})
+            doc = read_json(transfer / COMPLETE)
+            staged = dict(doc.get("files") or {})
+            sender_full = dict(doc.get("sha256_full") or {})
     def wanted(r: dict) -> bool:
         return r.get("status") == "missing" and bool(r.get("sender_had_it"))
 
@@ -201,22 +256,42 @@ def bring(rows: list[dict], *, transfer: Path | None, decode: Callable[[str], st
             r["how"] = ("not in the shared folder yet (the sender is still copying it, or did not send it)"
                         if transfer is not None and not staged else "no copy this machine can reach")
             continue
+        digest = hashlib.sha256() if every_byte(r) else None
+        copied = False
         try:
-            done += _copy(src, dst, progress=progress, done=done, total=total, cancel=cancel)
+            done += _copy(src, dst, progress=progress, done=done, total=total, cancel=cancel, digest=digest)
+            copied = True
+            why = verify(dst, r)
+            if not why and digest is not None:
+                if progress:
+                    progress(done, total, f"{dst.name} (checking every byte)")
+                why = _every_byte_why(dst, digest.hexdigest(), sender_full.get(r["artifact"]), cancel=cancel)
         except TransferError as exc:
+            if copied:                                     # stopped while checking: never left half-trusted
+                with contextlib.suppress(OSError):
+                    dst.unlink()
             r["how"] = str(exc)
             if cancel is not None and cancel.is_set():
                 break
             continue
-        why = verify(dst, r)
         if why:
             with contextlib.suppress(OSError):
                 dst.unlink()
             r["how"] = f"copied but {why}; removed again"
         else:
-            r["status"], r["how"] = "present", how
+            r["status"], r["how"] = "present", how + (" (every byte checked)" if digest is not None else "")
     out += [dict(x) for x in rows[len(out):]]
     return out
+
+
+def _every_byte_why(dst: Path, read_sha: str, sender_sha: str | None, *, cancel=None) -> str:
+    """"" when the copy here matches every byte read for it (and the sender's own whole-file hash, when it sent
+    one), else why not."""
+    if sender_sha and read_sha != sender_sha:
+        return "what arrived differs from the sender's file (whole-file hash)"
+    if full_hash(dst, cancel=cancel) != read_sha:
+        return "the copy written here differs from what was read (whole-file hash)"
+    return ""
 
 
 def finish_transfer(transfer: Path | None, rows: list[dict]) -> bool:

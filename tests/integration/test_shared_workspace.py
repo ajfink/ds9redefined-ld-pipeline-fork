@@ -230,7 +230,7 @@ def test_media_travels_through_the_shared_folder_and_is_verified(pair, tmp_path)
     assert not any(k.startswith("capture:") for k in staged["files"])
     done = mt.bring_media(EP)
     row = next(r for r in done["media"] if r["artifact"] == "stack_master")
-    assert row["status"] == "present" and row["how"] == "through the shared folder"
+    assert row["status"] == "present" and row["how"] == "through the shared folder (every byte checked)"
     assert (mac.root("prores", EP) / "master.mov").read_bytes() == master.read_bytes()
     assert done["transfer_removed"] and not (pc_a.shared_root / handoff["transfer"]).exists()
 
@@ -244,6 +244,86 @@ def test_captures_go_through_the_share_when_the_receiver_does_not_reach_their_vo
     lt.handoff(EP, to=mt.device, actor="a", send_media=True)
     staged = lt.stage_media(EP)                              # the Mac has not said which volumes it reaches
     assert any(k.startswith("capture:") for k in staged["files"])
+
+
+def _stacked(pc_a, folder, *, master_bytes: bytes):
+    create_from_local(pc_a, folder, actor="a")
+    Engine(pc_a, intake_plan(EP, download=False, job="inv", include_stack_reference=False, include_efm=False),
+           actor="a").run()
+    ws = EpisodeWorkspace(pc_a, EP)
+    master = pc_a.root("prores", EP) / "master.mkv"
+    master.parent.mkdir(parents=True)
+    master.write_bytes(master_bytes)
+    with ws.store.transaction(by="t", reason="stacked") as m:
+        m.set_artifact("stack_master", root="prores", name="master.mkv")
+        m.set("stack.frames", 100, by="t")
+    return master
+
+
+def test_a_stacked_episode_hands_off_without_its_captures(pair):
+    """Once the master is rendered (and the EFM audio chosen), nothing left reads the captures: they are listed as
+    not needed, not sent through the share, not brought, and not reported missing."""
+    pc_a, mac, folder = pair
+    master = _stacked(pc_a, folder, master_bytes=b"m" * 300_000)
+    lt, mt = SharedTree(pc_a), SharedTree(mac)
+    inventory = lt.media_inventory(EP)
+    caps = [r for r in inventory if r.get("capture")]
+    assert caps and all(r["needed"] is False and "sha256" not in r for r in caps)
+    from fstk.ui.services import Services
+
+    assert Services(pc_a).media_gib(EP) == pytest.approx(len(master.read_bytes()) / 2**30)
+    lt.handoff(EP, to=mt.device, actor="a", send_media=True)
+    staged = lt.stage_media(EP)
+    assert list(staged["files"]) == ["stack_master"]
+    for p in folder.iterdir():                   # the Mac would not reach the sender's captures either
+        p.rename(p.with_name(p.name + ".away"))
+    rep = mt.adopt(EP, source=lt.device, actor="b")
+    status = {r["artifact"]: r["status"] for r in rep["media"]}
+    assert {s for k, s in status.items() if k.startswith("capture:")} == {"not needed"}
+    done = mt.bring_media(EP)
+    from fstk.workspace.shared import still_missing
+
+    assert still_missing(done["media"]) == [] and done["transfer_removed"]
+    assert (mac.root("prores", EP) / "master.mkv").read_bytes() == master.read_bytes()
+
+
+def test_the_master_is_checked_on_every_byte_not_just_head_and_tail(pair):
+    """The final encode comes from a lossless source: a master whose middle changed on the way (same size, same
+    first and last MiB) is caught and removed, not kept."""
+    pc_a, mac, folder = pair
+    size = 24 * 2**20
+    master = _stacked(pc_a, folder, master_bytes=bytes(size))
+    lt, mt = SharedTree(pc_a), SharedTree(mac)
+    handoff = lt.handoff(EP, to=mt.device, actor="a", send_media=True)
+    staged = lt.stage_media(EP)
+    assert set(staged["sha256_full"]) == {"stack_master"}
+    sent = pc_a.shared_root / handoff["transfer"] / staged["files"]["stack_master"]
+    with sent.open("r+b") as fh:                 # one flipped byte in the middle, on the share
+        fh.seek(size // 2)
+        fh.write(b"\x01")
+    mt.adopt(EP, source=lt.device, actor="b")
+    done = mt.bring_media(EP)
+    row = next(r for r in done["media"] if r["artifact"] == "stack_master")
+    assert row["status"] == "missing" and "differs from the sender's file" in row["how"]
+    assert not (mac.root("prores", EP) / "master.mkv").exists() and not done["transfer_removed"]
+    with sent.open("r+b") as fh:                 # put right: it comes over and every byte is checked
+        fh.seek(size // 2)
+        fh.write(b"\x00")
+    done = mt.bring_media(EP)
+    row = next(r for r in done["media"] if r["artifact"] == "stack_master")
+    assert row["status"] == "present" and "every byte checked" in row["how"]
+    assert (mac.root("prores", EP) / "master.mkv").read_bytes() == master.read_bytes()
+
+
+def test_every_byte_check_from_a_shared_disk_without_a_sender_hash(tmp_path):
+    from fstk.workspace import media_transfer as mtx
+
+    src = tmp_path / "master.mkv"
+    src.write_bytes(b"a" * 50_000)
+    row = {**mtx.file_row("stack_master", src, None), "verify": mtx.VERIFY_FULL}
+    out = mtx.bring([{**row, "status": "missing", "sender_had_it": True, "local_path": str(tmp_path / "here.mkv"),
+                      "reachable": "{volume:v}/master.mkv"}], transfer=None, decode=lambda token: str(src))
+    assert out[0]["status"] == "present" and out[0]["how"].endswith("(every byte checked)")
 
 
 def test_a_copy_that_does_not_match_the_inventory_is_removed(tmp_path):

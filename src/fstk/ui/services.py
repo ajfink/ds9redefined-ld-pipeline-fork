@@ -137,12 +137,13 @@ class Services:
         return tree.handoff(EpisodeId.parse(str(episode)), to=to, actor=actor, note=note, send_media=send_media)
 
     def media_gib(self, episode: str | EpisodeId) -> float:
-        """GiB of the episode's media present on this machine (artifacts and captures): what a hand-off could send."""
+        """GiB of the episode's media present on this machine that the work left needs (artifacts, and the captures
+        until the episode is stacked): what a hand-off would send."""
         tree = self.shared_tree()
         if tree is None:
             return 0.0
         rows = tree.media_inventory(EpisodeId.parse(str(episode)))
-        return sum(int(r.get("bytes") or 0) for r in rows if r.get("present")) / 2**30
+        return sum(int(r.get("bytes") or 0) for r in rows if r.get("present") and r.get("needed", True)) / 2**30
 
     def stage_media(self, episode: str | EpisodeId, *, progress=None, cancel=None) -> dict:
         tree = self.shared_tree()
@@ -633,6 +634,82 @@ class Services:
             atomic_write_json(report, doc)
             doc["report"] = str(report)
         return doc
+
+    # ---------------------------------------------------------------- captures after the stack
+    def _busy_stages(self, episode: EpisodeId) -> set[str]:
+        """Stages of this episode running right now (jobs whose lock a live process holds)."""
+        from fstk.workspace.removal import running_jobs
+
+        busy: set[str] = set()
+        for desc in running_jobs(self.profile, episode):
+            job = desc.split(" (", 1)[0]
+            with contextlib.suppress(OSError, ValueError):
+                state = self.job_state(episode, job)
+                plan = json.loads((self.workspace(episode).job_dir(job) / "plan.json").read_text(encoding="utf-8"))
+                stage_of = {s["id"]: s["stage"] for s in plan.get("steps", [])}
+                busy |= {stage_of.get(sid, sid) for sid, st in state.get("steps", {}).items()
+                         if st.get("status") == "running"}
+        return busy
+
+    def capture_release(self, episode: str | EpisodeId):
+        """Whether the episode's captures can be deleted now (``workspace.capture_release.ReleasePlan``)."""
+        from fstk.workflow.queue import QUEUED, RUNNING
+        from fstk.workspace.capture_release import plan_release
+
+        ws = self.workspace(episode)
+        ep = ws.episode
+        with contextlib.suppress(Exception):
+            self.queue_store().sync()
+        intake_waiting = any(i.episode == ep.canonical and i.kind == "intake" and i.status in (QUEUED, RUNNING)
+                             for i in self.queue_store().items)
+        return plan_release(self.profile, ep, ws.store.load(), busy_stages=self._busy_stages(ep),
+                            intake_queued=intake_waiting)
+
+    def capture_release_offer(self, episode: str | EpisodeId):
+        """The release plan when the "Delete / Don't delete yet" prompt should appear: ready, and the person has not
+        said "Don't delete yet" for this episode. Else None."""
+        from fstk.workspace.capture_release import decision
+
+        plan = self.capture_release(episode)
+        if not plan.ready or decision(self.workspace(episode).state_dir):
+            return None
+        return plan
+
+    def redownload_gib(self, episode: str | EpisodeId) -> float:
+        """GiB an intake would download again because the captures were deleted after the stack (0: none)."""
+        from fstk.workspace.capture_release import capture_names, released_info
+
+        try:
+            ws = self.workspace(episode)
+            m = ws.store.load()
+            rec = released_info(m)
+            if not rec:
+                return 0.0
+            folder = self.profile.episode_downloads(ws.episode, m.doc.get("sources") or {})
+        except (FstkError, OSError, ValueError):
+            return 0.0
+        gone = [n for n in capture_names(m) if not (folder / n).is_file()]
+        return float(rec.get("bytes") or 0) / 2**30 if gone else 0.0
+
+    def defer_capture_release(self, episode: str | EpisodeId, *, actor: str) -> None:
+        from fstk.workspace.capture_release import defer
+
+        defer(self.workspace(episode).state_dir, actor=actor)
+
+    def release_captures(self, episode: str | EpisodeId, *, actor: str):
+        """Delete the captures the plan lists (checked again now) and record it. Returns ``Released``."""
+        from fstk.workspace.capture_release import record, release
+
+        plan = self.capture_release(episode)
+        if not plan.ready:
+            raise FstkError(f"the captures of {episode} are not deleted: {plan.why_not or 'nothing to delete'}")
+        done = release(plan)
+        ws = self.workspace(episode)
+        if done.files:
+            record(ws.store, ws.episode, done, actor=actor)
+        LOG_SETTINGS.info("captures released episode=%s files=%d bytes=%d left=%d", ws.episode, len(done.files), done.bytes,
+                 len(done.left))
+        return done
 
     # ---------------------------------------------------------------- EFM capture review
     def _ctx(self, episode: str | EpisodeId, actor: str = "ui"):
