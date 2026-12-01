@@ -883,3 +883,94 @@ def test_a_hand_off_already_taken_over_is_not_taken_back(services, qtbot, monkey
     monkeypatch.setattr("fstk.ui.app.QMessageBox.information", lambda *a: told.append(a[2]))
     w.ask_handoff()
     assert told and "taken over by mac-1" in told[0]
+
+
+@pytest.mark.parametrize("choice", ["accept", "decline", None])
+def test_a_hand_off_to_this_machine_asks_once(services, qtbot, monkeypatch, choice):
+    """Owner 2026-12-01: when a hand-off is made to this machine, a popup asks whether to accept it."""
+    from fstk.ui.app import MainWindow
+
+    w = MainWindow(services, actor="op")
+    qtbot.addWidget(w)
+    item = {"episode": "DS9:S01E20", "from": "FLEX-1A2B3C4D", "title": "Duet", "blocked": "",
+            "handoff": {"utc": "2026-12-01T18:00:00Z", "note": "", "media": [], "direct": {"token": "x"}}}
+    calls, asked = [], []
+    monkeypatch.setattr(w, "_handoff_choice_incoming", lambda it: asked.append(it["episode"]) or choice)
+    monkeypatch.setattr(services, "adopt", lambda ep, source, actor: calls.append(("adopt", ep, source)) or
+                        {"media": [{"artifact": "stack_master", "status": "missing", "sender_had_it": True}]})
+    monkeypatch.setattr(services, "decline_handoff", lambda ep, **k: calls.append(("decline", ep, k["source"])))
+    monkeypatch.setattr(w, "move_media", lambda how, ep: calls.append((how, ep)))
+    monkeypatch.setattr(w, "select_episode", lambda ep: None)
+    monkeypatch.setattr(w, "_queue_next_run", lambda ep: calls.append(("queue", ep)))
+    w._incoming_loaded([item])
+    w._incoming_loaded([item])                                   # the next check does not ask again
+    assert asked == ["DS9:S01E20"]
+    assert calls == {"accept": [("adopt", "DS9:S01E20", "FLEX-1A2B3C4D"), ("bring", "DS9:S01E20")],
+                     "decline": [("decline", "DS9:S01E20", "FLEX-1A2B3C4D")], None: []}[choice]
+
+
+def test_a_declined_hand_off_is_told_on_the_sending_machine_with_take_it_back(services, qtbot, monkeypatch):
+    from fstk.ui.app import MainWindow
+
+    w = MainWindow(services, actor="op")
+    qtbot.addWidget(w)
+    monkeypatch.setattr(w, "notify", lambda *a: None)
+    taken = []
+    monkeypatch.setattr(services, "reclaim", lambda ep, actor: taken.append(ep))
+    d = {"episode": "DS9:S01E20", "to": "MAC-11112222", "by": "b", "why": "", "utc": "2026-12-01T18:05:00Z"}
+    w._declines_loaded([d])
+    assert "MAC declined the hand-off of DS9:S01E20" in w.banner.label.text()
+    buttons = [w.banner.buttons.itemAt(i).widget() for i in range(w.banner.buttons.count())]
+    next(b for b in buttons if b.text() == "Take it back").click()
+    assert taken == ["DS9:S01E20"]
+    w.banner.setVisible(False)
+    w._declines_loaded([d])                                      # told once
+    assert w.banner.isHidden()
+
+
+
+def _takeover_window(services, qtbot, monkeypatch, tmp_path):
+    from fstk.ui.app import MainWindow
+
+    w = MainWindow(services, actor="op")
+    qtbot.addWidget(w)
+    monkeypatch.setattr(w.queue_runner, "start", lambda: None)            # queued, not run, in the test
+    monkeypatch.setattr(w, "select_episode", lambda ep: None)
+    monkeypatch.setattr(services, "intake_done", lambda ep: True)
+    monkeypatch.setattr(services, "run_blocker", lambda ep: "")
+    monkeypatch.setattr(services, "write_delivery_plan", lambda ep: review_plan(tmp_path))
+    return w
+
+
+def test_accepting_a_hand_off_with_nothing_to_bring_queues_its_remaining_work(services, qtbot, monkeypatch,
+                                                                             tmp_path):
+    """Owner 2026-12-01: an accepted episode's remaining stages join the receiving machine's queue and start by
+    the queue's own order and load rules."""
+    w = _takeover_window(services, qtbot, monkeypatch, tmp_path)
+    monkeypatch.setattr(services, "adopt", lambda ep, source, actor: {"media": []})
+    monkeypatch.setattr(w, "_handoff_choice_incoming", lambda it: "accept")
+    w.ask_incoming_handoff({"episode": "DS9:S01E20", "from": "FLEX-1", "handoff": {"utc": "x"}})
+    assert [(i.episode, i.status) for i in w.queue_runner.store.items] == [("DS9:S01E20", "queued")]
+    assert "its delivery joined this machine's queue" in w.banner.label.text()
+
+
+def test_an_accepted_episode_with_media_to_bring_is_queued_once_they_are_here(services, qtbot, monkeypatch,
+                                                                             tmp_path):
+    w = _takeover_window(services, qtbot, monkeypatch, tmp_path)
+    missing = [{"artifact": "stack_master", "status": "missing", "sender_had_it": True}]
+    monkeypatch.setattr(services, "adopt", lambda ep, source, actor: {"media": missing})
+    brought = {"first": True}
+
+    def bring(ep, progress=None, cancel=None):
+        if brought.pop("first", False):                    # the first try leaves a file missing
+            return {"media": missing}
+        return {"media": [{**missing[0], "status": "present"}]}
+
+    monkeypatch.setattr(services, "bring_media", bring)
+    monkeypatch.setattr(w, "_handoff_choice_incoming", lambda it: "accept")
+    w.ask_incoming_handoff({"episode": "DS9:S01E20", "from": "FLEX-1", "handoff": {"utc": "x"}})
+    qtbot.waitUntil(lambda: not (w._media_jobs or {}), timeout=5000)
+    assert w.queue_runner.store.items == []                   # not without its media
+    w.move_media("bring", "DS9:S01E20")                       # Try again
+    qtbot.waitUntil(lambda: bool(w.queue_runner.store.items), timeout=5000)
+    assert [(i.episode, i.status) for i in w.queue_runner.store.items] == [("DS9:S01E20", "queued")]

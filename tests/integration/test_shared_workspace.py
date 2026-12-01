@@ -483,3 +483,38 @@ def test_an_episode_running_here_is_not_handed_off_and_its_waiting_items_leave_t
     store.save()
     out = svc.handoff(EP, to=mt.device, actor="a")
     assert out["queue_items_removed"] == 2 and not [i for i in store.items if i.episode == EP.canonical]
+
+
+def test_a_hand_off_to_this_machine_is_listed_until_taken_over_or_declined(pair):
+    """Owner 2026-12-01: the target machine asks whether to accept a hand-off. It is listed once addressed here,
+    gone once taken over; a decline is written where the sender sees it."""
+    pc_a, mac, folder = pair
+    _stacked(pc_a, folder, master_bytes=b"m" * 1000)
+    lt, mt = SharedTree(pc_a), SharedTree(mac)
+    assert mt.incoming_handoffs() == []
+    h = lt.handoff(EP, to=mt.device, actor="a", note="encode is next")
+    (item,) = mt.incoming_handoffs()
+    assert item["episode"] == EP.canonical and item["from"] == lt.device and item["handoff"]["note"] == "encode is next"
+    assert item["blocked"] == "" and lt.incoming_handoffs() == []          # only the target is asked
+    mt.decline(EP, source=lt.device, handoff=item["handoff"], actor="b", why="no room")
+    assert mt.incoming_handoffs() == []
+    (d,) = lt.declined_handoffs()
+    assert d["episode"] == EP.canonical and d["to"] == mt.device and d["why"] == "no room"
+    lt.reclaim(EP, actor="a")                                            # taken back: nothing stands
+    assert lt.declined_handoffs() == []
+    h = lt.handoff(EP, to=mt.device, actor="a")                          # a new hand-off is asked again
+    assert [i["handoff"]["utc"] for i in mt.incoming_handoffs()] == [h["utc"]]
+    mt.adopt(EP, source=lt.device, actor="b")
+    assert mt.incoming_handoffs() == []                                  # taken over
+
+
+def test_a_hand_off_to_a_machine_that_already_has_the_episode_says_why_it_waits(pair):
+    pc_a, mac, folder = pair
+    _stacked(pc_a, folder, master_bytes=b"m" * 1000)
+    from fstk.manifest.model import Manifest
+
+    EpisodeWorkspace(mac, EP).store.create(Manifest.new(EP, title="t"), by="b", reason="its own project of it")
+    lt, mt = SharedTree(pc_a), SharedTree(mac)
+    lt.handoff(EP, to=mt.device, actor="a")
+    (item,) = mt.incoming_handoffs()
+    assert "already has a project" in item["blocked"]

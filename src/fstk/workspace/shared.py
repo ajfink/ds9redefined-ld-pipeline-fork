@@ -157,6 +157,70 @@ class SharedTree:
             found[canonical] = self.presence(EpisodeId.parse(canonical))
         return found
 
+    # ------------------------------------------------------------------ incoming hand-offs (owner 2026-12-01)
+    def incoming_handoffs(self) -> list[dict]:
+        """Hand-offs other machines addressed to this one that it has not taken over or declined. Each:
+        ``episode``, ``from``, ``handoff`` (the record: utc, note, snapshot, media, transfer/direct), ``title``,
+        ``blocked`` (why it cannot be taken over here as things stand, else "")."""
+        out = []
+        for canonical, rows in self.all_presence().items():
+            ep = EpisodeId.parse(canonical)
+            for p in rows:
+                h = p.detail.get("handoff") or {}
+                if p.mine or p.state != "handed-off" or h.get("to") != self.device:
+                    continue
+                if self.declined(ep, p.device, h):
+                    continue
+                state = self.profile.episode_state_dir(ep)
+                blocked = ""
+                if (state / "manifest").is_dir() or ManifestStore(state / "manifest").exists():
+                    adopted = state / ADOPTED_MARKER
+                    with contextlib.suppress(OSError, ValueError, FstkError):
+                        frm = read_json(adopted).get("from") or {} if adopted.is_file() else {}
+                        if frm.get("device") == p.device and frm.get("snapshot") == h.get("snapshot"):
+                            continue                         # already taken over
+                    blocked = (f"this machine already has a project for {canonical}; remove it first (Episode › "
+                               "Remove episode…, just the entry and project) to take this one over")
+                out.append({"episode": canonical, "from": p.device, "handoff": h, "title": p.title,
+                            "blocked": blocked})
+        return out
+
+    def _declined_path(self, episode: EpisodeId) -> Path:
+        return self._own(episode) / "handoff-declined.json"
+
+    def decline(self, episode: EpisodeId, *, source: str, handoff: dict, actor: str, why: str = "") -> None:
+        """Say no to a hand-off addressed to this machine; written in this machine's own folder, where the sender
+        sees it (``declined_handoffs``)."""
+        self._own(episode).mkdir(parents=True, exist_ok=True)
+        atomic_write_json(self._declined_path(episode), {
+            "schema": "fstk-handoff-declined-v1", "episode": episode.canonical, "from": source,
+            "handoff_utc": handoff.get("utc"), "snapshot": handoff.get("snapshot"), "by": actor, "why": why,
+            "utc": utc_now_iso()})
+
+    def declined(self, episode: EpisodeId, source: str, handoff: dict, *, by: str | None = None) -> dict | None:
+        """The decline of this very hand-off by ``by`` (default: this machine), if any."""
+        path = (self.episode_dir(by, episode) if by else self._own(episode)) / "handoff-declined.json"
+        with contextlib.suppress(OSError, ValueError, FstkError):
+            doc = read_json(path) if path.is_file() else None
+            if doc and doc.get("from") == source and doc.get("handoff_utc") == handoff.get("utc"):
+                return doc
+        return None
+
+    def declined_handoffs(self) -> list[dict]:
+        """This machine's standing hand-offs that their target declined: ``episode``, ``to``, ``by``, ``why``."""
+        out = []
+        for marker in sorted((self.profile.data_root / "episodes").glob(f"*/*/{HANDOFF_MARKER}")):
+            with contextlib.suppress(OSError, ValueError, FstkError):
+                ep = EpisodeId.parse(f"{marker.parent.parent.name}:{marker.parent.name}")
+                doc = read_json(marker)
+                if frozen_marker(self.profile, ep) != marker or not doc.get("to"):
+                    continue
+                d = self.declined(ep, self.device, doc, by=str(doc["to"]))
+                if d:
+                    out.append({"episode": ep.canonical, "to": doc["to"], "by": d.get("by"), "why": d.get("why", ""),
+                                "utc": d.get("utc")})
+        return out
+
     def active_elsewhere(self, episode: EpisodeId) -> list[Presence]:
         return [p for p in self.presence(episode) if not p.mine and p.state == "active"]
 

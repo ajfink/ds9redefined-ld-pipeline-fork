@@ -123,6 +123,23 @@ class Services:
                 return p
         return None
 
+    def incoming_handoffs(self) -> list[dict]:
+        """Hand-offs addressed to this machine, not yet taken over or declined (``SharedTree.incoming_handoffs``)."""
+        tree = self.shared_tree()
+        return tree.incoming_handoffs() if tree else []
+
+    def decline_handoff(self, episode: str | EpisodeId, *, source: str, handoff: dict, actor: str,
+                        why: str = "") -> None:
+        tree = self.shared_tree()
+        if tree is None:
+            raise FstkError(self.shared_problem)
+        tree.decline(EpisodeId.parse(str(episode)), source=source, handoff=handoff, actor=actor, why=why)
+
+    def declined_handoffs(self) -> list[dict]:
+        """This machine's hand-offs that their target declined."""
+        tree = self.shared_tree()
+        return tree.declined_handoffs() if tree else []
+
     def adopt(self, episode: str | EpisodeId, *, source: str, actor: str, fork: bool = False) -> dict:
         tree = self.shared_tree()
         if tree is None:

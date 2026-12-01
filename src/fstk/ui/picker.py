@@ -98,6 +98,7 @@ class EpisodePicker(QDialog):
         self.begin = False                                    # True: the caller starts intake once this closes
         self.begin_list: list = []                            # the episodes whose intake to start (list order)
         self.bring_after = False                              # adopted with media to bring over
+        self.adopted_report = None                            # set when an episode was taken over here
         self.begin_btn = QPushButton("Begin download")
         self.begin_btn.setEnabled(False)
         self.begin_btn.clicked.connect(self.begin_download)
@@ -469,6 +470,7 @@ class EpisodePicker(QDialog):
         # the media the sender had and this machine lacks are brought over by the window (Episode › Bring the
         # media over), from the shared folder or a shared disk, each file checked
         self.bring_after = bool(missing)
+        self.adopted_report = report                          # the window queues its remaining work
         self.chosen = e.episode_id
         self.accept()
 

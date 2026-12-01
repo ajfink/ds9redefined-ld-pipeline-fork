@@ -1374,6 +1374,13 @@ class MainWindow(QMainWindow):
             self.set_banner(text, "info" if how == "send" or "still missing" not in text else "warn",
                             [] if how == "send" or "still missing" not in text
                             else [("Try again", lambda: self.move_media("bring", episode))])
+            waiting = getattr(self, "_queue_after_bring", None) or set()
+            if how == "bring" and episode in waiting:
+                if "still missing" in text:
+                    self.append_log(f"{episode}: its remaining work is queued once the missing media are here")
+                else:
+                    waiting.discard(episode)
+                    self._queue_next_run(episode)
             if self.episode == episode:
                 self.show_episode(episode)
 
@@ -1490,7 +1497,9 @@ class MainWindow(QMainWindow):
         dlg = EpisodePicker(self.services, actor=self.actor, parent=self)
         if dlg.exec() and dlg.chosen is not None:
             self.select_episode(dlg.chosen.canonical)
-            if getattr(dlg, "bring_after", False):
+            if getattr(dlg, "adopted_report", None) is not None:     # taken over: queue its remaining work
+                self._after_takeover(dlg.chosen.canonical, dlg.adopted_report)
+            elif getattr(dlg, "bring_after", False):
                 self.move_media("bring", dlg.chosen.canonical)
             if dlg.begin and len(dlg.begin_list) > 1:
                 self.start_intakes([e.canonical for e in dlg.begin_list])
@@ -2069,6 +2078,158 @@ class MainWindow(QMainWindow):
         from fstk.ui.machines_view import load_async
 
         load_async(self.services.machines, self._peers_loaded, self)
+        load_async(self.services.incoming_handoffs, self._incoming_loaded, self)
+        load_async(self.services.declined_handoffs, self._declines_loaded, self)
+
+    # ---------------------------------------------------------------- hand-offs addressed to this machine
+    def _handoff_key(self, item: dict) -> tuple:
+        return (item["episode"], item["from"], (item.get("handoff") or {}).get("utc"))
+
+    @Slot(object)
+    def _incoming_loaded(self, items) -> None:
+        """A hand-off another machine made to this one: ask once whether to take it over (owner 2026-12-01)."""
+        asked = getattr(self, "_handoffs_asked", None)
+        if asked is None:
+            asked = self._handoffs_asked = set()
+        if getattr(self, "_handoff_asking", False):
+            return
+        for item in items or []:
+            key = self._handoff_key(item)
+            if key in asked:
+                continue
+            asked.add(key)
+            self._handoff_asking = True
+            try:
+                self.ask_incoming_handoff(item)
+            finally:
+                self._handoff_asking = False
+            return                                       # one question at a time; the next check asks the next
+
+    def _handoff_choice_incoming(self, item: dict) -> str | None:
+        """"accept", "decline" or None (not now)."""
+        h = item.get("handoff") or {}
+        sender = str(item["from"]).rsplit("-", 1)[0]
+        rows = [r for r in h.get("media") or [] if r.get("present") and r.get("needed", True)]
+        gib = sum(int(r.get("bytes") or 0) for r in rows) / 2**30
+        if (h.get("direct") or {}).get("token"):
+            media = f"Its media ({gib:,.1f} GiB) come directly from {sender} over the network."
+        elif h.get("transfer"):
+            media = f"Its media ({gib:,.1f} GiB) come through the shared folder."
+        else:
+            media = ("Its media are not sent: this machine downloads or renders what it needs."
+                     if not rows else f"{sender} did not send its media ({gib:,.1f} GiB): this machine downloads or "
+                                      "renders what it needs, unless it reaches them on a shared disk.")
+        title = f"{item['episode']}" + (f" — {item['title']}" if item.get("title") else "")
+        box = QMessageBox(QMessageBox.Icon.Question, "Hand-off to this machine",
+                          f"{sender} handed {title} to this machine.", parent=self)
+        info = [media]
+        if h.get("note"):
+            info.insert(0, f"Note from {sender}: {h['note']}")
+        if item.get("blocked"):
+            info.append(f"It cannot be taken over yet: {item['blocked']}.")
+        box.setInformativeText("\n\n".join(info))
+        accept = None if item.get("blocked") else box.addButton("Accept", QMessageBox.ButtonRole.AcceptRole)
+        later = box.addButton("Not now", QMessageBox.ButtonRole.RejectRole)
+        decline = box.addButton("Decline", QMessageBox.ButtonRole.DestructiveRole)
+        box.setDefaultButton(accept or later)
+        box.exec()
+        clicked = box.clickedButton()
+        return "accept" if accept is not None and clicked is accept else "decline" if clicked is decline else None
+
+    def ask_incoming_handoff(self, item: dict) -> None:
+        choice = self._handoff_choice_incoming(item)
+        episode, source = item["episode"], item["from"]
+        LOG.info("action incoming-handoff episode=%s from=%s choice=%s", episode, source, choice)
+        if choice == "accept":
+            try:
+                report = self.services.adopt(episode, source=source, actor=self.actor)
+            except (FstkError, OSError) as exc:
+                QMessageBox.warning(self, "Not taken over", str(exc))
+                return
+            self.append_log(f"took over {episode} from {source}")
+            self.refresh()
+            self.select_episode(episode)
+            self._after_takeover(episode, report)
+        elif choice == "decline":
+            try:
+                self.services.decline_handoff(episode, source=source, handoff=item.get("handoff") or {},
+                                              actor=self.actor)
+            except (FstkError, OSError) as exc:
+                QMessageBox.warning(self, "Decline", str(exc))
+                return
+            self.append_log(f"declined the hand-off of {episode} from {source}; {source} is told")
+            self.set_banner(f"Declined {episode} from {source}. {source} is told and can take it back.", "info")
+        else:
+            self.append_log(f"{episode} handed over from {source} is waiting: take it over from Find or add "
+                            "episode… (Take over) when you are ready")
+
+    def _after_takeover(self, episode: str, report: dict) -> None:
+        """A hand-off was taken over here (owner 2026-12-01): its remaining work joins this machine's queue and
+        starts by the queue's order and one-heavy-job rule. With media still to bring, it is queued once they are
+        all here, so it never starts without them."""
+        from fstk.workspace.shared import still_missing
+
+        if still_missing(report.get("media") or []):
+            waiting = getattr(self, "_queue_after_bring", None)
+            if waiting is None:
+                waiting = self._queue_after_bring = set()
+            waiting.add(episode)
+            self.move_media("bring", episode)
+        else:
+            self._queue_next_run(episode)
+
+    def _queue_next_run(self, episode: str) -> str | None:
+        """Queue the episode's next run (intake until it is done, then delivery), as Run would, without asking.
+        Returns the kind queued, or None (said why in the log and banner)."""
+        try:
+            kind = "delivery" if self.services.intake_done(episode) else "intake"
+            blocker = self.services.run_blocker(episode)
+            if blocker:
+                self.append_log(f"{episode}: not queued again — {blocker}")
+                return None
+            writer = self.services.write_delivery_plan if kind == "delivery" else self.services.write_intake_plan
+            self.services.enqueue_plan(writer(episode))
+        except (FstkError, OSError) as exc:
+            self.append_log(f"{episode}: its remaining work could not be queued: {exc}", "warn")
+            self.set_banner(f"{episode} is here, but its remaining work could not be queued: {exc}", "warn")
+            return None
+        with contextlib.suppress(FstkError):
+            self.queue_runner.start()
+        self.queue_panel.refresh()
+        LOG.info("takeover %s: %s queued", episode, kind)
+        self.append_log(f"{episode}: its {kind} joined the queue")
+        self.set_banner(f"{episode} is taken over: its {kind} joined this machine's queue and runs in its turn "
+                        "(see the Queue tab).", "good")
+        return kind
+
+    @Slot(object)
+    def _declines_loaded(self, items) -> None:
+        """This machine's hand-off was declined on the other machine: say so once, offer to take it back."""
+        told = getattr(self, "_declines_told", None)
+        if told is None:
+            told = self._declines_told = set()
+        for d in items or []:
+            key = (d["episode"], d["to"], d.get("utc"))
+            if key in told:
+                continue
+            told.add(key)
+            to = str(d["to"]).rsplit("-", 1)[0]
+            text = f"{to} declined the hand-off of {d['episode']}" + (f": {d['why']}" if d.get("why") else "") + "."
+            self.append_log(text, "warn")
+            self.notify("Hand-off declined", text)
+            self.set_banner(text + " It is still handed off here.", "warn",
+                            [("Take it back", lambda *_, e=d["episode"]: self._take_back(e))])
+
+    def _take_back(self, episode: str) -> None:
+        try:
+            self.services.reclaim(episode, actor=self.actor)
+        except (FstkError, OSError) as exc:
+            QMessageBox.warning(self, "Take it back", str(exc))
+            return
+        self.append_log(f"took back the hand-off of {episode}")
+        self.set_banner(f"{episode} runs on this machine again.", "good")
+        if self.episode == episode:
+            self.show_episode(episode)
 
     @Slot(object)
     def _peers_loaded(self, statuses) -> None:
