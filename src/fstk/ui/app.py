@@ -2082,7 +2082,9 @@ class MainWindow(QMainWindow):
         runner = getattr(self, "queue_runner", None)
         if runner is not None:
             for it in list(runner.store.items):
-                if it.status == RUNNING and it.episode != self.run_episode:
+                if it.status == RUNNING and it.waiting_turn and it.episode != self.run_episode:
+                    queued.append(Job(it.episode, it.kind, "", "", "queue"))     # waiting its turn: not running
+                elif it.status == RUNNING and it.episode != self.run_episode:
                     tracker = runner.trackers.get(it.id)
                     when, step = eta(tracker) if tracker is not None else ("", "")
                     running.append(Job(it.episode, it.kind, step, when, "queue"))

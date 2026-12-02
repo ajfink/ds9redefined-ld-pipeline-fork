@@ -321,3 +321,67 @@ def test_a_full_queue_still_starts_a_download_but_not_a_delivery(tmp_path, monke
     runner._dispatch()
     assert started == [dl.id]
     assert store.get(dv.id).status == QUEUED
+
+
+def test_a_running_item_whose_next_step_waits_its_turn_reads_waiting(tmp_path):
+    from fstk.workflow.queue import status_text
+
+    store = QueueStore(tmp_path / "queue.json")
+    it = store.add("DS9:S02E11", "intake")
+    it.status = "running"
+    assert status_text(it) == "Running"
+    it.waiting_turn = True
+    assert status_text(it) == "Waiting"
+    it.status = "blocked"
+    assert status_text(it) == "Blocked"                  # a real block still says so
+
+
+def test_the_runner_marks_an_item_waiting_while_no_step_runs(tmp_path, monkeypatch):
+    """The item's flag follows the engine's events: waiting for the heavy slot → waiting; a step starts → running."""
+    import threading
+
+    store = QueueStore(tmp_path / "queue.json")
+    it = store.add("DS9:S02E11", "intake")
+    seen: list[bool] = []
+    go = threading.Event()
+
+    class Eng:
+        def __init__(self, plan_path, on_event, position):
+            self.on_event, self.state, self.job, self.priority = on_event, {"steps": {}}, "intake-x", 0
+
+        def run(self):
+            self.on_event({"kind": "step-waiting", "step": "efm", "detail": "waiting for X (one heavy job at a time)"})
+            seen.append(it.waiting_turn)
+            self.on_event({"kind": "step-start", "step": "efm"})
+            seen.append(it.waiting_turn)
+            go.set()
+            return {"steps": {"efm": {"status": "passed"}}}
+
+    import json
+
+    from fstk.workflow.engine import PLAN_SCHEMA
+
+    plan = tmp_path / "plan.json"
+    plan.write_text(json.dumps({"schema": PLAN_SCHEMA, "episode": "DS9:S02E11", "job": "intake-x",
+                                "steps": [{"id": "efm", "stage": "efm-decode", "after": [], "params": {}}]}))
+    runner = QueueRunner(store, planner=lambda e, k: plan, engine_factory=Eng)
+    runner.active[it.id] = (threading.current_thread(), None)       # as the dispatcher registers it
+    runner._run_item(it)
+    assert seen[:2] == [True, False], seen
+
+
+def test_the_queue_tab_shows_a_run_waiting_its_turn_as_waiting(tmp_path):
+    from PySide6.QtWidgets import QApplication
+
+    from fstk.ui.queue_panel import QueuePanel
+
+    QApplication.instance() or QApplication([])
+    store = QueueStore(tmp_path / "queue.json")
+    runner = QueueRunner(store, planner=lambda e, k: None, engine_factory=lambda *a: None)
+    a, b = store.add("DS9:S02E12", "delivery"), store.add("DS9:S02E11", "intake")
+    a.status = b.status = "running"
+    b.waiting_turn, b.step = True, "efm-decode: waiting for DS9:S02E12 encode (one heavy job at a time)"
+    panel = QueuePanel(runner, current_episode=lambda: "DS9:S02E12", episodes=lambda: ["DS9:S02E11", "DS9:S02E12"])
+    panel.refresh()
+    assert panel.table.item(0, 3).text() == "Running" and panel.table.item(1, 3).text() == "Waiting"
+    assert "1 running" in panel.summary.text() and "1 waiting" in panel.summary.text()

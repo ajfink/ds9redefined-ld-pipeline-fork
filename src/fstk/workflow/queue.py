@@ -43,6 +43,13 @@ STATUS_TEXT = {QUEUED: "Queued", RUNNING: "Running", DONE: "Done", REVIEW: "Need
 ATTENTION = (REVIEW, BLOCKED, FAILED, STOPPED)
 
 
+def status_text(item: Item) -> str:
+    """The word a person sees for an item: a run that only waits for its turn is "Waiting", not "Running"."""
+    if item.status == RUNNING and item.waiting_turn:
+        return "Waiting"
+    return STATUS_TEXT.get(item.status, item.status)
+
+
 def kind_of_job(job: str) -> str:
     """The queue kind of a job id: "delivery-ds9-s02e05-…" → delivery; work a review window planned → run."""
     head = job.split("-", 1)[0]
@@ -65,6 +72,8 @@ class Item:
     # live only (not saved)
     progress: float = field(default=0.0, compare=False)
     step: str = field(default="", compare=False)
+    #: running, but no step is executing: its next step waits for the heavy slot (another run holds it)
+    waiting_turn: bool = field(default=False, compare=False)
 
     def to_dict(self) -> dict[str, Any]:
         return {k: getattr(self, k) for k in ("id", "episode", "kind", "status", "plan", "job", "added_utc",
@@ -629,6 +638,7 @@ class QueueRunner:
                 snap = _tr.snapshot()
                 _it.progress = snap.overall
                 cur = snap.current[0] if snap.current else None
+                _it.waiting_turn = cur is None and any(s.status == "queued" for s in snap.steps)
                 if cur:
                     _it.step = f"{cur.id}: {cur.message}" if cur.message else cur.id
                 elif ev.get("kind") == "step-waiting":

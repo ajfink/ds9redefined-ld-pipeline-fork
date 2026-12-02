@@ -619,8 +619,10 @@ class Services:
         open_items = [i for i in store.items if i.status in ("queued", "running", "held")]
         place = next((n for n, i in enumerate(open_items, start=1) if i.id == item.id), None)
         what = {"intake": "intake", "delivery": "delivery", "reencode": "re-encode"}.get(item.kind, "work")
-        state = "running" + (f" ({item.step})" if item.step else "") if item.status == RUNNING else (
-            "waiting for an earlier item" if item.status == "held" else "waiting its turn")
+        state = ("waiting its turn" + (f" ({item.step})" if item.step else "")
+                 if item.status == RUNNING and getattr(item, "waiting_turn", False)
+                 else "running" + (f" ({item.step})" if item.step else "") if item.status == RUNNING else
+                 "waiting for an earlier item" if item.status == "held" else "waiting its turn")
         where = f", place {place} of {len(open_items)}" if place else ""
         return (f"{item.episode} is already in the queue: {what}, {state}{where}. Its progress is on the Progress "
                 "tab; pause, stop or move it on the Queue tab.")
@@ -656,6 +658,8 @@ class Services:
         if queued is not None:
             from fstk.workflow.queue import FAILED, QUEUED, REVIEW, RUNNING, STATUS_TEXT
 
+            if queued.status == RUNNING and queued.waiting_turn:      # started, but its next step waits its turn
+                return f"{queued.kind} waiting", "quiet"
             if queued.status == RUNNING:
                 # progress/step are live only in the window that runs the queue; another window knows just "running"
                 pct = f" {queued.progress:.0%}" if (queued.progress > 0 or queued.step) else ""

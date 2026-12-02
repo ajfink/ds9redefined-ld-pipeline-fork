@@ -2305,3 +2305,20 @@ before Python reached those definitions: `NameError: name 'app_icon' is not defi
 every launch. Restart-when-idle picked up the new code on the first machine at 22:08 and it has not started since.
 The tests import the module, so all of them passed. Fixed by moving both above the guard; new
 `test_nothing_is_defined_after_a_modules_main_guard` (ast, every module under src/fstk) fails on the CP126 file.
+
+## CP128 — work that is only waiting for its turn reads "Waiting", not "Running" or "interrupted" (2026-12-02)
+
+Owner: "When [items] are waiting to run (but not BLOCKED by a step), change the value [they're] labeled as (under
+'Status' and elsewhere) as 'Waiting' instead of 'Blocked' or 'Running' when it is in fact not running." Seen: an
+intake whose efm-decode waited for another episode's encode showed "Running" in the Queue tab, the summary counted it
+as running, and the banner said "Stack reference was interrupted: waiting for another run" — the step's saved status
+from before the overnight crash was "interrupted", and the wait never replaced it.
+- Tracker: `step-waiting` (another run holds the heavy slot) sets the step to `queued` ("waiting"), clearing any
+  saved interrupted/failed status; the headline reads "Waiting to start <step> (one heavy job at a time)". Not a
+  problem, so no banner.
+- Queue: a live `Item.waiting_turn` (running, no step executing, a step waiting for the heavy slot) follows the
+  engine's events. `queue.status_text()` gives "Waiting" for it. Used by the Queue tab's Status column and colour, its
+  summary counts ("1 running · 2 waiting"), the episode picker ("intake waiting"), the "already in the queue"
+  message, and this machine's published status (listed as queued, not running, for the other machines).
+- A real block or failure is unchanged.
+Tests: tracker, queue item, runner events, Queue tab. Suite 920 passed, 1 skipped.

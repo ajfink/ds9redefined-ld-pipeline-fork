@@ -142,3 +142,21 @@ def test_resumed_step_time_left_ignores_what_was_already_done():
     t.on_event({"kind": "progress", "step": "b", "fraction": 0.6, "start_fraction": 0.5})
     # 10 % in 100 s from a start of 50 %: 40 % left is 400 s (not 67 s as if all 60 % had been done in 100 s)
     assert abs(t.step_eta("b") - 400) < 1e-6
+
+
+def test_a_step_waiting_for_the_heavy_slot_is_waiting_not_interrupted():
+    """S02E11 2026-12-02: the saved "interrupted" from before a crash stayed while the new run only waited for the
+    heavy slot, and the banner said the step "was interrupted"."""
+    from fstk.workflow.progress import STATUS_WORDS
+
+    t = ProgressTracker(plan(), clock=Clock())
+    t.load_state({"steps": {"a": {"status": "passed"}, "b": {"status": "running"}}})     # dead run: interrupted
+    assert t.snapshot().failed
+    t.on_event({"kind": "step-waiting", "step": "b",
+                "detail": "waiting for DS9:S02E12 encode (one heavy job at a time)"})
+    snap = t.snapshot()
+    assert t.steps["b"].status == "queued" and STATUS_WORDS["queued"] == "waiting"
+    assert not snap.failed and not snap.current and snap.state != "failed"
+    assert snap.headline() == "Waiting to start b (one heavy job at a time)"
+    t.on_event({"kind": "step-start", "step": "b"})
+    assert t.snapshot().current and t.snapshot().headline() == "Running b"

@@ -38,6 +38,7 @@ STATUS_WORDS: dict[str, str] = {
     "pending": "waiting", "running": "running", "passed": "done", "awaiting-review": "needs you",
     "stale": "out of date", "blocked": "blocked", "failed": "failed", "cancelled": "cancelled",
     "interrupted": "interrupted", "not-started": "not started",
+    "queued": "waiting",          # ready, waiting for its turn at the heavy slot (another run holds it)
 }
 #: Which problem to name first when several steps have one (S02E02 2026-11-25: the headline named a step that was only
 #: out of date, ld-audio, instead of the one that failed, retime).
@@ -48,6 +49,8 @@ DONE = ("passed",)
 SETTLED = ("passed", "failed", "blocked", "cancelled", "interrupted", "stale")
 RUNNING = "running"
 WAITING = "awaiting-review"
+#: Ready to start, but another run holds the heavy slot: waiting its turn, neither running nor a problem.
+TURN = "queued"
 
 
 def _review_stages() -> set[str]:
@@ -222,6 +225,9 @@ class Snapshot:
             return f"Waiting for you: {name(self.waiting[0])}"
         if self.current:
             return f"Running {name(self.current[0])}"
+        turn = [s for s in self.steps if s.status == TURN]
+        if turn:
+            return f"Waiting to start {name(turn[0])} (one heavy job at a time)"
         return f"{self.done} of {self.total} steps done"
 
 
@@ -317,6 +323,9 @@ class ProgressTracker:
         elif kind == "space-rechecked":
             step.detail = str(event.get("detail", ""))
         elif kind == "step-waiting":                     # another run holds the heavy slot
+            # waiting its turn, whatever an earlier run left saved (S02E11 2026-12-02: "interrupted" from the run
+            # before last night's crash made the banner say the step "was interrupted" while it only waited)
+            step.status, step.finished, step.fraction = TURN, None, None
             step.detail = step.message = str(event.get("detail", ""))
         elif kind in ("step-failed", "step-blocked", "step-stale", "step-cancelled", "step-interrupted"):
             step.status = kind.removeprefix("step-")

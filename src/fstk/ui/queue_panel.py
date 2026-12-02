@@ -28,7 +28,7 @@ from PySide6.QtWidgets import (
 )
 
 from fstk.core.errors import FstkError
-from fstk.workflow.queue import ATTENTION, DONE, KINDS, QUEUED, RUNNING, STATUS_TEXT
+from fstk.workflow.queue import ATTENTION, DONE, KINDS, QUEUED, RUNNING, STATUS_TEXT, status_text
 
 COLUMNS = ["#", "Episode", "Task", "Status", "Progress", "Now", "Added"]
 KIND_SHORT = {"intake": "Intake", "delivery": "Delivery", "reencode": "Re-encode", "run": "Work"}
@@ -231,7 +231,7 @@ class QueuePanel(QWidget):
         self.empty_hint.setVisible(not items)
         self.table.setRowCount(len(items))
         for r, it in enumerate(items):
-            cells = [str(r + 1), it.episode, KIND_SHORT.get(it.kind, it.kind), STATUS_TEXT.get(it.status, it.status),
+            cells = [str(r + 1), it.episode, KIND_SHORT.get(it.kind, it.kind), status_text(it),
                      None, (it.step if it.status == RUNNING else it.detail), _local(it.added_utc)]
             for c, text in enumerate(cells):
                 if c == 4:
@@ -244,7 +244,7 @@ class QueuePanel(QWidget):
                 if c == 0:
                     cell.setData(Qt.ItemDataRole.UserRole, it.id)
                 if c == 3:
-                    colour = STATUS_COLOUR.get(it.status, "")
+                    colour = STATUS_COLOUR.get("queued" if it.waiting_turn and it.status == RUNNING else it.status, "")
                     cell.setData(Qt.ItemDataRole.ForegroundRole, _qcolor(colour) if colour else None)
                 if c == 5:
                     cell.setToolTip(text or "")
@@ -258,8 +258,8 @@ class QueuePanel(QWidget):
             bar.setFormat(f"{value:.0%}" if it.status in (RUNNING, DONE) else "")
         if keep is not None and keep in items:
             self.table.selectRow(items.index(keep))
-        running = sum(1 for i in items if i.status == RUNNING)
-        waiting = sum(1 for i in items if i.status in (QUEUED, "held"))
+        running = sum(1 for i in items if i.status == RUNNING and not i.waiting_turn)
+        waiting = sum(1 for i in items if i.status in (QUEUED, "held") or (i.status == RUNNING and i.waiting_turn))
         attention = sum(1 for i in items if i.status in ATTENTION)
         from fstk.workflow.engine import HEAVY
 
