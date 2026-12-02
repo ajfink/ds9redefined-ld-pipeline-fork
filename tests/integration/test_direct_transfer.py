@@ -109,7 +109,7 @@ def test_captures_sent_before_the_stack_go_to_the_receivers_download_folder(serv
     home = mac.downloads_dir(EP)
     assert sorted(p.name for p in home.iterdir()) == sorted(p.name for p in folder.iterdir())
     m = ManifestStore(mac.episode_state_dir(EP) / "manifest").load()
-    assert m.doc["sources"]["downloads_override"] == str(home)          # the episode now reads them there
+    assert mac.episode_downloads(EP, m.doc["sources"]) == home          # the episode now reads them there
 
 
 def test_an_interrupted_download_resumes_from_its_partial(serving, monkeypatch):

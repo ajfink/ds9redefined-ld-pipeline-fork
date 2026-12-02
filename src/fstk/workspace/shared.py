@@ -43,6 +43,7 @@ STATUS_SCHEMA = "fstk-shared-episode-status-v1"
 SNAPSHOT_SCHEMA = "fstk-shared-snapshot-v1"
 HANDOFF_MARKER = "handoff.json"
 ADOPTED_MARKER = "adopted.json"
+DOWNLOAD_CHOICES = ("downloads_base", "downloads_override")   # per-episode capture-folder choices of one machine
 TRAVELLING_DIRS = ("approvals", "reports", "references")
 MAX_TRAVEL_FILE = 32 * 1024 * 1024        # reports/references larger than this stay local
 STATES = ("active", "handed-off", "released")
@@ -605,6 +606,7 @@ class SharedTree:
                               "overwritten by an adoption")
         self.pmap.unmapped.clear()
         doc = portable.decode(json.loads(files["manifest/manifest.json"]), self.pmap)
+        dropped = self._drop_foreign_download_choices(doc, files["manifest/manifest.json"])
         try:
             manifest = Manifest(doc)
         except ManifestError as exc:
@@ -635,6 +637,7 @@ class SharedTree:
                       "device": source, "snapshot": snap_id, "manifest_sha256": source_sha, "fork": fork},
                   "by": actor, "utc": utc_now_iso(), "media": media,
                   "unmapped_tokens": sorted(self.pmap.unmapped),
+                  "downloads_localized": utc_now_iso(), "downloads_choices_dropped": dropped,
                   "note": "job state does not travel; plan the remaining stages on this device"}
         atomic_write_json(state / ADOPTED_MARKER, report, exclusive=True)
         self.publish(episode, state="active")
@@ -771,6 +774,70 @@ class SharedTree:
         with store.transaction(by="fstk", reason="brought over with the hand-off: " + ", ".join(sorted(moved))) as w:
             for key, path in moved.items():
                 w.set_artifact(key, path=path)
+
+    def _drop_foreign_download_choices(self, doc: dict, raw_manifest: bytes) -> dict[str, str]:
+        """The sender's own capture-folder choices (``sources.downloads_base`` / ``downloads_override``) are paths of
+        that machine (D:\\ there, say), so the received episode must not keep them: it downloads to this machine's
+        default LaserDisc folder (owner 2026-12-01). A choice stored as a token of a folder both machines have (a
+        named volume) was decoded for this machine and stays. Returns {key: the sender's value} that were dropped."""
+        sources = doc.get("sources")
+        if not isinstance(sources, dict):
+            return {}
+        try:
+            raw = (json.loads(raw_manifest).get("sources") or {})
+        except (ValueError, AttributeError):
+            raw = {}
+        dropped = {}
+        for key in DOWNLOAD_CHOICES:
+            value = sources.get(key)
+            if not value:
+                continue
+            was_token = bool(portable.TOKEN_RE.match(str(raw.get(key) or "")))
+            if not was_token or portable.TOKEN_RE.match(str(value)):     # a raw path of the sender, or an unknown token
+                dropped[key] = str(raw.get(key) or value)
+                del sources[key]
+        return dropped
+
+    def localize_downloads(self, episode: EpisodeId) -> dict[str, str]:
+        """An episode adopted before this rule kept the sender's capture-folder choice (Legion 2026-12-01: the
+        download step planned for ``D:\\`` of the machine that handed it off, and failed its space check). Once per
+        adopted episode: drop ``downloads_base``, and ``downloads_override`` unless this machine's folder holds the
+        captures. Returns what was dropped ({} when nothing changed or this episode was not adopted)."""
+        from .capture_release import capture_names
+
+        state = self.profile.episode_state_dir(episode)
+        marker = state / ADOPTED_MARKER
+        if not marker.is_file():
+            return {}
+        report = read_json(marker)
+        if report.get("downloads_localized"):
+            return {}
+        store = ManifestStore(state / "manifest")
+        if not store.exists():
+            return {}
+        m = store.load()
+        sources = dict(m.doc.get("sources") or {})
+        dropped = {}
+        if sources.get("downloads_base"):
+            dropped["downloads_base"] = str(sources.pop("downloads_base"))
+        override = sources.get("downloads_override")
+        if override:
+            names = [n for n in capture_names(m) if n.lower().endswith(".tbc")]
+            folder = Path(str(override))
+            try:        # holds the inventoried captures, or (before the inventory) any capture files at all
+                holds = folder.is_absolute() and (all((folder / n).is_file() for n in names) if names
+                                                  else folder.is_dir() and any(folder.glob("*.tbc")))
+            except OSError:
+                holds = False
+            if not holds:
+                dropped["downloads_override"] = str(sources.pop("downloads_override"))
+        if dropped:
+            with store.transaction(by="fstk", reason="adopted episode: captures download to this machine's default "
+                                   "folder, not the sender's " + ", ".join(sorted(dropped))) as w:
+                w.set_sources(sources)
+        atomic_write_json(marker, {**report, "downloads_localized": utc_now_iso(),
+                                   "downloads_choices_dropped": dropped})
+        return dropped
 
     def _point_at_captures(self, episode: EpisodeId, rows: list[dict]) -> None:
         """Captures brought into this machine's folder: the episode reads them there."""

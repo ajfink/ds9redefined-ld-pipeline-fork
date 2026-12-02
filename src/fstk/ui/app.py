@@ -374,7 +374,8 @@ class MainWindow(QMainWindow):
         self.queue_panel = QueuePanel(self.queue_runner, current_episode=lambda: self.episode,
                                       episodes=lambda: [str(e) for e in self.services.episodes()],
                                       notify=self.notify, sleep=self.services.sleep_computer,
-                                      forecast=self.services.space_forecast)
+                                      forecast=self.services.space_forecast,
+                                      recheck_space=lambda: self.services.recheck_queue_space(self.queue_runner))
         self.queue_panel.bridge.changed.connect(self._queue_changed)
         self.queue_panel.bridge.finished.connect(self._queue_finished)
         self.queue_panel.bridge.idle.connect(self._queue_idle)

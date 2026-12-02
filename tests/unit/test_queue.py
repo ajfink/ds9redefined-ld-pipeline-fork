@@ -203,3 +203,72 @@ def test_restart_when_idle_stops_after_the_running_step_and_the_relaunch_carries
     again = relaunched.store.items[0]
     assert wait_for(lambda: again.status == DONE) and again.job == it.job
     relaunched.shutdown(5)
+
+
+def test_a_blocked_by_space_item_gets_the_refresh_icon_that_requeues_it_when_room_appears(env):
+    from PySide6.QtWidgets import QApplication
+
+    from fstk.ui.queue_panel import QueuePanel
+    from fstk.workflow.queue import BLOCKED
+
+    QApplication.instance() or QApplication([])
+    prof, tmp = env
+    store = QueueStore(tmp / "queue.json")
+    runner = make_runner(env, store)
+    calls = []
+
+    def recheck():
+        calls.append(1)
+        it = store.items[0]
+        if len(calls) == 1:                                    # still no room: the fresh numbers
+            it.detail = "download: SPACE FAIL | target=D:\\ | free=1.0 GiB"
+            return [{"item": it.id, "episode": it.episode, "kind": it.kind, "ok": False, "text": it.detail}]
+        store.retry(it.id)                                     # room now
+        return [{"item": it.id, "episode": it.episode, "kind": it.kind, "ok": True,
+                 "text": "enough space now: waiting in the queue again"}]
+
+    panel = QueuePanel(runner, current_episode=lambda: "DS9:S01E20", episodes=lambda: list(EPS),
+                       recheck_space=recheck)
+    panel.refresh()
+    assert panel.space_refresh.isHidden()                      # nothing blocked, nothing short: no icon
+    it = store.add("DS9:S01E20", "intake")
+    it.status, it.detail = BLOCKED, "download: SPACE FAIL | target=D:\\ | free=0.0 GiB"
+    store.save()
+    panel.refresh()
+    assert not panel.space_refresh.isHidden() and panel.space_refresh.toolTip()
+    panel.space_refresh.click()
+    assert len(calls) == 1 and it.status == BLOCKED and "free=1.0 GiB" in panel.table.item(0, 5).text()
+    assert "e-checked: S01E20 Intake" in panel.space_line.text()
+    panel.space_refresh.click()
+    assert it.status == QUEUED and "enough space now" in panel.space_line.text()
+    panel.refresh()
+    assert panel.space_refresh.isHidden()                      # nothing blocked any more
+    runner.shutdown(5)
+
+
+def test_the_refresh_icon_also_shows_when_the_forecast_says_space_is_short(env):
+    from types import SimpleNamespace
+
+    from PySide6.QtWidgets import QApplication
+
+    from fstk.ui.queue_panel import QueuePanel
+
+    QApplication.instance() or QApplication([])
+    prof, tmp = env
+    store = QueueStore(tmp / "queue.json")
+    runner = make_runner(env, store)
+    state = {"short": True}
+    store.add("DS9:S01E20", "intake")
+    store.add("DS9:S01E21", "intake")
+    fc = lambda: SimpleNamespace(line=lambda: "Space for the waiting work: Z:\\: short", short=state["short"])  # noqa: E731
+    panel = QueuePanel(runner, current_episode=lambda: "DS9:S01E20", episodes=lambda: list(EPS), forecast=fc,
+                       recheck_space=lambda: [])
+    panel.refresh()
+    assert not panel.space_refresh.isHidden()
+    state["short"] = False
+    panel._space_key = None
+    panel.refresh()
+    assert panel.space_refresh.isHidden()
+    panel.space_refresh.click()                                # no item blocked: says so, does nothing else
+    assert "no item is blocked by disk space" in panel.space_line.text()
+    runner.shutdown(5)

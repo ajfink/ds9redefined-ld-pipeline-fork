@@ -380,6 +380,7 @@ class Services:
         from fstk.core.fsio import atomic_write_json
         from fstk.workflow.plans import expects_efm, intake_plan
 
+        self.localize_adopted(episode)
         ws = self.workspace(episode)
         m = ws.store.load()
         plan = intake_plan(m.episode, download=bool(m.doc["sources"].get("archive_item")),
@@ -409,6 +410,7 @@ class Services:
         from fstk.core.fsio import atomic_write_json
         from fstk.workflow.plans import delivery_plan
 
+        self.localize_adopted(episode)
         ws = self.workspace(episode)
         plan = delivery_plan(ws.store.load())
         resume = self.resumable_job(episode, plan)
@@ -1183,6 +1185,17 @@ class Services:
             return None                                     # the other part was removed: run this one on its own
         return list(link["parts"])
 
+    def localize_adopted(self, episode: str | EpisodeId) -> dict[str, str]:
+        """An adopted episode downloads to this machine's default folder, not to the sender's (see
+        ``SharedTree.localize_downloads``). Quiet when there is nothing to do or no shared folder."""
+        ep = episode if isinstance(episode, EpisodeId) else EpisodeId.parse(str(episode))
+        try:
+            tree = self.shared_tree()
+            return tree.localize_downloads(ep) if tree is not None else {}
+        except (FstkError, OSError, ValueError):
+            LOG_SETTINGS.exception("could not move %s's download folder to this machine's default", ep)
+            return {}
+
     def queue_plan(self, episode: str, kind: str) -> Path:
         """The plan a queue item runs, written when it starts (so it sees what earlier work measured)."""
         if kind == "intake":
@@ -1480,6 +1493,7 @@ class Services:
 
         Uses the running engine when one is passed (it launches an unblocked step at once); otherwise edits the
         saved job state under the job lock."""
+        self.localize_adopted(episode)
         if engine is not None:
             return engine.recheck_space()
         plan = self.job_plan(episode, job)
@@ -1494,6 +1508,41 @@ class Services:
                 "This job is running in another FromStunToKill window or process"
                 + (f" (pid {pid})" if pid else "") + ", so its steps cannot be changed from here. Use the Refresh icon "
                 "in that window, or close it (or wait for it to finish) and try again.") from exc
+
+    def recheck_queue_space(self, runner) -> list[dict]:
+        """The Refresh icon of the queue: re-measure free space for every item that stopped as blocked by it.
+
+        An item whose saved job has steps blocked by space gets them re-checked (as the Progress tab does); the item
+        goes back to waiting when they now fit, and shows the fresh numbers when they do not. An item with no saved
+        job to check (it stopped before its first step) simply waits again: the run checks space before it writes
+        anything. Returns [{"item", "episode", "kind", "ok", "text"}] for the items looked at."""
+        from fstk.workflow.queue import BLOCKED
+
+        out: list[dict] = []
+        store = runner.store
+        for it in list(store.items):
+            if it.status != BLOCKED or "SPACE FAIL" not in (it.detail or ""):
+                continue
+            checks: dict[str, Any] | None = None
+            if it.job:
+                try:
+                    checks = self.recheck_space(it.episode, it.job)
+                except FstkError as exc:
+                    out.append({"item": it.id, "episode": it.episode, "kind": it.kind, "ok": False,
+                                "text": str(exc)})
+                    continue
+            bad = [c for c in (checks or {}).values() if not c.ok]
+            if bad:
+                with store.lock:
+                    it.detail = bad[0].describe()
+                    store.save()
+                out.append({"item": it.id, "episode": it.episode, "kind": it.kind, "ok": False,
+                            "text": bad[0].describe()})
+                continue
+            store.retry(it.id)
+            out.append({"item": it.id, "episode": it.episode, "kind": it.kind, "ok": True,
+                        "text": "enough space now: waiting in the queue again"})
+        return out
 
     def current_job(self, episode: str | EpisodeId) -> str | None:
         """The job that speaks for the episode now, which the Progress tab, the run picker and the episode list all

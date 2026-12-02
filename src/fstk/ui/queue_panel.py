@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QProgressBar,
     QPushButton,
+    QStyle,
     QTableWidget,
     QTableWidgetItem,
     QToolButton,
@@ -82,9 +83,12 @@ class AddSeveralDialog(QDialog):
 
 
 class QueuePanel(QWidget):
-    def __init__(self, runner, *, current_episode, episodes, notify=None, sleep=None, forecast=None, parent=None):
+    def __init__(self, runner, *, current_episode, episodes, notify=None, sleep=None, forecast=None, recheck_space=None,
+                 parent=None):
         super().__init__(parent)
         self.forecast = forecast                # () -> workspace.forecast.Forecast (None: not shown)
+        self.recheck_space = recheck_space      # () -> [{episode, kind, ok, text}]: the Refresh icon (None: no icon)
+        self._space_short = False
         self.runner, self.store = runner, runner.store
         self.current_episode, self.all_episodes = current_episode, episodes
         self.notify, self.sleep = notify, sleep
@@ -139,7 +143,19 @@ class QueuePanel(QWidget):
                                    "against the free space now (minus running work's reservations and the reserve). "
                                    "Downloads count the catalog size minus what is on disk; a delivery counts its "
                                    "master and encode once intake has measured the episode.")
-        lay.addWidget(self.space_line)
+        self.space_refresh = QToolButton()
+        self.space_refresh.setText("Refresh")
+        self.space_refresh.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_BrowserReload))
+        self.space_refresh.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.space_refresh.setToolTip("Re-check free disk space now. An item blocked by disk space that now fits goes "
+                                      "back to waiting and starts in its turn; one that still does not fit shows the "
+                                      "fresh numbers. Nothing is deleted.")
+        self.space_refresh.clicked.connect(self._recheck_space)
+        self.space_refresh.setVisible(False)
+        space_row = QHBoxLayout()
+        space_row.addWidget(self.space_line, 1)
+        space_row.addWidget(self.space_refresh)
+        lay.addLayout(space_row)
         self._space_key = None
 
         self.table = QTableWidget(0, len(COLUMNS))
@@ -258,6 +274,7 @@ class QueuePanel(QWidget):
             parts.append(f"heavy job: {heavy}")
         self.summary.setText(" · ".join(parts))
         self._refresh_space(items)
+        self._update_space_button(items)
         self.start_button.setText("Stop queue" if self.runner.running and not other else "Start queue")
         self.start_button.setToolTip("Start nothing new; running items carry on" if self.runner.running
                                      else self.start_button.toolTip())
@@ -283,6 +300,31 @@ class QueuePanel(QWidget):
         self.space_line.setVisible(bool(text))
         self.space_line.setText(text)
         self.space_line.setStyleSheet("color: #c62828;" if fc.short else "")
+        self._space_short = bool(fc.short)
+
+    def _update_space_button(self, items) -> None:
+        """The Refresh icon shows when space is short for the waiting work or an item stopped blocked by it."""
+        blocked = any(i.status == "blocked" and "SPACE FAIL" in (i.detail or "") for i in items)
+        self.space_refresh.setVisible(self.recheck_space is not None and (blocked or self._space_short))
+
+    def _recheck_space(self) -> None:
+        if self.recheck_space is None:
+            return
+        try:
+            results = self.recheck_space()
+        except FstkError as exc:
+            QMessageBox.warning(self, "Cannot re-check space", str(exc))
+            return
+        self._space_key = None                      # measure the forecast again now, not at the next minute
+        if any(r["ok"] for r in results) and self.runner.running and self.runner.other_runner() is None:
+            with contextlib.suppress(FstkError):    # what fits again starts in its turn
+                self.runner.start()
+        self.refresh()
+        text = "; ".join(f"{r['episode'].split(':')[-1]} {KIND_SHORT.get(r['kind'], r['kind'])}: {r['text']}"
+                         for r in results) or "no item is blocked by disk space"
+        self.space_line.setText(f"{self.space_line.text()} — re-checked: {text}" if self.space_line.text()
+                                else f"Re-checked: {text}")
+        self.space_line.setVisible(True)
 
     def _update_buttons(self) -> None:
         it = self._selected()

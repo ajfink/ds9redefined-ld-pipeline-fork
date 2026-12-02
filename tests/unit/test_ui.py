@@ -1175,3 +1175,36 @@ def test_no_suggestion_for_an_episode_that_is_already_handed_off(services, qtbot
     w._peers_loaded([me, mc.MachineStatus("F-1", "Flex", updated_utc=now)])
     qtbot.wait(300)
     assert w.machines_view.offer_row.isHidden() and "suggestion —" not in w.log.toPlainText()
+
+
+def test_recheck_queue_space_requeues_what_fits_and_updates_what_does_not(services, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from fstk.core.errors import FstkError
+    from fstk.workflow.queue import BLOCKED, QUEUED, QueueStore
+
+    store = QueueStore(tmp_path / "q.json")
+    items = []
+    for k, why, job in (("intake", "SPACE FAIL | a", "intake-1"), ("delivery", "SPACE FAIL | b", "delivery-1"),
+                        ("reencode", "SPACE FAIL | c", ""), ("run", "SPACE FAIL | d", "run-1"),
+                        ("intake", "a review is waiting", "intake-2")):
+        it = store.add("DS9:S01E20", k)
+        it.status, it.detail, it.job = BLOCKED, why, job            # blocked at once: a second intake can be added
+        items.append(it)
+    fits, short, nojob, locked, other = items
+    store.save()
+    answers = {"intake-1": {"s": SimpleNamespace(ok=True, describe=lambda: "ok")},
+               "delivery-1": {"s": SimpleNamespace(ok=False, describe=lambda: "SPACE FAIL | still short")}}
+
+    def fake(ep, job, **kw):
+        if job == "run-1":
+            raise FstkError("running in another window")
+        return answers[job]
+
+    monkeypatch.setattr(services, "recheck_space", fake)
+    out = {r["item"]: r for r in services.recheck_queue_space(SimpleNamespace(store=store))}
+    assert fits.status == QUEUED and out[fits.id]["ok"]
+    assert short.status == BLOCKED and short.detail == "SPACE FAIL | still short" and not out[short.id]["ok"]
+    assert nojob.status == QUEUED and out[nojob.id]["ok"]          # no saved job: it waits again, the run checks space
+    assert locked.status == BLOCKED and "another window" in out[locked.id]["text"]
+    assert other.status == BLOCKED and other.id not in out          # blocked for another reason: left alone

@@ -624,3 +624,81 @@ def test_a_hand_off_the_target_took_over_can_be_removed_by_hand_on_the_sender(pa
     svc.remove_episode(EP, {"project", "files"})
     assert not master.exists() and not pc_a.episode_state_dir(EP).exists()
     assert json.loads((lt._own(EP) / "status.json").read_text())["state"] == "released"
+
+
+def _handed_to_mac(pair, *, base=r"D:\LaserDisc"):
+    """pc_a's episode carries its own capture-folder choice (D:\\ there); the Mac adopts it."""
+    pc_a, mac, folder = pair
+    create_from_local(pc_a, folder, actor="op@pc-a")
+    store = EpisodeWorkspace(pc_a, EP).store
+    with store.transaction(by="t", reason="the sender chose a download folder of its own") as w:
+        src = dict(w.doc["sources"])
+        src["downloads_base"] = base
+        w.set_sources(src)
+    lt, mt = SharedTree(pc_a), SharedTree(mac)
+    lt.publish(EP)
+    lt.handoff(EP, to=mt.device, actor="op")
+    return lt, mt, mac, folder
+
+
+def test_an_adopted_episode_downloads_to_this_machines_default_not_the_senders_drive(pair, tmp_path):
+    """Owner 2026-12-01: after a hand-off the episode kept the sender's D:\\ and not the receiver's default
+    download location (Z:\\), so the download step failed its space check on a drive that is not there."""
+    lt, mt, mac, folder = _handed_to_mac(pair)
+    rep = mt.adopt(EP, source=lt.device, actor="op@mac")
+    sources = EpisodeWorkspace(mac, EP).store.load().doc["sources"]
+    assert "downloads_base" not in sources
+    assert rep["downloads_choices_dropped"] == {"downloads_base": r"D:\LaserDisc"} and rep["downloads_localized"]
+    # a folder both machines reach (a named volume) is the same folder here: that choice stays
+    assert sources["downloads_override"] == str(mac.volumes["media-hdd"] + "/" + folder.name)
+    receiver = Profile.from_dict({**mac.to_dict(), "sources": {"downloads_root": str(tmp_path / "mac-downloads")}},
+                                 path=mac.path)
+    ep_sources = {k: v for k, v in sources.items() if k != "downloads_override"}
+    assert receiver.episode_downloads(EP, ep_sources) == receiver.downloads_dir(EP)
+    assert str(receiver.episode_downloads(EP, ep_sources)).startswith(str(tmp_path / "mac-downloads"))
+
+
+def test_an_episode_adopted_before_the_rule_is_repaired_once(pair):
+    lt, mt, mac, folder = _handed_to_mac(pair)
+    mt.adopt(EP, source=lt.device, actor="op@mac")
+    store = EpisodeWorkspace(mac, EP).store
+    marker = mac.episode_state_dir(EP) / "adopted.json"
+    old = json.loads(marker.read_text())
+    old.pop("downloads_localized"), old.pop("downloads_choices_dropped")
+    marker.write_text(json.dumps(old))                             # as an earlier version left it
+    with store.transaction(by="t", reason="an older adoption kept the sender's choices") as w:
+        src = dict(w.doc["sources"])
+        src["downloads_base"] = r"D:\LaserDisc"
+        w.set_sources(src)
+    assert mt.localize_downloads(EP) == {"downloads_base": r"D:\LaserDisc"}
+    sources = store.load().doc["sources"]
+    assert "downloads_base" not in sources and "downloads_override" in sources     # the folder holding the captures stays
+    assert json.loads(marker.read_text())["downloads_localized"]
+    with store.transaction(by="t", reason="the person chooses a folder on this machine afterwards") as w:
+        src = dict(w.doc["sources"])
+        src["downloads_base"] = str(mac.data_root / "mine")
+        w.set_sources(src)
+    assert mt.localize_downloads(EP) == {}                          # once: a later choice of this machine is kept
+    assert store.load().doc["sources"]["downloads_base"] == str(mac.data_root / "mine")
+
+
+def test_an_override_that_does_not_hold_the_captures_here_is_dropped_by_the_repair(pair, tmp_path):
+    lt, mt, mac, folder = _handed_to_mac(pair)
+    mt.adopt(EP, source=lt.device, actor="op@mac")
+    store = EpisodeWorkspace(mac, EP).store
+    marker = mac.episode_state_dir(EP) / "adopted.json"
+    old = json.loads(marker.read_text())
+    old.pop("downloads_localized")
+    marker.write_text(json.dumps(old))
+    with store.transaction(by="t", reason="the sender's folder, which this machine does not have") as w:
+        src = dict(w.doc["sources"])
+        src["downloads_override"] = r"D:\LaserDisc\VOY-S01E01"
+        w.set_sources(src)
+    assert mt.localize_downloads(EP) == {"downloads_override": r"D:\LaserDisc\VOY-S01E01"}
+    assert "downloads_override" not in store.load().doc["sources"]
+
+
+def test_an_episode_that_was_never_adopted_is_left_alone(pair):
+    pc_a, mac, folder = pair
+    create_from_local(pc_a, folder, actor="op@pc-a")
+    assert SharedTree(pc_a).localize_downloads(EP) == {}
