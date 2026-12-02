@@ -62,6 +62,9 @@ class SpaceCheck:
     #: Set by a re-check: free bytes at the previous measurement, and when this one was taken (local HH:MM:SS).
     was_free_bytes: int | None = None
     measured_at: str = ""
+    #: The folder the previous measurement was of, when known: a re-check after the target moved (a hand-off, a
+    #: changed setting) measures another drive and must not read as "free space went from X to Y".
+    was_target: str | None = None
 
     @property
     def projected_bytes(self) -> int:
@@ -73,6 +76,9 @@ class SpaceCheck:
             return ""
         delta = self.free_bytes - self.was_free_bytes
         when = f"measured again at {self.measured_at}: " if self.measured_at else "measured again: "
+        if self.was_target and not _same_volume(self.was_target, self.target):
+            return (f"{when}the target is now {self.target} (it was {self.was_target}, with "
+                    f"{self.was_free_bytes / GIB:.1f} GiB free); {self.free_bytes / GIB:.1f} GiB is free here")
         if abs(delta) < 16 * 2**20:
             return f"{when}free space is unchanged ({self.free_bytes / GIB:.1f} GiB, same as last time)"
         return f"{when}free space went from {self.was_free_bytes / GIB:.1f} to {self.free_bytes / GIB:.1f} GiB"
@@ -84,6 +90,17 @@ class SpaceCheck:
                 f"reserve={self.reserve_bytes / GIB:.1f} GiB")
         note = self.change_note()
         return f"{text} | {note}" if note else text
+
+
+def _same_volume(a: str | os.PathLike, b: str | os.PathLike) -> bool:
+    """Whether two folders are on one volume. A folder that is not there (the previous machine's drive after a
+    hand-off) is compared by its drive letter / mount point as written."""
+    try:
+        return volume_key(a) == volume_key(b)
+    except (OSError, ValueError):
+        pa, pb = Path(a), Path(b)
+        return (pa.drive or pa.anchor).casefold() == (pb.drive or pb.anchor).casefold() and (
+            os.name == "nt" or pa.parts[:2] == pb.parts[:2])
 
 
 def _planned_bytes(planned_gib: float) -> int:

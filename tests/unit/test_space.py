@@ -87,3 +87,16 @@ def test_ledger_lives_beside_the_profile_and_migrates_once(tmp_path):
     bare = Profile.from_dict({"schema": PROFILE_SCHEMA, "machine": "T", "os": "linux",
                               "data_root": str(data), "media_root": str(tmp_path / "media")})
     assert SpaceLedger.for_profile(bare).path == data / LEDGER_NAME
+
+
+def test_a_recheck_of_another_drive_says_the_target_moved_not_that_space_changed(tmp_path):
+    """Legion 2026-12-01: after a hand-off the download folder moved from D:\\ (0 GiB free) to Z:\\, and the
+    re-check said "free space went from 0.0 to 648.6 GiB"."""
+    from fstk.workspace.space import SpaceCheck
+
+    c = SpaceCheck(True, tmp_path, 648 * 2**30, 0, 1, 1, was_free_bytes=0, was_target="/elsewhere-not-a-volume",
+                   measured_at="16:10:36")
+    note = c.change_note()
+    assert "target is now" in note and "it was /elsewhere-not-a-volume" in note and "went from" not in note
+    same = SpaceCheck(True, tmp_path, 52 * 2**30, 0, 1, 1, was_free_bytes=50 * 2**30, was_target=str(tmp_path))
+    assert "went from 50.0 to 52.0 GiB" in same.change_note()

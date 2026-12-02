@@ -1241,3 +1241,14 @@ def test_the_banner_does_not_announce_a_step_blocked_only_because_an_earlier_one
     t2.on_event({"kind": "step-blocked", "step": "b", "issues": ["waiting for a"]})
     w._needs_you("DS9:S01E20")
     assert not w.banner.isHidden() and w.banner.text().startswith("EFM audio decode is blocked")
+
+
+def test_the_app_has_an_icon_so_its_tray_and_notifications_can_show(services, qtbot):
+    """Windows shows neither a tray icon without an image nor its messages (2026-12-01: "No Icon set")."""
+    from fstk.ui.app import MainWindow, app_icon
+
+    icon = app_icon()
+    assert not icon.isNull() and {s.width() for s in icon.availableSizes()} >= {16, 32}
+    w = MainWindow(services, actor="op")
+    qtbot.addWidget(w)
+    assert not w.tray.icon().isNull() and not w.windowIcon().isNull()

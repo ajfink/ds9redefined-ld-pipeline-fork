@@ -227,3 +227,23 @@ def test_a_kept_file_that_fails_its_checks_is_set_aside_and_encoded_again(env, t
     st = _run_counting(env, "r2")["steps"]["enc"]
     assert st["status"] == "passed", st.get("issues")
     assert CountingVs.encodes == 1 and "failed its checks" in st["result_note"]
+
+
+def test_restart_from_here_on_a_failed_encode_still_reuses_its_file(env, tmp_path):
+    """Flex 2026-12-01: "Restart from here" marked the failed step stale, the next run recorded "stale" as how it
+    had ended, and a finished encode from before CP123 was set aside and encoded again for six hours."""
+    from fstk.workflow.engine import EpisodeWorkspace, restart_from
+
+    prof = env[0]
+    out, tmp = _fail_after_encoding(env, tmp_path, job="legacy")
+    tmp.with_name(tmp.name + ".attempt.json").unlink()          # as from a build before CP123
+    ws = EpisodeWorkspace(prof, EP)
+    state_path = ws.job_dir("legacy") / "state.json"
+    plan = json.loads((ws.job_dir("legacy") / "plan.json").read_text())
+    state = json.loads(state_path.read_text())
+    restart_from(plan, state, "enc", ws.store.load(), actor="op")
+    state_path.write_text(json.dumps(state))
+    st = _run_counting(env, "legacy")["steps"]["enc"]
+    assert st["status"] == "passed", st.get("issues")
+    assert CountingVs.encodes == 0 and "previous run" in st["plan_summary"]
+    assert "restart_outcome" not in st

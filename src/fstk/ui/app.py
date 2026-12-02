@@ -431,7 +431,14 @@ class MainWindow(QMainWindow):
         self.log_strip.setLayout(strip)
 
         self._set_tips()
-        self.tray = QSystemTrayIcon(self.windowIcon() or QApplication.windowIcon(), self)
+        if QApplication.windowIcon().isNull():
+            # nothing set one: a tray icon without an image is never shown on Windows, and nor are its messages
+            # (Legion and Flex 2026-12-01: "QSystemTrayIcon::setVisible: No Icon set" each time the app notified)
+            QApplication.setWindowIcon(app_icon())
+        if self.windowIcon().isNull():
+            self.setWindowIcon(QApplication.windowIcon())
+        self.tray = QSystemTrayIcon(QApplication.windowIcon(), self)
+        self.tray.setToolTip("FromStunToKill")
         self.watch = QTimer(self)                         # follows a run that another window/process is doing
         self.watch.setInterval(3000)
         self.watch.timeout.connect(lambda: self.episode and self.thread is None and self.show_episode(self.episode))
@@ -3144,3 +3151,34 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
+
+def app_icon():
+    """The app's icon, drawn here (no image file to lose): a silver disc with its centre hole, on a dark tile."""
+    from PySide6.QtCore import QPointF, QRectF
+    from PySide6.QtGui import QBrush, QColor, QIcon, QPainter, QPen, QPixmap, QRadialGradient
+
+    icon = QIcon()
+    for size in (16, 24, 32, 48, 64, 128, 256):
+        pm = QPixmap(size, size)
+        pm.fill(QColor(0, 0, 0, 0))
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(QPen(QColor(0, 0, 0, 0)))
+        p.setBrush(QColor("#1f2a44"))
+        p.drawRoundedRect(QRectF(0, 0, size, size), size * 0.18, size * 0.18)
+        c, r = QPointF(size / 2, size / 2), size * 0.42
+        g = QRadialGradient(c, r)
+        g.setColorAt(0.0, QColor("#f4f6fa"))
+        g.setColorAt(0.55, QColor("#b9c3d6"))
+        g.setColorAt(0.8, QColor("#e8ecf3"))
+        g.setColorAt(1.0, QColor("#8f9bb3"))
+        p.setBrush(QBrush(g))
+        p.drawEllipse(c, r, r)
+        p.setBrush(QColor("#e0a030"))
+        p.drawEllipse(c, r * 0.3, r * 0.3)
+        p.setBrush(QColor("#1f2a44"))
+        p.drawEllipse(c, r * 0.1, r * 0.1)
+        p.end()
+        icon.addPixmap(pm)
+    return icon

@@ -304,9 +304,9 @@ class Engine:
                 continue
             target = splan.space.target or ctx.root(splan.space.root)
             check = self.ledger.check(target, splan.space.planned_gib)
-            check = replace(check, was_free_bytes=self._last_free_bytes(st),
+            check = replace(check, was_free_bytes=self._last_free_bytes(st), was_target=self._last_target(st),
                                         measured_at=time.strftime("%H:%M:%S"))
-            st["space_checked"] = {"free_bytes": check.free_bytes, "at": utc_now_iso()}
+            st["space_checked"] = {"free_bytes": check.free_bytes, "target": str(check.target), "at": utc_now_iso()}
             results[sid] = check
             if check.ok:
                 with self._state_lock:
@@ -332,6 +332,18 @@ class Engine:
             m = re.search(r"free=([\d.]+) GiB", str(issue))
             if m:
                 return round(float(m.group(1)) * 2**30)
+        return None
+
+    @staticmethod
+    def _last_target(st: dict[str, Any]) -> str | None:
+        """The folder of the previous measurement, as ``_last_free_bytes`` finds its figure."""
+        last = st.get("space_checked")
+        if isinstance(last, dict) and isinstance(last.get("free_bytes"), int):
+            return last.get("target") if isinstance(last.get("target"), str) else None
+        for issue in st.get("issues") or []:
+            m = re.search(r"target=(.+?) \| free=", str(issue))
+            if m:
+                return m.group(1)
         return None
 
     def recheck_space_offline(self) -> dict[str, Any]:
@@ -727,6 +739,7 @@ class Engine:
                         for gone in ("carried_from", "kept_utc", "not_kept"):   # this run makes its own result
                             self.state["steps"][sid].pop(gone, None)
                         prior = _prior_attempt(self.state["steps"][sid])
+                        self.state["steps"][sid].pop("restart_outcome", None)
                         if prior:
                             self.state["steps"][sid]["prior_attempt"] = prior
                         else:
@@ -909,6 +922,11 @@ def restart_from(plan: dict[str, Any], state: dict[str, Any], step_id: str, mani
     note = f"restarted from here by {actor}"
     st.pop("held", None)
     st.pop("pending_commit", None)
+    if st.get("status") in _UNFINISHED:
+        # how its last run ended, which the stale/pending bookkeeping below would otherwise overwrite before the
+        # next run: a stage may reuse what that run finished (Flex 2026-12-01: "Restart from here" on a failed
+        # encode-final re-encoded for six hours because the failure was no longer on record)
+        st["restart_outcome"] = st["status"]
     st.update(previous_status=st.get("status"), status="stale", stale_reason=note, restarted_utc=utc_now_iso())
     affected = [step_id]
     for d in sorted(_descendants(plan, step_id), key=[x["id"] for x in plan["steps"]].index):
@@ -968,10 +986,14 @@ def load_plan(path: str | Path) -> dict[str, Any]:
     return plan
 
 
+_UNFINISHED = ("failed", "cancelled", "interrupted")
+
+
 def _prior_attempt(st: dict) -> dict | None:
     """The step's last run, if it ended without passing (failed / cancelled / interrupted), as a stage may use it:
     taken before a new run overwrites ``started_utc`` and the rest."""
-    last = st.get("status") if st.get("status") in ("failed", "cancelled", "interrupted") else st.get("previous_status")
-    if last not in ("failed", "cancelled", "interrupted") or not st.get("finished_utc") or not st.get("started_utc"):
+    last = next((v for v in (st.get("status"), st.get("previous_status"), st.get("restart_outcome"))
+                 if v in _UNFINISHED), None)
+    if last is None or not st.get("finished_utc") or not st.get("started_utc"):
         return None
     return {"status": last, **{k: st.get(k) for k in ("inputs", "plan_summary", "started_utc", "finished_utc", "issues")}}

@@ -2261,3 +2261,25 @@ intake starts even when the places are full. Each download reserves its planned 
 parallel downloads cannot over-commit a drive; one that does not fit is blocked by the space check as before.
 After its download an intake counts again; its heavy steps wait for the heavy slot in queue order.
 Tests: 5 encode-stage reuse cases, 3 queue cases. Suite 910 passed, 1 skipped.
+
+## CP125 — reuse survives "Restart from here"; the app has an icon; space re-check names a moved target (2026-12-02)
+
+From two debug bundles (second laptop on CP124, first on CP120), 2026-12-01 evening:
+- **Reuse missed after "Restart from here".** The owner restarted the failed encode-final with "Restart from
+  here", not "Run again". `restart_from` stores the outcome as `previous_status` and marks the step stale; the
+  next run's reset copies "stale" over it, so `_prior_attempt` found no failed run and the CP123 fallback for a
+  pre-CP123 leftover did not apply: the finished encode was set aside and a six-hour encode started. Fixed:
+  `restart_from` keeps the outcome in `restart_outcome`, which the launch snapshot reads once and clears.
+  Regression test follows that path exactly (fails without the fix).
+- **No app icon.** Neither the window nor the application ever set one, so the tray icon was created empty
+  ("QSystemTrayIcon::setVisible: No Icon set" on both machines). Windows shows neither an empty tray icon nor its
+  messages, so the app's notifications (review needed, finished, failed, a machine is free) most likely never
+  appeared on Windows. `app_icon()` draws one in code (a disc on a dark tile, 16–256 px); set on the app, the
+  window and the tray.
+- **Space re-check across drives.** After the CP120 hand-off fix the download target moved from D:\ (a drive with
+  0 bytes free on that machine) to Z:\, and the re-check said "free space went from 0.0 to 648.6 GiB". The
+  re-check now records the target and says "the target is now Z:\ (it was D:\, with 0.0 GiB free)".
+- Observed, no change: parallel downloads (CP124) ran at ~25–37 MiB/s each, ~60 MiB/s together, so the archive
+  caps each connection and parallel downloads add throughput; one 35-minute stretch slowed both at once (2 and
+  6.6 MiB/s), which points at the network or the server rather than one connection.
+Suite 913 passed, 1 skipped.
