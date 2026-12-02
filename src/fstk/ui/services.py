@@ -556,6 +556,63 @@ class Services:
                                  str((entry or {}).get("note", "") or "")))
         return rows
 
+    def location_rows(self, episode: str | EpisodeId) -> list[ValueRow]:
+        """Where this episode's files are on this machine, for the Details tab's "Locations" section: the DVD, the
+        LaserDisc download folder, the working, output and data folders, and every file the pipeline has recorded
+        (``paths.<name>``). The value is the path; "Set by" says where the path comes from, and a path that is not
+        there on this machine says so. Derived from the same settings the stages use, so it is what a run uses."""
+        from fstk.workspace.dvd import dvd_status
+
+        ws = self.workspace(episode)
+        ep = ws.episode
+        m = ws.store.load()
+        sources = m.doc.get("sources") or {}
+        rows: list[ValueRow] = []
+
+        def add(key: str, path, origin: str, by: str = "", *, note: str = "", kind: str = "folder") -> None:
+            if path is None:
+                rows.append(ValueRow(f"paths.{key}", "path", note or "—", "", origin, by, bool(note), "", ""))
+                return
+            p = Path(str(path))
+            try:
+                there = p.is_dir() if kind == "folder" else p.is_file()
+            except OSError:
+                there = False
+            text = str(p) + ("" if there else f"   (no such {kind} on this machine yet)" if kind == "folder"
+                             else "   (not on this machine)")
+            rows.append(ValueRow(f"paths.{key}", "path", text, "", origin, by, True, "", note))
+
+        dvd = dvd_status(m)
+        if dvd["state"] == "set":
+            add("dvd", dvd["path"], "episode", "DVD reference", kind="file")
+        else:
+            add("dvd", None, "episode", "DVD reference",
+                note={"none": "none: LaserDisc only", "unfiled": "available, but no file recorded"}.get(
+                    dvd["state"], ""))
+        try:
+            where = ("this episode's capture folder" if sources.get("downloads_override") else
+                     "this episode's download folder" if sources.get("downloads_base") else
+                     "Settings → Folders (downloads)")
+            add("ld_downloads", self.profile.episode_downloads(ep, sources), "settings" if
+                "Settings" in where else "episode", where)
+        except (FstkError, OSError, ValueError):
+            add("ld_downloads", None, "settings", "Settings → Folders (downloads)",
+                note="not set: no downloads folder in Settings → Folders")
+        add("working_folder", self.profile.root("work", ep).parent if not self.profile.roots.get("work")
+            else self.profile.root("work", ep), "settings", "Settings → Folders (working media)")
+        add("output_folder", self.profile.root("out", ep), "settings",
+            "Settings → Folders (output)" if self.profile.roots.get("out") else "Settings → Folders (working media)")
+        add("episode_data", ws.state_dir, "settings", "Settings → Folders (data)")
+        for key, spec in sorted((m.doc.get("artifacts") or {}).items()):
+            if key == "dvd" or not isinstance(spec, dict):
+                continue
+            try:
+                path = Path(spec["path"]) if spec.get("path") else self.profile.root(spec["root"], ep) / spec["name"]
+            except (FstkError, KeyError, OSError, ValueError):
+                continue
+            add(key, path, "fstk", "recorded by the pipeline", kind="file")
+        return rows
+
     def title(self, episode: str | EpisodeId) -> str:
         return self.workspace(episode).store.load().title
 

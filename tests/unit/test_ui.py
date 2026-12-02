@@ -1280,3 +1280,31 @@ def test_a_handed_over_episode_says_where_it_came_from(services, qtbot, monkeypa
     text = w.title.text()
     assert "[Originally on Laptop2]" in text and "released" not in text
     assert "[also on: PEER-2 (active)]" in text
+
+
+def test_details_lists_where_the_episodes_files_are(services, qtbot, tmp_path):
+    from fstk.ui.details import DetailsPanel
+    from fstk.workspace.dvd import record_dvd
+
+    ep = "DS9:S01E20"
+    ws = services.workspace(ep)
+    dvd = tmp_path / "DS9 S01E20.mkv"
+    dvd.write_bytes(b"x")
+    record_dvd(ws.store, "op", dvd)
+    assert services.location_rows(ep)[1].value.startswith("not set: no downloads folder")
+    services.profile.sources["downloads_root"] = str(tmp_path / "dl")
+    rows = {r.key: r for r in services.location_rows(ep)}
+    assert rows["paths.dvd"].value == str(dvd) and rows["paths.dvd"].set
+    for key in ("paths.ld_downloads", "paths.working_folder", "paths.output_folder", "paths.episode_data"):
+        assert key in rows and rows[key].set and rows[key].by, key
+    assert rows["paths.episode_data"].value.startswith(str(ws.state_dir))
+    assert "S01E20" in rows["paths.ld_downloads"].value
+    record_dvd(ws.store, "op", None)
+    assert services.location_rows(ep)[0].value == "none: LaserDisc only"
+
+    panel = DetailsPanel()
+    qtbot.addWidget(panel)
+    panel.set_rows(services.location_rows(ep) + services.manifest_rows(ep))
+    assert panel.table.item(0, 0).text() == "Locations"
+    labels = [panel.table.item(i, 0).text() for i in range(1, 6)]
+    assert labels[:2] == ["DVD", "LaserDisc downloads"] and "Working folder" in labels

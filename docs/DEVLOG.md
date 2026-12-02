@@ -2322,3 +2322,18 @@ from before the overnight crash was "interrupted", and the wait never replaced i
   message, and this machine's published status (listed as queued, not running, for the other machines).
 - A real block or failure is unchanged.
 Tests: tracker, queue item, runner events, Queue tab. Suite 920 passed, 1 skipped.
+
+## CP129 — the Details tab lists where the episode's files are; a finished banner names its episode (2026-12-02)
+
+Owner: "Since we have per-episode settings, record file paths for the DVD, laserdisc download, working folder, etc.
+for each episode in the 'Details' tab."
+- `Services.location_rows(episode)` → a "Locations" section at the top of Details (`paths.*` rows): the DVD file
+  (or "none: LaserDisc only"), the LaserDisc download folder (`profile.episode_downloads`, the same call the stages
+  make, so per-episode choices and hand-off repairs show), the working folder, the output folder, the episode's data
+  folder, then every file the manifest records (stack master, stack project, final…), resolved as the stages resolve
+  them. "Set by" says where each path comes from (this episode's own folder, or which Settings → Folders entry);
+  a path not present on this machine says so. Built fresh each time the tab loads, from this machine's settings.
+- Seen in the same screenshot: S02E15's page showed "Finished: all 15 steps are done. Final output: … S02E07 …".
+  A finished banner for a run of another episode now starts with that episode ("DS9:S02E07: Finished: …"), as the
+  "Stopped" banner already did.
+Suite 921 passed, 1 skipped.

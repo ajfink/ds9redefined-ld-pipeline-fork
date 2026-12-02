@@ -857,7 +857,12 @@ class MainWindow(QMainWindow):
         self.handoff_button.setEnabled(True)            # handed off: send again, hand off again or take it back
         self._update_run_button(episode)
         self._allow_intake_beside_run(episode, frozen)
-        self.details.set_rows(self.services.manifest_rows(episode))
+        try:
+            places = self.services.location_rows(episode)
+        except (FstkError, OSError, ValueError) as exc:        # never lose the recorded fields over a path
+            LOG.warning("locations for %s: %s", episode, exc)
+            places = []
+        self.details.set_rows(places + self.services.manifest_rows(episode))
         self._update_pack_target(episode)
         self._show_saved_progress(episode)
         self._pending = self.services.pending_reviews(episode)
@@ -3064,13 +3069,16 @@ class MainWindow(QMainWindow):
                             + (f": {issue}" if issue else "."), "bad", actions, kind="needs")
         elif all(st.get("status") == "passed" for st in steps.values()):
             final = self._final_output_of_run(run_tracker, run_ep)
+            # a run of another episode than the one on screen says whose it was (S02E15's page showed "Finished…
+            # Final output: … S02E07 …" with no episode named)
+            whose = "" if here else f"{run_ep}: "
             if final is not None:
                 self.append_log(f"final output: {final}")
-                self.set_banner(f"Finished: all {len(steps)} steps are done. Final output: {final.name}", "good",
-                                [("Show in folder", lambda p=final: self.reveal_file(p))])
+                self.set_banner(f"{whose}Finished: all {len(steps)} steps are done. Final output: {final.name}",
+                                "good", [("Show in folder", lambda p=final: self.reveal_file(p))])
                 self.reveal_file(final)
             else:
-                self.set_banner(f"Finished: all {len(steps)} steps are done.", "good")
+                self.set_banner(f"{whose}Finished: all {len(steps)} steps are done.", "good")
 
     def _final_output_of_run(self, tracker: ProgressTracker | None, episode: str | None) -> Path | None:
         """After a delivery or re-encode run: its final file, when it exists."""

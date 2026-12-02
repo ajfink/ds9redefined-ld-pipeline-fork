@@ -23,14 +23,21 @@ from PySide6.QtWidgets import (
 
 from fstk.ui.colours import tone
 
-SECTION_NAMES = {"mode": "Choices", "stack": "Stack", "audio": "Audio", "video": "Video", "quality": "Quality",
+SECTION_NAMES = {"paths": "Locations", "mode": "Choices", "stack": "Stack", "audio": "Audio", "video": "Video", "quality": "Quality",
                  "qc": "QC", "retime": "Retime", "deliverable": "Delivery", "episode": "Episode",
                  "subs": "Subtitles", "dvd": "DVD"}
+
+
+#: The Locations section's fixed rows (``Services.location_rows``); recorded files read from their key.
+PATH_LABELS = {"paths.dvd": "DVD", "paths.ld_downloads": "LaserDisc downloads", "paths.working_folder": "Working folder",
+               "paths.output_folder": "Output folder", "paths.episode_data": "Episode data (state, logs, reports)"}
 
 
 def readable(key: str) -> str:
     """``stack.fell_back_to_mean`` → "Fell back to mean"; known short words keep their capitals."""
     part = key.split(".", 1)[-1].replace(".", " ").replace("_", " ")
+    if key in PATH_LABELS:
+        return PATH_LABELS[key]
     words = [w.upper() if w in ("dvd", "ld", "av", "qc", "efm", "dar", "sar", "ppm", "ncc", "md5", "srt", "pad")
              else w for w in part.split()]
     text = " ".join(words)
