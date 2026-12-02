@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import os
 import re
+from datetime import UTC
 from pathlib import Path
 
 from fstk.core.errors import ArtifactError, FstkError, GateError
@@ -66,12 +67,6 @@ class EncodeFinal(Stage):
             out = ctx.root("out") / f"{ctx.episode.code}-23.976-padfixed-video-r{rev}.mkv"
             rev += 1
         tmp = out.with_name(out.stem + ".tmp" + out.suffix)
-        set_aside = None
-        if tmp.exists():
-            # a failed or cut-off attempt left its file: kept for inspection beside the new one, not in its way
-            # (S01E20 2026-11-25: the leftover of a failed encode blocked the next encode for the whole night)
-            set_aside = out.with_name(out.stem + ".previous-attempt" + out.suffix)
-            os.replace(tmp, set_aside)
         from .framefix import resolve_chain
 
         script = resolve_chain(ctx, m)   # encode script → operator fixes, verified
@@ -105,11 +100,27 @@ class EncodeFinal(Stage):
         if estimate > planned:
             planned = round(estimate, 2)
             basis = f"{frames} frames × {settings.encoder.bytes_per_frame} B ({settings.encoder.label})"
+        encode_gib = planned
+        head = f"{describe_video(settings)} → {out.name}"
+        reuse = None
+        if tmp.is_file():
+            ident = attempt_identity(script, master, settings.to_dict(), chroma=video["chroma"],
+                                     preset=str(video["preset"]), frames=frames, out_name=out.name)
+            reuse = reuse_basis(tmp, ident, ctx.previous, f"{self.id}: {head}", [script, master])
+        if reuse:
+            # the file is already on disk: promoting it needs no new space
+            planned, basis = 0.001, f"reusing the finished encode already on disk ({reuse})"
+            tail = f" (reusing the finished encode from {reuse}; it is verified again before it is accepted)"
+        elif tmp.exists():
+            # a failed or cut-off attempt left its file: kept for inspection beside the new one, not in its way
+            # (S01E20 2026-11-25: the leftover of a failed encode blocked the next encode for the whole night)
+            tail = f" (the previous attempt's file will be kept as {_set_aside_path(out).name})"
+        else:
+            tail = ""
         return StepPlan(self.id, params, inputs=[script, master], outputs=[out, report],
                         space=SpaceNeed("out", planned, basis),
-                        summary=f"{describe_video(settings)} → {out.name}"
-                                + (f" (the previous attempt's file was kept as {set_aside.name})" if set_aside else ""),
-                        data={"script": str(script), "master": str(master), "out": str(out), "tmp": str(tmp),
+                        summary=head + tail,
+                        data={"reuse": reuse, "encode_gib": encode_gib, "script": str(script), "master": str(master), "out": str(out), "tmp": str(tmp),
                               "report": str(report), "frames": m.require("video.frames"),
                               "duration": m.require("video.duration_s"), "capture": m.require("audio.capture"),
                               "locked_dar": m.get("quality.dar"),
@@ -129,8 +140,7 @@ class EncodeFinal(Stage):
         aspect = d.get("locked_dar") or display_aspect(src.raw.get("sample_aspect_ratio", ""), int(src.raw["width"]),
                                                        int(src.raw["height"]))
         Path(d["tmp"]).parent.mkdir(parents=True, exist_ok=True)
-        ctx.report(0.0, f"encoding {d['frames']} frames")
-        from fstk.config.output import OutputSettings, expected_video, two_pass
+        from fstk.config.output import OutputSettings, expected_video
         from fstk.tools.progress_lines import LineProgress
 
         sd = d["settings"]
@@ -138,6 +148,32 @@ class EncodeFinal(Stage):
         common = dict(aspect=aspect, frames=d["frames"], duration_s=d["duration"], capture=d["capture"],
                       out=d["tmp"], settings=settings)
         served: dict[str, int] = {}
+        tmp = Path(d["tmp"])
+        out_path = Path(d["out"])
+        reused_plan = bool(d.get("reuse"))
+
+        def encode():
+            if tmp.exists():
+                _set_aside(tmp, out_path)
+            if reused_plan:   # planned as a reuse (no space reserved): make sure a full encode fits first
+                import shutil
+
+                free = shutil.disk_usage(tmp.parent).free / 2**30
+                if free < float(d["encode_gib"]):
+                    raise ArtifactError(f"the kept encode failed its checks and a new encode needs about "
+                                        f"{d['encode_gib']} GiB, but {free:.1f} GiB is free on {tmp.parent}")
+            ctx.report(0.0, f"encoding {d['frames']} frames")
+            served.clear()
+            res = _encode()
+            ctx.check_cancel()
+            if not tmp.is_file() or tmp.stat().st_size == 0:
+                raise ArtifactError(f"encoder produced no output ({res.describe()})")
+            if res.returncode in (0,) or finished_anyway(res, served, d["frames"]):
+                # what this file was made from, so a later run can reuse it if a check after the encode fails
+                ident = attempt_identity(Path(d["script"]), Path(d["master"]), d["settings"], chroma=d["chroma"],
+                                         preset=d["preset"], frames=int(d["frames"]), out_name=out_path.name)
+                write_attempt_record(tmp, ident)
+            return res
 
         def watched(progress):
             def on_line(name: str, line: str) -> None:
@@ -146,6 +182,84 @@ class EncodeFinal(Stage):
                     served["frames"] = int(hit.group(1))
                 progress(name, line)
             return on_line
+
+        def _encode():
+            return self._encode_passes(ctx, vs, d, settings, common, served, watched)
+
+        reused = None
+        if d.get("reuse") and tmp.is_file():
+            reused = d["reuse"]
+            ctx.resume_from(0.88, f"checking the finished encode kept from {reused}")
+            res = None
+        else:
+            res = encode()
+        expected = expected_video(settings)
+
+        def check_stream():
+            ctx.report(0.9, "verifying encoded stream (full decode)")
+            info_out = ff.probe(tmp)
+            stream = info_out.only("video")
+            decode = ff.null_decode(tmp, progress=LineProgress(ctx.report, total_frames=d["frames"], base=0.9,
+                                                               span=0.09, label="verifying"))
+            return check_encoded_stream(stream.raw, probe_frames=ff.count_frames(tmp), decoded_frames=decode.frames,
+                                        decode_errors=decode.errors, duration_s=info_out.duration_s,
+                                        expected_frames=d["frames"], expected_duration_s=d["duration"],
+                                        expected_raster=(int(info.get("width", src.raw["width"])),
+                                                         int(info.get("height", src.raw["height"]))),
+                                        chroma=d["chroma"], expected=expected)
+
+        issues = check_stream()
+        notes: list[str] = []
+        if reused and issues:
+            # the kept file was not a complete, correct encode after all: set it aside and encode as usual
+            notes.append(f"the kept encode from {reused} failed its checks ({'; '.join(issues)[:200]}); re-encoded")
+            reused = None
+            res = encode()
+            issues = check_stream()
+        elif reused:
+            notes.append(f"reused the finished encode from {reused} (stream verified again: frame count, duration, "
+                         f"raster, full decode)")
+        fidelity = None
+        if not issues:
+            ctx.report(0.99, "comparing sampled frames of the encode with its source")
+            fidelity = encode_fidelity(vs, ff, Path(d["script"]), tmp, int(d["frames"]), cancel=ctx.cancel)
+            issues += fidelity.issues
+            if fidelity.not_run:
+                notes.append(f"encode check not run: {fidelity.not_run}. The stream itself was verified above "
+                             f"(frame count, duration, raster, decode); re-run the check by running this step again")
+        if res is not None and res.returncode not in (0,):
+            if finished_anyway(res, served, d["frames"]):
+                notes.append(f"vspipe ended with 0xC000013A (a console control event fstk did not send) after it had "
+                             f"served all {d['frames']} frames; FFmpeg finished cleanly and the stream verified above")
+            else:
+                issues.append(f"encode pipeline exit codes {[s.returncode for s in res.stages]}")
+        atomic_write_json(d["report"], {"schema": "fstk-encode-final-v1", "created_utc": utc_now_iso(),
+                                        "episode": str(ctx.episode), "aspect": aspect, "chroma": d["chroma"], "preset": d["preset"],
+                                        "settings": d["settings"], "description": d["description"],
+                                        "expected_stream": expected,
+                                        "fidelity": fidelity.to_dict() if fidelity is not None else None,
+                                        "recipe_override": d["recipe_override"], "issues": issues, "notes": notes,
+                                        "reused_attempt": reused,
+                                        "status": "PASS" if not issues else "FAIL",
+                                        "encoded": str(d["out"]) if not issues else str(tmp)})
+        if not issues:
+            os.replace(tmp, d["out"])
+            _attempt_record(tmp).unlink(missing_ok=True)
+        out = StepOutput(report=Path(d["report"]), notes=list(notes))
+        out.data["issues"] = issues
+        out.artifacts["padfixed_video"] = {"root": "out", "name": Path(d["out"]).name}
+        if not issues:
+            out.measure("deliverable.video_encoding", {**expected, "settings": d["settings"]["video"],
+                                                       "description": d["description"],
+                                                       "recipe_override": d["recipe_override"]},
+                        note=d["description"])
+        return out
+
+
+    @staticmethod
+    def _encode_passes(ctx, vs, d, settings, common, served, watched):
+        from fstk.config.output import two_pass
+        from fstk.tools.progress_lines import LineProgress
 
         if two_pass(settings):
             stats = str(Path(d["tmp"]).with_suffix(".passlog"))
@@ -163,55 +277,7 @@ class EncodeFinal(Stage):
             encode_progress = LineProgress(ctx.report, total_frames=d["frames"], span=0.88, label="encoding")
             res = vs.encode(Path(d["script"]), final_encode_args(**common), cancel=ctx.cancel,
                             on_line=watched(encode_progress))
-        expected = expected_video(settings)
-        ctx.check_cancel()
-        tmp = Path(d["tmp"])
-        if not tmp.is_file() or tmp.stat().st_size == 0:
-            raise ArtifactError(f"encoder produced no output ({res.describe()})")
-        ctx.report(0.9, "verifying encoded stream (full decode)")
-        info_out = ff.probe(tmp)
-        stream = info_out.only("video")
-        decode = ff.null_decode(tmp, progress=LineProgress(ctx.report, total_frames=d["frames"], base=0.9, span=0.09,
-                                                           label="verifying"))
-        issues = check_encoded_stream(stream.raw, probe_frames=ff.count_frames(tmp), decoded_frames=decode.frames,
-                                      decode_errors=decode.errors, duration_s=info_out.duration_s,
-                                      expected_frames=d["frames"], expected_duration_s=d["duration"],
-                                      expected_raster=(int(info.get("width", src.raw["width"])), int(info.get("height", src.raw["height"]))),
-                                      chroma=d["chroma"], expected=expected)
-        notes: list[str] = []
-        fidelity = None
-        if not issues:
-            ctx.report(0.99, "comparing sampled frames of the encode with its source")
-            fidelity = encode_fidelity(vs, ff, Path(d["script"]), tmp, int(d["frames"]), cancel=ctx.cancel)
-            issues += fidelity.issues
-            if fidelity.not_run:
-                notes.append(f"encode check not run: {fidelity.not_run}. The stream itself was verified above "
-                             f"(frame count, duration, raster, decode); re-run the check by running this step again")
-        if res.returncode not in (0,):
-            if finished_anyway(res, served, d["frames"]):
-                notes.append(f"vspipe ended with 0xC000013A (a console control event fstk did not send) after it had "
-                             f"served all {d['frames']} frames; FFmpeg finished cleanly and the stream verified above")
-            else:
-                issues.append(f"encode pipeline exit codes {[s.returncode for s in res.stages]}")
-        atomic_write_json(d["report"], {"schema": "fstk-encode-final-v1", "created_utc": utc_now_iso(),
-                                        "episode": str(ctx.episode), "aspect": aspect, "chroma": d["chroma"], "preset": d["preset"],
-                                        "settings": d["settings"], "description": d["description"],
-                                        "expected_stream": expected,
-                                        "fidelity": fidelity.to_dict() if fidelity is not None else None,
-                                        "recipe_override": d["recipe_override"], "issues": issues, "notes": notes,
-                                        "status": "PASS" if not issues else "FAIL",
-                                        "encoded": str(d["out"]) if not issues else str(tmp)})
-        if not issues:
-            os.replace(tmp, d["out"])
-        out = StepOutput(report=Path(d["report"]))
-        out.data["issues"] = issues
-        out.artifacts["padfixed_video"] = {"root": "out", "name": Path(d["out"]).name}
-        if not issues:
-            out.measure("deliverable.video_encoding", {**expected, "settings": d["settings"]["video"],
-                                                       "description": d["description"],
-                                                       "recipe_override": d["recipe_override"]},
-                        note=d["description"])
-        return out
+        return res
 
     def verify(self, ctx, plan, output):
         return list(output.data["issues"])
@@ -281,3 +347,90 @@ def lossless_finish_matches(ctx, m, finish_text: str, chain_text: str) -> bool:
     return (present and ll.chain_sha_of(source_text) == base_sha(chain_text)
             and finish_matches_base(finish_text, source_text))
 
+
+# ------------------------------------------------------------------ reuse of a finished encode (CP123)
+def _set_aside_path(out: Path) -> Path:
+    return out.with_name(out.stem + ".previous-attempt" + out.suffix)
+
+
+def _attempt_record(tmp: Path) -> Path:
+    return tmp.with_name(tmp.name + ".attempt.json")
+
+
+def _set_aside(tmp: Path, out: Path) -> None:
+    kept = _set_aside_path(out)
+    os.replace(tmp, kept)
+    rec = _attempt_record(tmp)
+    if rec.exists():
+        os.replace(rec, _attempt_record(kept))
+
+
+def attempt_identity(script: Path, master: Path, settings: dict, *, chroma: str, preset: str, frames: int,
+                     out_name: str) -> dict:
+    """What an encode was made from: the exact chain (full hash), the master (head/tail hash, as the engine records
+    it), the output settings and the frame count. Two encodes with the same identity are the same encode."""
+    import json
+
+    from fstk.core.hashing import SCOPE_HEAD_TAIL, Fingerprint
+
+    fs, fm = Fingerprint.of(script), Fingerprint.of(master, scope=SCOPE_HEAD_TAIL)
+    ident = {"script": {"sha256": fs.sha256, "size": fs.size_bytes},
+             "master": {"sha256": fm.sha256, "size": fm.size_bytes, "scope": fm.scope},
+             "settings": settings, "chroma": chroma, "preset": preset, "frames": int(frames), "out": out_name}
+    return json.loads(json.dumps(ident))      # the form it takes in the record on disk
+
+
+def write_attempt_record(tmp: Path, identity: dict) -> None:
+    st = tmp.stat()
+    atomic_write_json(_attempt_record(tmp), {"schema": "fstk-encode-attempt-v1", "created_utc": utc_now_iso(),
+                                             "identity": identity, "size": st.st_size, "mtime_ns": st.st_mtime_ns})
+
+
+def reuse_basis(tmp: Path, identity: dict, previous: dict | None, summary_head: str, inputs) -> str | None:
+    """Why the finished encode at ``tmp`` may be used instead of encoding again, or None.
+
+    - Its attempt record (written when the encoder finished) names the same identity and the file is unchanged.
+    - No record (an encode by a build before CP123): the step's previous run planned the same encode
+      (``summary_head``), recorded the same inputs (hashes), and the file was last written during that run.
+    Either way the caller verifies the file in full again before accepting it."""
+    import json
+    from datetime import datetime, timedelta
+
+    from fstk.core.hashing import Fingerprint
+
+    st = tmp.stat()
+    rec_path = _attempt_record(tmp)
+    if rec_path.exists():
+        try:
+            rec = json.loads(rec_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        ok = (rec.get("identity") == identity and rec.get("size") == st.st_size
+              and rec.get("mtime_ns") == st.st_mtime_ns)
+        return "the previous attempt (its record matches)" if ok else None   # a record that disagrees is final
+    if not previous or previous.get("status") not in ("failed", "cancelled", "interrupted"):
+        return None
+    summary = str(previous.get("plan_summary") or "")
+    if not (summary == summary_head or summary.startswith(summary_head + " (") or summary.startswith(summary_head + "\n")):
+        return None
+    recorded = {str(Path(r.get("path", ""))): r for r in previous.get("inputs") or []}
+    for p in inputs:
+        r = recorded.get(str(Path(p)))
+        if r is None:
+            return None
+        try:
+            fp = Fingerprint.of(p, scope=r.get("scope") or "full")
+        except (OSError, ValueError):
+            return None
+        if fp.sha256 != r.get("sha256") or fp.size_bytes != r.get("size_bytes"):
+            return None
+    try:
+        start = datetime.fromisoformat(previous["started_utc"])
+        end = datetime.fromisoformat(previous["finished_utc"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    written = datetime.fromtimestamp(st.st_mtime_ns / 1e9, tz=UTC)
+    slack = timedelta(minutes=2)
+    if not (start - slack <= written <= end + slack):
+        return None
+    return f"the previous run ({previous['started_utc'][:16].replace('T', ' ')} UTC)"

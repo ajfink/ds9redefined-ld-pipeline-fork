@@ -2232,3 +2232,32 @@ here).
   reversed by turning `not_run` into an issue.
 - Not done: reuse of a finished `.tmp.mkv` by a re-run (plan() still sets it aside and re-encodes).
 - Tests: three in `tests/unit/test_fidelity.py`. Suite 902 passed, 1 skipped.
+
+## CP123 — a finished encode is reused when only a later check failed (2026-12-02)
+
+A re-run of encode-final no longer throws away a finished five-hour encode because something *after* the encode
+failed (the source comparison, a crash or cancel during verification).
+- When the encoder finishes, the stage writes `<out>.tmp.mkv.attempt.json`: the finish script's full hash, the
+  master's head/tail hash, the output settings, chroma, preset, frame count and output name, plus the file's size
+  and mtime.
+- `plan()` no longer moves anything (the space re-check calls it too). If the leftover's record matches the
+  current inputs and the file is unchanged, the step reuses it; a record that disagrees is final (set aside,
+  re-encode). Encodes made before this build have no record: the step's own failed/cancelled/interrupted previous
+  run vouches for it when its plan summary names the same encode and output, its recorded input hashes match
+  now, and the file was last written during that run. The engine keeps that run as `prior_attempt`
+  (`StageContext.previous`) before a new run overwrites `started_utc`.
+- A reused file gets every stream check again (probe, frame count, duration, raster, full decode) and the source
+  comparison. If the stream checks fail it is set aside and encoded afresh in the same run (after checking a
+  full encode still fits, since a reuse reserves no space). The report records `reused_attempt`; the step's
+  result line says what was reused.
+- The step's notes (reuse, fidelity not run, vspipe 0xC000013A) now show on the step, not only in the report.
+
+## CP124 — downloads are limited by free space, not by the queue's places (2026-12-02)
+
+Owner: the number of downloads should only be limited by free/expected free space. Downloads were never in the
+heavy slot (`archive-download` is `network`), but every queue item, downloading or not, took one of
+`max_active` (2) places. Now an intake item whose download has not finished does not take a place, and a queued
+intake starts even when the places are full. Each download reserves its planned size in the space ledger, so
+parallel downloads cannot over-commit a drive; one that does not fit is blocked by the space check as before.
+After its download an intake counts again; its heavy steps wait for the heavy slot in queue order.
+Tests: 5 encode-stage reuse cases, 3 queue cases. Suite 910 passed, 1 skipped.

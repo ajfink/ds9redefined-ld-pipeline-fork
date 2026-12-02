@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -143,3 +144,86 @@ def test_the_encode_is_compared_with_its_source_and_a_different_picture_fails(en
                     "-frames:v", str(FRAMES), "-pix_fmt", "yuv420p10le", "-strict", "-1", str(other)], check=True)
     st = run(env, "f2", source=other)["steps"]["enc"]
     assert st["status"] == "failed" and any("encode check" in i for i in st["issues"]), st.get("issues")
+
+
+# ---- CP123: a finished encode is reused when only a check after it failed ---------------------------------
+class CountingVs(Y4mVapourSynth):
+    encodes = 0
+
+    def encode(self, *a, **kw):
+        CountingVs.encodes += 1
+        return super().encode(*a, **kw)
+
+
+def _run_counting(env, job, source=None):
+    prof, ws, y4m = env
+    CountingVs.encodes = 0
+    plan = {"schema": PLAN_SCHEMA, "episode": str(EP), "job": job, "steps": [
+        {"id": "enc", "stage": "encode-final", "after": [],
+         "params": {"planned_gib": 0.01, "estimate_basis": "test clip"}}]}
+    return Engine(prof, plan, actor="op", tool_overrides={
+        "vapoursynth": CountingVs(y4m, FRAMES, source), "ffmpeg": FFmpeg("ffmpeg", "ffprobe")}).run()
+
+
+def _fail_after_encoding(env, tmp_path, job="r1"):
+    """An encode that finishes and then fails its source comparison (the source read differs), as on Flex."""
+    other = tmp_path / "other.y4m"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "smptebars=size=160x120:rate=24000/1001",
+                    "-frames:v", str(FRAMES), "-pix_fmt", "yuv420p10le", "-strict", "-1", str(other)], check=True)
+    st = _run_counting(env, job, source=other)["steps"]["enc"]
+    assert st["status"] == "failed" and CountingVs.encodes == 1
+    out = env[0].root("out", EP) / "S01E20-23.976-padfixed-video.mkv"
+    return out, out.with_name(out.stem + ".tmp.mkv")
+
+
+def test_a_finished_encode_whose_record_matches_is_reused_not_encoded_again(env, tmp_path):
+    out, tmp = _fail_after_encoding(env, tmp_path)
+    assert tmp.is_file() and tmp.with_name(tmp.name + ".attempt.json").is_file()
+    st = _run_counting(env, "r2")["steps"]["enc"]
+    assert st["status"] == "passed", st.get("issues")
+    assert CountingVs.encodes == 0 and "reusing the finished encode" in st["plan_summary"]
+    assert out.is_file() and not tmp.exists() and not tmp.with_name(tmp.name + ".attempt.json").exists()
+    rep = json.loads((env[0].root("reports", EP) / "encode-final.json").read_text())
+    assert rep["reused_attempt"] and rep["status"] == "PASS"
+
+
+def test_a_record_that_disagrees_sets_the_file_aside_and_encodes(env, tmp_path):
+    out, tmp = _fail_after_encoding(env, tmp_path)
+    rec = tmp.with_name(tmp.name + ".attempt.json")
+    doc = json.loads(rec.read_text())
+    doc["identity"]["preset"] = "something else"
+    rec.write_text(json.dumps(doc))
+    st = _run_counting(env, "r2")["steps"]["enc"]
+    assert st["status"] == "passed" and CountingVs.encodes == 1
+    assert out.with_name(out.stem + ".previous-attempt.mkv").is_file()
+
+
+def test_an_older_builds_leftover_is_reused_on_the_same_steps_rerun(env, tmp_path):
+    """No record (encoded before CP123): the step's own failed run vouches for it — same plan, same input hashes,
+    file written during that run."""
+    out, tmp = _fail_after_encoding(env, tmp_path, job="legacy")
+    tmp.with_name(tmp.name + ".attempt.json").unlink()
+    st = _run_counting(env, "legacy")["steps"]["enc"]
+    assert st["status"] == "passed", st.get("issues")
+    assert CountingVs.encodes == 0 and "previous run" in st["plan_summary"]
+
+
+def test_without_a_record_or_the_same_steps_run_the_file_is_not_trusted(env, tmp_path):
+    out, tmp = _fail_after_encoding(env, tmp_path, job="legacy")
+    tmp.with_name(tmp.name + ".attempt.json").unlink()
+    st = _run_counting(env, "another-plan")["steps"]["enc"]
+    assert st["status"] == "passed" and CountingVs.encodes == 1
+
+
+def test_a_kept_file_that_fails_its_checks_is_set_aside_and_encoded_again(env, tmp_path):
+    from fstk.stages.encode import write_attempt_record
+
+    out, tmp = _fail_after_encoding(env, tmp_path)
+    rec = json.loads(tmp.with_name(tmp.name + ".attempt.json").read_text())
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", str(tmp), "-frames:v", "5", "-c", "copy", str(tmp) + ".mkv"],
+                   check=True)
+    os.replace(str(tmp) + ".mkv", tmp)              # a short file the record still vouches for
+    write_attempt_record(tmp, rec["identity"])
+    st = _run_counting(env, "r2")["steps"]["enc"]
+    assert st["status"] == "passed", st.get("issues")
+    assert CountingVs.encodes == 1 and "failed its checks" in st["result_note"]

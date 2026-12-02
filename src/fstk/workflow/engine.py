@@ -293,7 +293,8 @@ class Engine:
                 continue
             stage = get_stage(s["stage"])
             ctx = StageContext(self.profile, self.episode, self.ws.store, self.actor, cancel=self.cancel,
-                               log_dir=self.ws.log_dir(self.job) / sid, tool_overrides=self.tool_overrides)
+                               log_dir=self.ws.log_dir(self.job) / sid, tool_overrides=self.tool_overrides,
+                               previous=_prior_attempt(st) or st.get("prior_attempt"))
             try:
                 splan = stage.plan(ctx, dict(s.get("params") or {}))
             except FstkError as exc:
@@ -725,6 +726,11 @@ class Engine:
                             busy[res] += 1
                         for gone in ("carried_from", "kept_utc", "not_kept"):   # this run makes its own result
                             self.state["steps"][sid].pop(gone, None)
+                        prior = _prior_attempt(self.state["steps"][sid])
+                        if prior:
+                            self.state["steps"][sid]["prior_attempt"] = prior
+                        else:
+                            self.state["steps"][sid].pop("prior_attempt", None)
                         self.state["steps"][sid].update(status="running", started_utc=utc_now_iso())
                         self._save()
                         self._emit("step-start", step=sid)
@@ -773,7 +779,7 @@ class Engine:
         ctx = StageContext(self.profile, self.episode, self.ws.store, self.actor, cancel=self.cancel,
                            progress=lambda msg, frac, start=None: self._emit(
                                "progress", step=sid, message=msg, fraction=frac, start_fraction=start),
-                           log_dir=log_dir, tool_overrides=self.tool_overrides)
+                           log_dir=log_dir, tool_overrides=self.tool_overrides, previous=st.get("prior_attempt"))
         try:
             stage.assert_gates(ctx)
             plan = stage.plan(ctx, dict(step.get("params") or {}))
@@ -960,3 +966,12 @@ def load_plan(path: str | Path) -> dict[str, Any]:
     plan = json.loads(Path(path).read_text(encoding="utf-8"))
     validate_plan(plan)
     return plan
+
+
+def _prior_attempt(st: dict) -> dict | None:
+    """The step's last run, if it ended without passing (failed / cancelled / interrupted), as a stage may use it:
+    taken before a new run overwrites ``started_utc`` and the rest."""
+    last = st.get("status") if st.get("status") in ("failed", "cancelled", "interrupted") else st.get("previous_status")
+    if last not in ("failed", "cancelled", "interrupted") or not st.get("finished_utc") or not st.get("started_utc"):
+        return None
+    return {"status": last, **{k: st.get(k) for k in ("inputs", "plan_summary", "started_utc", "finished_utc", "issues")}}

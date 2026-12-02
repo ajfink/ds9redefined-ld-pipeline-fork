@@ -53,6 +53,9 @@ class StageContext:
     #: Share of the step already done when this run began (a resumed step); sent with every report so the time
     #: left counts only this run's own pace. Set with ``resume_from``.
     start_fraction: float | None = None
+    #: The step's previous run as the engine recorded it (status, inputs, plan_summary, started/finished), when it
+    #: failed, was cancelled or interrupted: lets a stage recognise and re-verify work that run already finished.
+    previous: dict | None = None
 
     def resume_from(self, fraction: float, message: str = "") -> None:
         """This run continues earlier work: ``fraction`` of the step is already done. Reports it at once (the bar
