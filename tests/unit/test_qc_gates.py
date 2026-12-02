@@ -250,3 +250,14 @@ def test_retime_edits_the_operator_accepted_are_a_warning_not_a_failure(tmp_path
     book.record(review="retime-audio", decision="REJECTED", note="the edit at 4:21 is audible", actor="andrew@Legion",
                 evidence=[report])
     assert retime_acceptance(ctx, report) is None
+
+
+def test_a_black_frame_in_the_last_seconds_is_the_end_of_the_programme():
+    """S02E12 2026-12-02: its last frame (65291 of 65292) was flagged as a picture missing from every capture."""
+    end = 65292 / F24
+    events = [(65291 / F24, 65291 / F24 + 0.042, 0.042),        # the very last frame
+              ((65292 - 80) / F24, (65292 - 80) / F24 + 0.042, 0.042),   # 3.3 s before the end: still counted
+              (240 / F24, 240 / F24 + 0.042, 0.042)]
+    found = {b["frame"]: b["at_end"] for b in single_black_frames(events, end_s=end)}
+    assert found == {65291: True, 65212: False, 240: False}
+    assert all("at_end" not in b for b in single_black_frames(events))      # no length given: as before

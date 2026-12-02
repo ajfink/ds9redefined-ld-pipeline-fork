@@ -38,6 +38,8 @@ from fstk.core.hashing import sha256_file
 from fstk.core.timeutil import utc_now_iso, utc_stamp
 from fstk.qc.dvdfree import check_dvd_free
 from fstk.qc.gates import (
+    END_GRACE_S,
+    F24,
     STANDING_WARNINGS,
     Gate,
     allowed_skips,
@@ -111,7 +113,7 @@ class QcReport(Stage):
     writes = ("qc.video_md5", "qc.ld_audio_md5", "qc.fiveone_md5", "qc.srt_md5",
               "qc.full_decode_errors", "qc.delivered_bytes",
               "qc.av_constant_ms", "qc.av_slope_ppm", "qc.av_rms_ms", "qc.track_offset_ms")
-    resource = "compute"
+    resource = "prep"     # one decode of the finished file: light work, no heavy slot (owner 2026-12-02)
     review = "delivery"
     review_when = "the A/V check: several 15 s chunks marked in sync / audio early / audio late"
 
@@ -148,10 +150,14 @@ class QcReport(Stage):
         if scan.frames is None:
             gates.append(Gate(name, "ERROR", f"decode produced no frame count (exit {scan.returncode})"))
         else:
-            blips = single_black_frames(scan.events)
+            found = single_black_frames(scan.events, end_s=scan.frames / F24)
+            blips = [h for h in found if not h.get("at_end")]
+            ending = [h for h in found if h.get("at_end")]
             measured["single_black_frames"] = len(blips)
             review += black_review_intervals(blips)
-            detail = f"blackdetect events={len(scan.events)}; single black frames={len(blips)}"
+            detail = (f"blackdetect events={len(scan.events)}; single black frames={len(blips)}"
+                      + (f"; {len(ending)} more in the last {END_GRACE_S:.0f} s (end of the programme, not counted: "
+                         f"frame{'s' if len(ending) > 1 else ''} {[h['frame'] for h in ending]})" if ending else ""))
             if scan.errors:
                 gates.append(Gate(name, "FAIL", f"{len(scan.errors)} decoder error line(s): {scan.errors[:3]}; {detail}"))
             elif blips:

@@ -106,12 +106,23 @@ def av_check_chunks(duration_s: float, black: list[tuple[float, float, float]], 
 
 
 # --------------------------------------------------------------------------- single black frames
-def single_black_frames(events: list[tuple[float, float, float]]) -> list[dict]:
+#: Black in the last seconds of an episode is the end of the programme (the closing fade's last frame), not a
+#: missing picture (owner 2026-12-02, after S02E12's last frame was flagged).
+END_GRACE_S = 3.0
+
+
+def single_black_frames(events: list[tuple[float, float, float]], *, end_s: float | None = None
+                        ) -> list[dict]:
     """Black that lasts about one frame. Real fades and breaks last longer; a single black frame is a picture
     missing from every capture (the stacker had nothing to show), for the reviewer to see and fix with
-    Frame fixes (ADR 0004: the stack master no longer has PAD frames, so none are expected)."""
-    return [{"frame": round(a * F24), "start_s": round(a, 3), "end_s": round(b, 3), "duration_s": d}
-            for a, b, d in events if d <= BLIP_MAX_S]
+    Frame fixes (ADR 0004: the stack master no longer has PAD frames, so none are expected).
+    With ``end_s`` (the episode's length), one in the last ``END_GRACE_S`` is marked ``at_end`` and is no error."""
+    out = [{"frame": round(a * F24), "start_s": round(a, 3), "end_s": round(b, 3), "duration_s": d}
+           for a, b, d in events if d <= BLIP_MAX_S]
+    if end_s is not None:
+        for h in out:
+            h["at_end"] = h["start_s"] >= end_s - END_GRACE_S
+    return out
 
 
 # --------------------------------------------------------------------------- stream inventory

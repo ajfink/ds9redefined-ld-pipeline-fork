@@ -2366,3 +2366,16 @@ The banner connected each action straight to `QPushButton.clicked`, which passes
 written as `lambda sid=…: …` had its bound value replaced by False. Affected: "Restart from here" (step False),
 "Show details" (row False → the first row) and "Show in folder" (path False). The banner now calls each action with
 no arguments. Test clicks a banner button with a bound value (fails without the fix).
+
+## CP132 — QC and the episode report are light work; black at the very end is not a missing picture (2026-12-02)
+
+From S02E12's delivery (owner: "Mark both light work"; "assume black frames at the very end of the episode — maybe the
+last 2–3 seconds — aren't errors"):
+- QC (one decode of the finished file, ~4 min) and the episode report (~12 s of probing and a contact sheet) were
+  `compute`, so each waited for the heavy slot: QC 28 min behind another episode's stack reference, the report
+  behind an hour-plus stack render after QC was approved. Both are now `prep`: they no longer take or wait for the
+  heavy slot (still one prep step at a time per run).
+- `single_black_frames(..., end_s=)` marks a single black frame starting in the last `END_GRACE_S` = 3 s as
+  `at_end`; QC does not count those as missing pictures and names them in the detail ("1 more in the last 3 s (end of
+  the programme, not counted: frame [65291])"). S02E12's only one was its last frame (65291 of 65292).
+Suite 926 passed, 1 skipped.
