@@ -272,3 +272,52 @@ def test_the_refresh_icon_also_shows_when_the_forecast_says_space_is_short(env):
     panel.space_refresh.click()                                # no item blocked: says so, does nothing else
     assert "no item is blocked by disk space" in panel.space_line.text()
     runner.shutdown(5)
+
+
+# ---- downloads are limited by disk space, not by max_active (owner 2026-12-01) ---------------------------
+class _Alive:
+    def is_alive(self):
+        return True
+
+
+class _Eng:
+    def __init__(self, download_status=None):
+        self.state = {"steps": ({"download": {"status": download_status}} if download_status else {})}
+
+
+def _active_runner(tmp_path, items):
+    """A runner whose ``active`` holds the given (kind, engine) pairs as running items."""
+    store = QueueStore(tmp_path / "queue.json")
+    eps = ["DS9:S01E20", "DS9:S01E21", "DS9:S01E22", "DS9:S01E23"]
+    runner = QueueRunner(store, planner=lambda e, k: None, engine_factory=lambda *a: None, max_active=1)
+    ids = []
+    for ep, (kind, eng) in zip(eps, items, strict=False):
+        it = store.add(ep, kind)
+        it.status = "running"
+        runner.active[it.id] = (_Alive(), eng)
+        ids.append(it.id)
+    return runner, store, ids
+
+
+def test_an_intake_still_downloading_does_not_take_a_place(tmp_path):
+    runner, _, ids = _active_runner(tmp_path, [("intake", _Eng("running")), ("intake", None),
+                                               ("intake", _Eng("passed")), ("delivery", _Eng())])
+    assert [runner.downloading(i) for i in ids] == [True, True, False, False]
+    assert runner.slots_used() == 2          # the finished download and the delivery
+
+
+def test_an_intake_without_a_download_step_counts(tmp_path):
+    runner, _, ids = _active_runner(tmp_path, [("intake", _Eng())])
+    assert not runner.downloading(ids[0]) and runner.slots_used() == 1
+
+
+def test_a_full_queue_still_starts_a_download_but_not_a_delivery(tmp_path, monkeypatch):
+    runner, store, _ = _active_runner(tmp_path, [("delivery", _Eng())])      # max_active=1: full
+    dl = store.add("DS9:S01E21", "intake")
+    dv = store.add("DS9:S01E22", "delivery")
+    store.running = True
+    started = []
+    monkeypatch.setattr(runner, "_run_item", lambda it: started.append(it.id))
+    runner._dispatch()
+    assert started == [dl.id]
+    assert store.get(dv.id).status == QUEUED

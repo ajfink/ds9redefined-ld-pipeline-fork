@@ -565,7 +565,7 @@ class SettingsDialog(QDialog):
         form.addRow("Tool priority:", self.priority)
         form.addRow("", _note("Below normal keeps the computer responsive while Orc, VapourSynth and the encoder "
                               "use every core. Takes effect for tools started from now on."))
-        form.addRow("Heavy jobs at once:", QLabel("1 (one stack/encode at a time; downloads can run alongside)"))
+        form.addRow("Heavy jobs at once:", QLabel("1 (one stack/encode at a time; downloads run alongside, limited only by free space)"))
         return w
 
     def _tools(self) -> QWidget:

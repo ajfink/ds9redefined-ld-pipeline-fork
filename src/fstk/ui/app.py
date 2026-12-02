@@ -1856,7 +1856,8 @@ class MainWindow(QMainWindow):
         store = runner.store
         busy = [i for i in store.items if i.status == RUNNING and i.id != item.id]
         waits_for = store.holder(item)
-        now = item.status == RUNNING or (waits_for is None and len(busy) < runner.max_active and not any(
+        room = item.kind == "intake" or runner.slots_used() < runner.max_active     # downloads: space only
+        now = item.status == RUNNING or (waits_for is None and room and not any(
             i.episode == item.episode or (item.group and i.group == item.group) for i in busy))
         if not new:
             self.append_log(self.services.describe_queue_item(item))

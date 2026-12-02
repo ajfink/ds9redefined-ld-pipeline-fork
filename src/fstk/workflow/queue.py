@@ -2,7 +2,8 @@
 
 Owner decisions (2026-11-23):
 * one heavy job (stack, decode, encode) at a time — enforced across every run by ``engine.HEAVY`` — while
-  the next queued episode may already be downloading;
+  queued episodes may already be downloading; downloads are limited only by free space (2026-12-01), not by
+  ``max_active``;
 * the queue never stalls: an item that needs a review, is blocked (e.g. disk space) or fails is flagged and
   the queue moves on; **Retry** resumes that item's own job where it stopped;
 * the queue is saved to disk (``<data>/queue.json``) and survives a restart: an item that was running goes
@@ -380,8 +381,8 @@ EngineFactory = Callable[..., Any]                          # (plan_path, events
 
 
 class QueueRunner:
-    """Starts queued items in order. Up to ``max_active`` items run at once (default 2: one can download
-    while another holds the heavy slot); one item per episode."""
+    """Starts queued items in order. Up to ``max_active`` items run at once (default 2), not counting intake items
+    that are still downloading: downloads are limited only by disk space. One item per episode."""
 
     def __init__(self, store: QueueStore, *, planner: Planner, engine_factory: EngineFactory,
                  timings=None, max_active: int = 2, on_change: Callable[[str], None] | None = None,
@@ -399,6 +400,26 @@ class QueueRunner:
         self.hold_new = False        # this app only, not saved: start nothing new (a restart is waiting)
         self._was_busy = False
         self._runner_lock: Any = None          # the queue-runner lock while this process runs the queue
+
+    def downloading(self, item_id: str) -> bool:
+        """The item is an intake whose download has not finished (or one just starting, whose plan begins with it):
+        it does not take one of the ``max_active`` places."""
+        try:
+            item = self.store.get(item_id)
+        except FstkError:
+            return False
+        if item.kind != "intake":
+            return False
+        engine = self.active.get(item_id, (None, None))[1]
+        state = getattr(engine, "state", None)
+        if not isinstance(state, dict):
+            return True
+        dl = (state.get("steps") or {}).get("download")
+        return dl is not None and dl.get("status") not in ("passed", "skipped")
+
+    def slots_used(self) -> int:
+        """Running items that count against ``max_active``: all but the ones still downloading."""
+        return sum(1 for item_id in list(self.active) if not self.downloading(item_id))
 
     # -- one runner per data folder
     def _acquire_runner_lock(self) -> None:
@@ -557,10 +578,12 @@ class QueueRunner:
                     active_eps.add(running.episode)
                     if running.group:
                         active_eps.add(running.group)
-            if self.store.running and not self.hold_new and len(self.active) < self.max_active:
+            if self.store.running and not self.hold_new:
                 for it in self.store.eligible(active_eps):
-                    if len(self.active) >= self.max_active:
-                        break
+                    # downloads are limited by disk space only (each reserves its size; one that does not fit is
+                    # blocked by the space check), not by the number of items running (owner 2026-12-01)
+                    if it.kind != "intake" and self.slots_used() >= self.max_active:
+                        continue
                     if it.episode in active_eps or (it.group and it.group in active_eps):
                         continue
                     active_eps.add(it.episode)
