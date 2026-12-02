@@ -66,6 +66,9 @@ def ssim(a: np.ndarray, b: np.ndarray, r: int = 3) -> float:
 class Fidelity:
     frames: dict[int, tuple[float, float]] = field(default_factory=dict)     # index → (psnr dB, ssim)
     issues: list[str] = field(default_factory=list)
+    #: Why the check could not be carried out at all (the source frames could not be read). Not a failure of
+    #: the encode, which the stream checks have already verified: recorded, and surfaced as a note.
+    not_run: str | None = None
 
     @property
     def median_psnr(self) -> float | None:
@@ -81,7 +84,7 @@ class Fidelity:
                 "gates": {"min_median_psnr_db": MIN_MEDIAN_PSNR, "min_frame_psnr_db": MIN_FRAME_PSNR,
                           "min_frame_ssim": MIN_FRAME_SSIM},
                 "per_frame": {str(k): [round(p, 2), round(s, 4)] for k, (p, s) in sorted(self.frames.items())},
-                "issues": list(self.issues)}
+                "issues": list(self.issues), "not_run": self.not_run}
 
 
 def compare(source: dict[int, np.ndarray], encoded: dict[int, np.ndarray]) -> Fidelity:

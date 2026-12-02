@@ -2217,3 +2217,18 @@ Owner chose option 2 of the multi-device review: show it, never move it (machine
 Owner, with a screenshot: the orange banner said "Encode is blocked." while Video quality, the step before it, was still running. The table's status stays as it is; the banner no longer names it.
 - `MainWindow._banner_problems`: a step that is `blocked` while any step it waits for (`after`) has not passed is not named. A step blocked for a reason of its own (a space check, a gate) has all its predecessors passed, so it still gets the banner; when the cause is the earlier step itself (blocked or failed) that one is named instead, as before. With nothing else wrong the banner stays away.
 - Test: `test_ui` (waiting steps behind a running one: no banner, table still blocked; the earlier step really blocked: the banner names it).
+
+## CP122 — the encode check no longer fails an encode it could not read (2026-12-02)
+
+A five-hour encode on a second machine finished and verified (frame count, duration, raster, decode) and was then
+marked failed: the fidelity check's vspipe read of the finishing script exited 0xFFFFFFFF with no message, which
+`encode_fidelity` let escape as a hard error. Root cause of the vspipe exit is **undetermined** (not reproducible
+here).
+- `iter_planes` now writes the exit code (also in hex), vspipe's stderr, the range and the command to
+  `logs/iter-planes.log`, so the next bundle shows why.
+- `encode_fidelity`: one retry of a failed read, then the same range through FFmpeg (`vs.frames`, gray), then
+  `Fidelity.not_run` — a note on the step and `fidelity.not_run` in the report, **not** an issue. This is a
+  deliberate policy change (a check that could not look is not evidence against a verified stream) and can be
+  reversed by turning `not_run` into an issue.
+- Not done: reuse of a finished `.tmp.mkv` by a re-run (plan() still sets it aside and re-encodes).
+- Tests: three in `tests/unit/test_fidelity.py`. Suite 902 passed, 1 skipped.

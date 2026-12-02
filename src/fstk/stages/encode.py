@@ -184,6 +184,9 @@ class EncodeFinal(Stage):
             ctx.report(0.99, "comparing sampled frames of the encode with its source")
             fidelity = encode_fidelity(vs, ff, Path(d["script"]), tmp, int(d["frames"]), cancel=ctx.cancel)
             issues += fidelity.issues
+            if fidelity.not_run:
+                notes.append(f"encode check not run: {fidelity.not_run}. The stream itself was verified above "
+                             f"(frame count, duration, raster, decode); re-run the check by running this step again")
         if res.returncode not in (0,):
             if finished_anyway(res, served, d["frames"]):
                 notes.append(f"vspipe ended with 0xC000013A (a console control event fstk did not send) after it had "
@@ -214,14 +217,42 @@ class EncodeFinal(Stage):
         return list(output.data["issues"])
 
 
-def encode_fidelity(vs, ff, script: Path, encoded: Path, frames: int, *, cancel=None) -> fid.Fidelity:
-    """Sampled luma PSNR/SSIM of the encode against the chain it was fed (``media.fidelity``). The source frames
-    come from the chain itself (one short vspipe read per place); the encode's from one decode per 32 frames."""
-    runs = fid.sample_frames(frames)
+def _read_source_luma(vs, script: Path, runs, *, cancel=None) -> dict:
+    """Luma of the sampled frames from the chain. One retry of a failed run, then the same range through FFmpeg
+    (``vs.frames`` as gray): both read the same chain, but the second does not use the raw y4m reader that failed
+    on Flex (2026-12-01, exit 0xFFFFFFFF, no message)."""
     source: dict = {}
     for run in runs:
-        for i, p in enumerate(vs.iter_planes(script, run[0], run[-1], cancel=cancel), start=run[0]):
-            source[i] = p.y
+        got = None
+        for attempt in (1, 2):
+            try:
+                got = {i: p.y for i, p in enumerate(vs.iter_planes(script, run[0], run[-1], cancel=cancel),
+                                                    start=run[0])}
+                break
+            except FstkError:
+                if attempt == 2:
+                    break
+        if got is None or len(got) != len(run):
+            info = vs.info(script)
+            arr = vs.frames(script, run[0], run[-1], width=int(info["width"]), height=int(info["height"]),
+                            pix_fmt="gray", name="fidelity-source", cancel=cancel)
+            got = {run[0] + k: arr[k] for k in range(len(arr))}
+        source.update(got)
+    return source
+
+
+def encode_fidelity(vs, ff, script: Path, encoded: Path, frames: int, *, cancel=None) -> fid.Fidelity:
+    """Sampled luma PSNR/SSIM of the encode against the chain it was fed (``media.fidelity``). The source frames
+    come from the chain itself (one short vspipe read per place); the encode's from one decode per 32 frames.
+    When the chain's frames cannot be read at all the check is reported as not run (``not_run``) rather than as a
+    failed encode: the stream was already verified, and a check that could not look says nothing about it."""
+    runs = fid.sample_frames(frames)
+    try:
+        source = _read_source_luma(vs, script, runs, cancel=cancel)
+    except FstkError as exc:
+        out = fid.Fidelity()
+        out.not_run = f"the chain's frames could not be read for the comparison ({exc})"
+        return out
     if not source:
         return fid.compare({}, {})
     h, w = next(iter(source.values())).shape
