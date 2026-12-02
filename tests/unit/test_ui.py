@@ -682,7 +682,7 @@ def test_a_newer_build_names_its_checkpoint_and_restarts_once_idle(services, qtb
     qtbot.addWidget(w)
     monkeypatch.setattr(build, "read_build", lambda root=None: build.Build("CP999", "f" * 40))
     busy = {"v": True}
-    monkeypatch.setattr(w, "busy_here", lambda: busy["v"])
+    monkeypatch.setattr(w, "busy_here", lambda **kw: busy["v"])
     restarted = []
     monkeypatch.setattr(w, "restart_app", lambda: restarted.append(1))
     assert w.check_code_updated() is True

@@ -718,7 +718,13 @@ class Engine:
                     launched = False
                     winding = self.wind_down.is_set()
                     held_back = PAUSE.is_paused and not winding and bool(self._ready())
-                    for sid in ([] if PAUSE.is_paused or winding else self._ready()):
+                    ready = [] if PAUSE.is_paused else self._ready()
+                    if winding:
+                        # a restart is waiting: only a download may still start. It resumes from what is on disk,
+                        # so the restart does not wait for it (owner 2026-12-02: a new intake sat "waiting" behind
+                        # an hour-long stack render because a restart was pending)
+                        ready = [r for r in ready if get_stage(self._step(r)["stage"]).resource == "network"]
+                    for sid in ready:
                         if any(sid == v[0] for v in running.values()):
                             continue
                         res = get_stage(self._step(sid)["stage"]).resource

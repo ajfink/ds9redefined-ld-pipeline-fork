@@ -122,6 +122,9 @@ class QueuePanel(QWidget):
                 ("retry", "Retry", "Run again: an item that stopped continues its own job where it stopped",
                  self._retry),
                 ("stop", "Stop item", "Stop this running item (it can be retried later)", self._stop_item),
+                ("anyway", "Start anyway", "A restart into a newer version is waiting: start this item now (or let it "
+                 "carry on past its current step). The restart then waits until this item has finished.",
+                 self._start_anyway),
                 ("remove", "Remove", "Take the item out of the queue (its work so far is kept)", self._remove),
                 ("clear", "Clear finished", "Remove the items that are done", self._clear)):
             b = QPushButton(text)
@@ -230,9 +233,18 @@ class QueuePanel(QWidget):
         self.table.setVisible(bool(items))
         self.empty_hint.setVisible(not items)
         self.table.setRowCount(len(items))
+        holds = {it.id: self.runner.restart_hold(it) for it in items}
         for r, it in enumerate(items):
-            cells = [str(r + 1), it.episode, KIND_SHORT.get(it.kind, it.kind), status_text(it),
-                     None, (it.step if it.status == RUNNING else it.detail), _local(it.added_utc)]
+            hold = holds[it.id]
+            now = it.step if it.status == RUNNING else it.detail
+            if hold == "held":
+                now = ("waiting for the app to restart into a newer version (it restarts when the work running now "
+                       "reaches the end of its step); starts after the restart, or use Start anyway")
+            elif hold == "last-step":
+                now = f"{now} · last step before the app restarts into a newer version (Start anyway: keep going)"
+            cells = [str(r + 1), it.episode, KIND_SHORT.get(it.kind, it.kind),
+                     "Waiting for restart" if hold == "held" else status_text(it),
+                     None, now, _local(it.added_utc)]
             for c, text in enumerate(cells):
                 if c == 4:
                     continue
@@ -244,7 +256,8 @@ class QueuePanel(QWidget):
                 if c == 0:
                     cell.setData(Qt.ItemDataRole.UserRole, it.id)
                 if c == 3:
-                    colour = STATUS_COLOUR.get("queued" if it.waiting_turn and it.status == RUNNING else it.status, "")
+                    colour = STATUS_COLOUR.get("queued" if (it.waiting_turn and it.status == RUNNING)
+                                               or holds[it.id] == "held" else it.status, "")
                     cell.setData(Qt.ItemDataRole.ForegroundRole, _qcolor(colour) if colour else None)
                 if c == 5:
                     cell.setToolTip(text or "")
@@ -272,6 +285,9 @@ class QueuePanel(QWidget):
             parts.append(f"{attention} need attention")
         if heavy:
             parts.append(f"heavy job: {heavy}")
+        if self.runner.hold_new:
+            parts.append("a restart into a newer version is waiting: nothing new starts until it (downloads still "
+                         "do; Start anyway runs an item first)")
         self.summary.setText(" · ".join(parts))
         self._refresh_space(items)
         self._update_space_button(items)
@@ -333,6 +349,8 @@ class QueuePanel(QWidget):
         self.buttons["down"].setEnabled(it is not None)
         self.buttons["retry"].setEnabled(st is not None and st not in (QUEUED, RUNNING, "held"))
         self.buttons["stop"].setEnabled(st == RUNNING)
+        self.buttons["anyway"].setVisible(bool(self.runner.hold_new))
+        self.buttons["anyway"].setEnabled(it is not None and bool(self.runner.restart_hold(it)))
         self.buttons["remove"].setEnabled(st is not None and st != RUNNING)
         self.buttons["clear"].setEnabled(any(i.status == DONE for i in self.store.items))
 
@@ -390,6 +408,12 @@ class QueuePanel(QWidget):
         it = self._selected()
         if it:
             self.store.retry(it.id)
+            self.refresh()
+
+    def _start_anyway(self) -> None:
+        it = self._selected()
+        if it and self.runner.restart_hold(it):
+            self.runner.start_despite_restart(it.id)
             self.refresh()
 
     def _stop_item(self) -> None:

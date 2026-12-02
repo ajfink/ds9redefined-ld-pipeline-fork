@@ -2379,3 +2379,25 @@ last 2–3 seconds — aren't errors"):
   `at_end`; QC does not count those as missing pictures and names them in the detail ("1 more in the last 3 s (end of
   the programme, not counted: frame [65291])"). S02E12's only one was its last frame (65291 of 65292).
 Suite 926 passed, 1 skipped.
+
+## CP133 — downloads never wait for, or hold up, a restart; the queue says when it waits for one, and can start anyway (2026-12-02)
+
+Owner: "The S01E16 download shouldn't be waiting to start" (a restart for CP131 was waiting for an hour-long stack
+render, and the queue starts nothing new meanwhile); "downloads can resume anywhere, so should never factor into the
+restart or queue holds"; "add clearer messaging in the queue that steps aren't starting because we're waiting for a
+restart, and then add an option to start the queue stage anyway, which would punt the restart until the end of that
+new queue item".
+- Engine: while winding down for a restart, a run may still start a step whose stage is `network` (the download);
+  no other step.
+- Queue: while a restart waits, intakes still start (once each) for their download; a delivery waits.
+  `busy(ignore_downloads=True)` leaves out intakes still downloading; restart-when-idle, `restart_app` and closing for
+  a restart use it, so a download never delays a restart, and the restart stops it without asking (it resumes from
+  what is on disk; the item goes back to queued). A window run that is only downloading is treated the same.
+- Queue tab: a held item reads "Waiting for restart" (grey) with the reason in "Now"; a running item on its last step
+  before the restart says so; the summary line says a restart is waiting. "Start anyway" (shown only then) releases
+  the selected held item, or lets a running one carry on past its step: it runs to its end, the restart waits for
+  it, and a second update does not stop it again (`start_despite_restart`, `restart_hold`).
+- The restart banner says downloads do not hold it up and items started anyway run first.
+Tests: engine (download starts while winding, nothing else), queue (only intakes start, once; downloads do not count
+as busy for a restart; Start anyway for a held and a running item), Queue tab text and button. Suite 930 passed, 1
+skipped; `test_single_black_frame_warns_with_a_review_interval` failed once under load and passes alone (3/3).

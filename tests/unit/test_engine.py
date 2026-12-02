@@ -536,3 +536,25 @@ def test_wind_down_finishes_the_running_step_then_resumes_at_the_next_one(env):
     assert status == QUEUED and "resumes at b" in detail
     again = Engine(prof, p, actor="tester", ledger=ledger).run()          # the relaunched app carries on
     assert all(st["status"] == "passed" for st in again["steps"].values()) and CALLS["space"] == 3
+
+
+@register
+class TDownload(Stage):
+    id = "t-download"
+    resource = "network"
+
+    def run(self, ctx, plan):
+        _bump("download")
+        return StepOutput()
+
+
+def test_a_waiting_restart_still_lets_a_download_start_but_nothing_else(env):
+    """Owner 2026-12-02: an intake added while a restart waited sat "queued" behind an hour-long stack render.
+    While winding down, a run may still start its download (it resumes after the restart); no other step."""
+    prof, _ws, _src, ledger = env
+    p = plan("dl", step("d", "t-download"), step("c", "t-compute", ["d"]))
+    eng = Engine(prof, p, actor="tester", ledger=ledger)
+    eng.wind_down.set()                                  # the queue starts it while a restart is waiting
+    state = eng.run()
+    assert state["steps"]["d"]["status"] == "passed" and CALLS["download"] == 1
+    assert state["steps"]["c"]["status"] == "interrupted"

@@ -1093,10 +1093,27 @@ class MainWindow(QMainWindow):
             text += f"<br><br>The folder now holds <b>{now.text()}</b>: restart the app to use it."
         QMessageBox.about(self, "About FromStunToKill", text)
 
-    def busy_here(self) -> bool:
-        """Something runs in this app: a window run, or a queue item."""
-        queue_busy = getattr(self, "queue_runner", None) is not None and self.queue_runner.busy()
-        return self.thread is not None or queue_busy
+    def busy_here(self, *, ignore_downloads: bool = False) -> bool:
+        """Something runs in this app: a window run, or a queue item. ``ignore_downloads``: for a restart, which
+        may stop work that is only downloading (it resumes from what is on disk; owner 2026-12-02: downloads never
+        factor into a restart)."""
+        queue_busy = getattr(self, "queue_runner", None) is not None and \
+            self.queue_runner.busy(ignore_downloads=ignore_downloads)
+        window_busy = self.thread is not None and not (ignore_downloads and self._window_run_downloading_only())
+        return window_busy or queue_busy
+
+    def _window_run_downloading_only(self) -> bool:
+        """This window's own run has only downloads running (nothing else started yet, or nothing else left)."""
+        from fstk.stages.base import get_stage
+
+        engine = getattr(self.worker, "engine", None) if self.worker is not None else None
+        steps = (getattr(engine, "state", None) or {}).get("steps") or {}
+        running = [sid for sid, st in steps.items() if st.get("status") == "running"]
+        try:
+            plan = {s["id"]: s["stage"] for s in engine.plan["steps"]} if engine is not None else {}
+            return bool(running) and all(get_stage(plan[sid]).resource == "network" for sid in running)
+        except Exception:      # unknown: treat as real work
+            return False
 
     def transfers_here(self) -> list[str]:
         """Files being copied by this app right now, one line each: a hand-off's media being brought over or sent
@@ -1116,8 +1133,9 @@ class MainWindow(QMainWindow):
         return lines
 
     def busy_or_moving(self) -> bool:
-        """Work runs here, or files are being transferred: "Restart when idle" waits for both."""
-        return self.busy_here() or bool(self.transfers_here())
+        """Work runs here, or files are being transferred: "Restart when idle" waits for both. A download from the
+        Archive does not count: the restart stops it and it resumes after the relaunch."""
+        return self.busy_here(ignore_downloads=True) or bool(self.transfers_here())
 
     def check_code_updated(self) -> bool:
         """The app's files changed since it started (a sync): parts loaded later would mix old and new code.
@@ -1160,7 +1178,9 @@ class MainWindow(QMainWindow):
         self.append_log("will restart when the step running now and any file transfers have finished; the queue "
                         "carries on from the next step after the restart")
         self.set_banner("Will restart with the new version when the step running now has finished (and any file "
-                        "transfers). The queue then carries on from the next step by itself.", "info",
+                        "transfers; an item you Start anyway in the Queue tab runs to its end first). Downloads do "
+                        "not hold it up: they carry on after the restart. The queue then carries on from the next "
+                        "step by itself.", "info",
                         [("Don't restart", self.cancel_restart_when_idle)], kind="needs")
 
     def cancel_restart_when_idle(self) -> None:
@@ -1180,7 +1200,7 @@ class MainWindow(QMainWindow):
 
     def restart_app(self) -> None:
         """Start a fresh copy of the app and close this one (only when nothing is running here)."""
-        if self.busy_here():
+        if self.busy_here(ignore_downloads=True):
             QMessageBox.information(self, "Work is running", "Restart the app after the running work ends, or use "
                                     "“Restart when idle”.")
             return
@@ -2520,7 +2540,17 @@ class MainWindow(QMainWindow):
             self.pack_cancel.set()
             self.pack_thread.quit()
             self.pack_thread.wait(10000)
-        queue_busy = getattr(self, "queue_runner", None) is not None and self.queue_runner.busy()
+        # a restart stops downloads without asking (they resume from what is on disk); closing otherwise asks
+        restarting = bool(getattr(self, "_restarting", False))
+        queue_busy = getattr(self, "queue_runner", None) is not None and self.queue_runner.busy(
+            ignore_downloads=restarting)
+        if restarting and not queue_busy and self.thread is not None and self._window_run_downloading_only():
+            engine = self.worker.engine                  # only downloading: stopped, it resumes after the restart
+            engine.cancel.set()
+            engine.resume()
+            self.thread.quit()
+            self.thread.wait(30_000)
+            self.thread = None
         if (self.thread is None or self.worker is None) and not queue_busy:
             if getattr(self, "queue_runner", None) is not None:
                 self.queue_runner.shutdown(5)

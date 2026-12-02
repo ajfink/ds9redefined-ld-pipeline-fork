@@ -385,3 +385,105 @@ def test_the_queue_tab_shows_a_run_waiting_its_turn_as_waiting(tmp_path):
     panel.refresh()
     assert panel.table.item(0, 3).text() == "Running" and panel.table.item(1, 3).text() == "Waiting"
     assert "1 running" in panel.summary.text() and "1 waiting" in panel.summary.text()
+
+
+def test_while_a_restart_waits_only_downloads_start_and_they_do_not_hold_it_up(tmp_path, monkeypatch):
+    """Owner 2026-12-02: "The S01E16 download shouldn't be waiting to start" (a restart was waiting for a stack
+    render). An intake starts (once) for its download; a delivery waits; a running download does not keep the app
+    from restarting (it resumes from what is on disk)."""
+    store = QueueStore(tmp_path / "queue.json")
+    runner = QueueRunner(store, planner=lambda e, k: None, engine_factory=lambda *a: None, max_active=2)
+    dl = store.add("DS9:S01E16", "intake")
+    dv = store.add("DS9:S02E15", "delivery")
+    store.running = True
+    runner.wind_down()
+    started = []
+    monkeypatch.setattr(runner, "_run_item", lambda it: started.append(it.id))
+    runner._dispatch()
+    assert started == [dl.id] and store.get(dv.id).status == QUEUED
+    runner.active.clear()
+    store.get(dl.id).status = QUEUED
+    runner._dispatch()                                   # its download was already done: not started again
+    assert started == [dl.id]
+
+    class Alive:
+        def is_alive(self):
+            return True
+
+    class Eng:
+        def __init__(self):
+            import threading
+
+            self.state = {"steps": {"download": {"status": "running"}}}
+            self.wind_down = threading.Event()
+
+    runner.active[dl.id] = (Alive(), Eng())
+    assert runner.busy() and not runner.busy(ignore_downloads=True)
+    runner.resume_new()
+    assert runner._held_starts == set()
+
+
+def test_a_held_item_reads_waiting_for_restart_and_start_anyway_lets_it_run(tmp_path, monkeypatch):
+    """Owner 2026-12-02: say clearly that items wait for a restart, and offer to start one anyway; the restart then
+    waits until that item has finished."""
+    from PySide6.QtWidgets import QApplication
+
+    from fstk.ui.queue_panel import QueuePanel
+
+    QApplication.instance() or QApplication([])
+    store = QueueStore(tmp_path / "queue.json")
+    runner = QueueRunner(store, planner=lambda e, k: None, engine_factory=lambda *a: None, max_active=2)
+    dv = store.add("DS9:S02E15", "delivery")
+    store.running = True
+    runner.wind_down()
+    assert runner.restart_hold(dv) == "held"
+    panel = QueuePanel(runner, current_episode=lambda: "DS9:S02E15", episodes=lambda: ["DS9:S02E15"])
+    panel.refresh()
+    assert panel.table.item(0, 3).text() == "Waiting for restart"
+    assert "waiting for the app to restart" in panel.table.item(0, 5).text()
+    assert "restart into a newer version is waiting" in panel.summary.text()
+    panel.table.selectRow(0)
+    assert not panel.buttons["anyway"].isHidden() and panel.buttons["anyway"].isEnabled()
+    started = []
+    monkeypatch.setattr(runner, "_run_item", lambda it: started.append(it.id))
+    panel.buttons["anyway"].click()
+    assert runner.restart_hold(dv) == ""
+    runner._dispatch()
+    assert started == [dv.id]
+
+    class Alive:
+        def is_alive(self):
+            return True
+
+    runner.active[dv.id] = (Alive(), None)
+    assert runner.busy(ignore_downloads=True)          # the restart waits for it
+    runner.resume_new()
+    panel.refresh()
+    assert panel.buttons["anyway"].isHidden()
+
+
+def test_start_anyway_lets_a_running_item_carry_on_past_its_step(tmp_path):
+    import threading
+
+    store = QueueStore(tmp_path / "queue.json")
+    runner = QueueRunner(store, planner=lambda e, k: None, engine_factory=lambda *a: None)
+    it = store.add("DS9:S02E14", "delivery")
+    it.status = "running"
+
+    class Alive:
+        def is_alive(self):
+            return True
+
+    class Eng:
+        def __init__(self):
+            self.state = {"steps": {}}
+            self.wind_down = threading.Event()
+
+    eng = Eng()
+    runner.active[it.id] = (Alive(), eng)
+    runner.wind_down()
+    assert eng.wind_down.is_set() and runner.restart_hold(it) == "last-step"
+    runner.start_despite_restart(it.id)
+    assert not eng.wind_down.is_set() and runner.restart_hold(it) == ""
+    runner.wind_down()                                   # a second update arriving does not stop it again
+    assert not eng.wind_down.is_set()

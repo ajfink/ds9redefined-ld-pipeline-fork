@@ -407,6 +407,9 @@ class QueueRunner:
         self._stop = threading.Event()
         self._lock = threading.Lock()
         self.hold_new = False        # this app only, not saved: start nothing new (a restart is waiting)
+        self._held_starts: set[str] = set()   # intakes started (for their download) while a restart waits
+        #: started anyway while a restart waits (owner 2026-12-02): they run to their end, and the restart waits
+        self._despite_restart: set[str] = set()
         self._was_busy = False
         self._runner_lock: Any = None          # the queue-runner lock while this process runs the queue
 
@@ -541,20 +544,49 @@ class QueueRunner:
         stage, not of the whole intake or delivery)."""
         self.hold_new = True
         with self._lock:
-            engines = [e for _t, e in self.active.values() if e is not None]
+            engines = [e for i, (_t, e) in self.active.items() if e is not None and i not in self._despite_restart]
+            self._held_starts |= set(self.active)       # running already: they finish their step, not start again
         for engine in engines:
             engine.wind_down.set()
 
     def resume_new(self) -> None:
         self.hold_new = False
+        self._held_starts.clear()
+        self._despite_restart.clear()
         with self._lock:
             engines = [e for _t, e in self.active.values() if e is not None]
         for engine in engines:
             engine.wind_down.clear()
 
-    def busy(self) -> bool:
+    def restart_hold(self, item: Item) -> str:
+        """How a waiting restart affects ``item``: "held" (queued, starts after the restart), "last-step" (running,
+        finishing its step before the restart) or "" (not affected)."""
+        if not self.hold_new or item.id in self._despite_restart:
+            return ""
+        if item.status == QUEUED and (item.kind != "intake" or item.id in self._held_starts):
+            return "held"
+        entry = self.active.get(item.id)
+        engine = entry[1] if entry else None
+        if item.status == RUNNING and engine is not None and engine.wind_down.is_set() and not self.downloading(item.id):
+            return "last-step"
+        return ""
+
+    def start_despite_restart(self, item_id: str) -> None:
+        """Start (or carry on) this item although a restart waits: it runs to its end, and the restart waits for it
+        (owner 2026-12-02). Other items stay held."""
+        self._despite_restart.add(item_id)
         with self._lock:
-            return any(t.is_alive() for t, _e in self.active.values())
+            entry = self.active.get(item_id)
+        if entry and entry[1] is not None:
+            entry[1].wind_down.clear()                 # running and winding down: it carries on with its next steps
+        LOG.info("queue item %s starts despite the waiting restart", item_id)
+
+    def busy(self, *, ignore_downloads: bool = False) -> bool:
+        """An item runs here. ``ignore_downloads``: not counting intakes still downloading, which a restart may stop
+        (the download resumes from what is on disk after it)."""
+        with self._lock:
+            alive = [i for i, (t, _e) in self.active.items() if t.is_alive()]
+        return any(not (ignore_downloads and self.downloading(i)) for i in alive)
 
     # -- internals
     def _changed(self, item_id: str) -> None:
@@ -587,8 +619,15 @@ class QueueRunner:
                     active_eps.add(running.episode)
                     if running.group:
                         active_eps.add(running.group)
-            if self.store.running and not self.hold_new:
+            if self.store.running:
                 for it in self.store.eligible(active_eps):
+                    # a restart is waiting: start nothing new except a download, which the restart may stop and
+                    # which then resumes (owner 2026-12-02); its engine starts only the download step
+                    held = self.hold_new and it.id not in self._despite_restart
+                    if held and (it.kind != "intake" or it.id in self._held_starts):
+                        continue
+                    if held:
+                        self._held_starts.add(it.id)     # once: if its download is done it simply waits again
                     # downloads are limited by disk space only (each reserves its size; one that does not fit is
                     # blocked by the space check), not by the number of items running (owner 2026-12-01)
                     if it.kind != "intake" and self.slots_used() >= self.max_active:
@@ -658,8 +697,8 @@ class QueueRunner:
             engine = self.engine_factory(it.plan, events, self.store.position(it))
             with self._lock:
                 self.active[it.id] = (self.active[it.id][0], engine)
-                if self.hold_new:                      # a restart is waiting: this run starts no step
-                    engine.wind_down.set()
+                if self.hold_new and it.id not in self._despite_restart:   # a restart is waiting: no new step
+                    engine.wind_down.set()                 # (but a download, which the restart may stop)
             it.detail = ""
             self.store.save()
             self._changed(it.id)
