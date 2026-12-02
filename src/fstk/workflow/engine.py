@@ -924,7 +924,7 @@ def restart_from(plan: dict[str, Any], state: dict[str, Any], step_id: str, mani
     st.pop("pending_commit", None)
     if st.get("status") in _UNFINISHED:
         # how its last run ended, which the stale/pending bookkeeping below would otherwise overwrite before the
-        # next run: a stage may reuse what that run finished (Flex 2026-12-01: "Restart from here" on a failed
+        # next run: a stage may reuse what that run finished (2026-12-01: "Restart from here" on a failed
         # encode-final re-encoded for six hours because the failure was no longer on record)
         st["restart_outcome"] = st["status"]
     st.update(previous_status=st.get("status"), status="stale", stale_reason=note, restarted_utc=utc_now_iso())

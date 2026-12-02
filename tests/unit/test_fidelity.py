@@ -24,7 +24,7 @@ def test_identical_noisy_and_wrong_pictures():
     assert f.compare({1: a}, {}).issues and f.compare({1: a}, {1: a[:-2]}).issues
 
 
-# ---- encode_fidelity: a source read that fails (Flex 2026-12-01, vspipe exit 0xFFFFFFFF) -----------------------
+# ---- encode_fidelity: a source read that fails (2026-12-01, vspipe exit 0xFFFFFFFF) -----------------------
 class _FakeVs:
     def __init__(self, *, planes_fail=0, frames_fail=False):
         self.planes_fail, self.frames_fail, self.plane_calls, self.frame_calls = planes_fail, frames_fail, 0, 0

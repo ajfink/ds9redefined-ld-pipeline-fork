@@ -286,7 +286,7 @@ class EncodeFinal(Stage):
 def _read_source_luma(vs, script: Path, runs, *, cancel=None) -> dict:
     """Luma of the sampled frames from the chain. One retry of a failed run, then the same range through FFmpeg
     (``vs.frames`` as gray): both read the same chain, but the second does not use the raw y4m reader that failed
-    on Flex (2026-12-01, exit 0xFFFFFFFF, no message)."""
+    on a second machine (2026-12-01, exit 0xFFFFFFFF, no message)."""
     source: dict = {}
     for run in runs:
         got = None

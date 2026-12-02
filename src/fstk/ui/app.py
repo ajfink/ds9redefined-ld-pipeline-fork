@@ -26,6 +26,7 @@ import logging
 import os
 import socket
 import sys
+import time
 from pathlib import Path
 from typing import ClassVar
 
@@ -433,7 +434,7 @@ class MainWindow(QMainWindow):
         self._set_tips()
         if QApplication.windowIcon().isNull():
             # nothing set one: a tray icon without an image is never shown on Windows, and nor are its messages
-            # (Legion and Flex 2026-12-01: "QSystemTrayIcon::setVisible: No Icon set" each time the app notified)
+            # (two machines 2026-12-01: "QSystemTrayIcon::setVisible: No Icon set" each time the app notified)
             QApplication.setWindowIcon(app_icon())
         if self.windowIcon().isNull():
             self.setWindowIcon(QApplication.windowIcon())
@@ -839,10 +840,16 @@ class MainWindow(QMainWindow):
         title = f"{episode} — {self.services.title(episode)}"
         frozen = self.services.frozen_reason(episode)
         others = [p for p in self.services.presence(episode) if not p.mine]
+        # an episode handed over to this machine names where it came from; one shared and active elsewhere says so
+        came_from = [p for p in others if p.state in ("released", "handed-off")]
+        active = [p for p in others if p not in came_from]
         if frozen:
             title += "   [handed off — read only on this machine]"
-        elif others:
-            title += "   [also on: " + ", ".join(f"{p.device} ({p.state})" for p in others) + "]"
+        else:
+            if came_from:
+                title += "   [Originally on " + ", ".join(_machine_of(p) for p in came_from) + "]"
+            if active:
+                title += "   [also on: " + ", ".join(f"{_machine_of(p)} ({p.state})" for p in active) + "]"
         self.title.setText(title)
         self.title.setToolTip(frozen or "\n".join(p.describe() for p in others))
         self.show_override_flag(episode)
@@ -3104,11 +3111,12 @@ class MainWindow(QMainWindow):
     def append_log(self, text: str, level: str = "info") -> None:
         if level == "info" and text.startswith(("ERROR", "WARNING")):
             level = "error" if text.startswith("ERROR") else "warn"
-        (LOG.warning if level != "info" else LOG.info)("%s", text)
-        self._log_lines.append((text, level))
+        (LOG.warning if level != "info" else LOG.info)("%s", text)     # the file log stamps its own lines
+        shown = f"{time.strftime('%H:%M:%S')}  {text}"                  # the running log: when, at a glance
+        self._log_lines.append((shown, level))
         del self._log_lines[:-5000]
         if not self.log_problems.isChecked() or level != "info":
-            self._put_log(text, level)
+            self._put_log(shown, level)
         self.log_last.setText(text.splitlines()[0][:200] if text else "")
 
 
@@ -3151,6 +3159,12 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
+
+def _machine_of(presence) -> str:
+    """A peer's machine name as its owner set it ("Laptop2"), else its shared-folder device id."""
+    name = (presence.detail or {}).get("machine")
+    return str(name) if name else presence.device
 
 
 def app_icon():

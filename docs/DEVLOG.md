@@ -2283,3 +2283,16 @@ From two debug bundles (second laptop on CP124, first on CP120), 2026-12-01 even
   caps each connection and parallel downloads add throughput; one 35-minute stretch slowed both at once (2 and
   6.6 MiB/s), which points at the network or the server rather than one connection.
 Suite 913 passed, 1 skipped.
+
+## CP126 — running-log times; a handed-over episode says where it came from (2026-12-02)
+
+Owner: "Timestamp entries to the running log at the beginning of each line." and "Reword the parts referring to
+transferred episodes from '[also on: <DEVICE> (released)]' to '[Originally on <DEVICE>]'."
+- `append_log` shows each line in the running log as `HH:MM:SS  text`; the file log (which stamps its own lines)
+  and the one-line status strip keep the bare text.
+- The episode title: a peer whose copy is `released` or `handed-off` (the episode was handed over) reads
+  `[Originally on <machine>]`, using the machine name the owner set where the peer published one, else its shared
+  device id; a peer still active on the episode keeps `[also on: <machine> (active)]`.
+- Machine names taken out of the comments and tests added in CP122–CP125 before publishing.
+Suite 915 passed, 1 skipped (one run had a timing failure in `test_main_window_smoke`'s banner wait under load;
+it passed alone, in its file and in a full re-run).

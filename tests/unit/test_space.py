@@ -90,7 +90,7 @@ def test_ledger_lives_beside_the_profile_and_migrates_once(tmp_path):
 
 
 def test_a_recheck_of_another_drive_says_the_target_moved_not_that_space_changed(tmp_path):
-    """Legion 2026-12-01: after a hand-off the download folder moved from D:\\ (0 GiB free) to Z:\\, and the
+    """2026-12-01: after a hand-off the download folder moved from D:\\ (0 GiB free) to Z:\\, and the
     re-check said "free space went from 0.0 to 648.6 GiB"."""
     from fstk.workspace.space import SpaceCheck
 

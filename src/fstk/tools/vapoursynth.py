@@ -138,7 +138,7 @@ class VapourSynth:
                 tail = err.read()[-1500:].decode("utf-8", "replace").strip()
                 hexcode = f" (0x{code & 0xFFFFFFFF:08X})" if isinstance(code, int) and (code < 0 or code > 255) else ""
                 text = f"vspipe exit {code}{hexcode}" + (f": {tail}" if tail else " with no message")
-                # the failure was silent in the app log (Flex 2026-12-01: exit 4294967295, no message): keep the
+                # the failure was silent in the app log (a second machine 2026-12-01: exit 4294967295, no message): keep the
                 # command, the range and everything vspipe said where a bundle will carry it
                 log = self._log("iter-planes")
                 if log is not None:

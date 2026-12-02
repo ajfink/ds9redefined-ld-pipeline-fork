@@ -166,7 +166,7 @@ def _run_counting(env, job, source=None):
 
 
 def _fail_after_encoding(env, tmp_path, job="r1"):
-    """An encode that finishes and then fails its source comparison (the source read differs), as on Flex."""
+    """An encode that finishes and then fails its source comparison (the source read differs), as on a second machine 2026-12-01."""
     other = tmp_path / "other.y4m"
     subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "smptebars=size=160x120:rate=24000/1001",
                     "-frames:v", str(FRAMES), "-pix_fmt", "yuv420p10le", "-strict", "-1", str(other)], check=True)
@@ -230,7 +230,7 @@ def test_a_kept_file_that_fails_its_checks_is_set_aside_and_encoded_again(env, t
 
 
 def test_restart_from_here_on_a_failed_encode_still_reuses_its_file(env, tmp_path):
-    """Flex 2026-12-01: "Restart from here" marked the failed step stale, the next run recorded "stale" as how it
+    """2026-12-01: "Restart from here" marked the failed step stale, the next run recorded "stale" as how it
     had ended, and a finished encode from before CP123 was set aside and encoded again for six hours."""
     from fstk.workflow.engine import EpisodeWorkspace, restart_from
 

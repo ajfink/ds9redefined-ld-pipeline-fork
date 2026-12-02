@@ -1252,3 +1252,31 @@ def test_the_app_has_an_icon_so_its_tray_and_notifications_can_show(services, qt
     w = MainWindow(services, actor="op")
     qtbot.addWidget(w)
     assert not w.tray.icon().isNull() and not w.windowIcon().isNull()
+
+
+def test_running_log_lines_start_with_the_time(services, qtbot):
+    import re
+
+    from fstk.ui.app import MainWindow
+
+    w = MainWindow(services, actor="op")
+    qtbot.addWidget(w)
+    w.append_log("hello there")
+    last = w.log.toPlainText().splitlines()[-1]
+    assert re.match(r"^\d\d:\d\d:\d\d  hello there$", last)
+    assert w.log_last.text() == "hello there"
+
+
+def test_a_handed_over_episode_says_where_it_came_from(services, qtbot, monkeypatch):
+    from fstk.ui.app import MainWindow
+    from fstk.workspace.shared import Presence
+
+    w = MainWindow(services, actor="op")
+    qtbot.addWidget(w)
+    peers = [Presence("PEER-45519584", "released", "", "", None, {"machine": "Laptop2"}, False),
+             Presence("PEER-2", "active", "", "", None, {}, False)]
+    monkeypatch.setattr(services, "presence", lambda ep: peers)
+    w.show_episode("DS9:S01E20")
+    text = w.title.text()
+    assert "[Originally on Laptop2]" in text and "released" not in text
+    assert "[also on: PEER-2 (active)]" in text
