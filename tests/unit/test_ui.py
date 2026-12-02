@@ -1208,3 +1208,36 @@ def test_recheck_queue_space_requeues_what_fits_and_updates_what_does_not(servic
     assert nojob.status == QUEUED and out[nojob.id]["ok"]          # no saved job: it waits again, the run checks space
     assert locked.status == BLOCKED and "another window" in out[locked.id]["text"]
     assert other.status == BLOCKED and other.id not in out          # blocked for another reason: left alone
+
+
+@pytest.mark.gui
+def test_the_banner_does_not_announce_a_step_blocked_only_because_an_earlier_one_has_not_run(services, qtbot):
+    """Owner 2026-12-01: "Encode is blocked." on the banner while Video quality was still running. The table keeps
+    the status; the banner names a step that holds the run up for a reason of its own."""
+    from fstk.ui.app import MainWindow
+    from fstk.workflow.progress import ProgressTracker
+
+    w = MainWindow(services, actor="op")
+    qtbot.addWidget(w)
+    w.show()
+    w.banner.setVisible(False)
+    plan = {"job": "jx", "episode": "DS9:S01E20",
+            "steps": [{"id": "a", "stage": "efm-decode", "after": []},
+                      {"id": "b", "stage": "capture-inventory", "after": ["a"]},
+                      {"id": "c", "stage": "stack-render", "after": ["b"]}]}
+    t = ProgressTracker(plan)
+    w.tracker = t
+    w.progress_panel.set_tracker(t)
+    t.on_event({"kind": "step-start", "step": "a"})
+    t.on_event({"kind": "step-blocked", "step": "b", "issues": ["waiting for a"]})
+    t.on_event({"kind": "step-blocked", "step": "c", "issues": ["waiting for b"]})
+    w._needs_you("DS9:S01E20")
+    assert w.banner.isHidden()                                                      # nothing is wrong yet
+    assert t.steps["b"].status == "blocked" and t.steps["c"].status == "blocked"    # the table still says so
+    # the step before really is blocked (space): the banner names that one, not the ones waiting behind it
+    t2 = ProgressTracker(plan)
+    w.tracker = t2
+    t2.on_event({"kind": "step-blocked", "step": "a", "issues": ["SPACE FAIL | target=D:\\"]})
+    t2.on_event({"kind": "step-blocked", "step": "b", "issues": ["waiting for a"]})
+    w._needs_you("DS9:S01E20")
+    assert not w.banner.isHidden() and w.banner.text().startswith("EFM audio decode is blocked")

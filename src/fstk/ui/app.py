@@ -1190,8 +1190,8 @@ class MainWindow(QMainWindow):
             more = f" (and {len(pending) - 1} more)" if len(pending) > 1 else ""
             msg, tn = f"{name} is waiting for your review{more}.", "info"
             actions = [("Review now", self.open_first_review)]
-        elif snap is not None and snap.failed and self.thread is None:
-            worst = snap.failed[0]
+        elif snap is not None and (problems := self._banner_problems(snap)) and self.thread is None:
+            worst = problems[0]
             label = self.progress_panel.step_label(worst)
             issue = (worst.detail or "").splitlines()[0].split("; see ")[0][:160] if worst.detail else ""
             word = {"failed": "failed", "blocked": "is blocked", "interrupted": "was interrupted",
@@ -1209,6 +1209,14 @@ class MainWindow(QMainWindow):
                 self.set_banner(msg, tn, actions, kind="needs")
         elif self.banner.kind == "needs":
             self.banner.setVisible(False)
+
+    def _banner_problems(self, snap) -> list:
+        """The steps the banner may name: not a step blocked only because a step before it has not run yet (the table
+        still shows it as blocked; the banner names the step that holds it up, or nothing while that one runs)."""
+        after = {s["id"]: s.get("after") or [] for s in (self.tracker.plan.get("steps") or [])}
+        status = {s.id: s.status for s in snap.steps}
+        return [s for s in snap.failed
+                if not (s.status == "blocked" and any(status.get(d) != "passed" for d in after.get(s.id, [])))]
 
     def open_first_review(self) -> None:
         """"Review now": the Reviews tab on the first waiting review (the A/V check opens its own window)."""
