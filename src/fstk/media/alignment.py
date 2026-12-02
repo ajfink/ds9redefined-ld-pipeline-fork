@@ -76,11 +76,41 @@ ACCEPT = {
     "act_consistency_min": 0.95,       # per act of at least 20 s
     "max_inconsistent_span_s": 3.0,    # longer runs of frames the lines cannot explain
     "reverse_agreement_min": 0.95,     # reverse-path samples within ±1.5 frames of the act lines
-    "slope_spread_ppm": 2500.0,        # acts ≥ 60 s vs the common slope
+    "slope_spread_ppm": 2500.0,        # an act's slope vs the common slope (with ``impossible_line``)
     "min_matched_fraction": 0.80,      # of the master's textured samples
     "max_interior_unmatched_s": 10.0,  # textured LD picture with no DVD match between acts
     "max_acts": 16,
 }
+
+
+#: An act line that drifts this many frames or more away from the common slope over the act, at more than
+#: ``slope_spread_ppm``, is not a speed difference between two discs: its samples matched the wrong pictures.
+LINE_DRIFT_FRAMES = 2.0
+#: Acts shorter than this have too few samples for their slope to mean anything either way.
+LINE_MIN_S = 20.0
+
+
+def _clock(frame: float) -> str:
+    """Master frame → "40:47" (minutes:seconds), the way the player shows it."""
+    t = int(frame / FPS)
+    return f"{t // 60}:{t % 60:02d}"
+
+
+def impossible_line(slope: float, common: float | None, seconds: float) -> str | None:
+    """Why an act's line cannot be right, or None. ``slope`` and ``common`` are offset frames per master frame.
+
+    S02E12 2026-12-02: a 46 s act drifted 13 frames (+9419 ppm against a common +64 ppm); the old check only looked
+    at acts of 60 s or more, the review let it through, and QC then failed the episode against that line. Shared
+    with QC (``qc.sync.OffsetModel``), which leaves such a stretch out of the absolute A/V check."""
+    if common is None or seconds < LINE_MIN_S:
+        return None
+    spread = abs(slope - common)
+    drift = spread * seconds * FPS
+    if spread * 1e6 <= ACCEPT["slope_spread_ppm"] or drift < LINE_DRIFT_FRAMES:
+        return None
+    return (f"its line drifts {drift:.0f} frames in {seconds:.0f} s against the rest of the episode "
+            f"({slope * 1e6:+.0f} ppm vs {common * 1e6:+.0f} ppm): two discs cannot differ in speed like that, so "
+            "this act's samples matched the wrong pictures and its line is wrong")
 
 
 def normalize_rows(values: np.ndarray) -> np.ndarray:
@@ -224,7 +254,8 @@ class AlignmentResult:
 
     def summary(self) -> dict[str, Any]:
         acts = [asdict(a) | {"knots": [round(k, 1) for k in a.knots], "values": [round(v, 3) for v in a.values],
-                             "seconds": round(a.seconds, 3), "slope_ppm": round(a.slope * 1e6, 1)}
+                             "seconds": round(a.seconds, 3), "slope_ppm": round(a.slope * 1e6, 1),
+                             "line_possible": impossible_line(a.slope, self.common_slope, a.seconds) is None}
                 for a in self.acts]
         return {"params": self.params, "model": MODEL, "samples": len(self.idxs),
                 "sampled_range": [int(self.idxs[0]), int(self.idxs[-1])],
@@ -642,6 +673,7 @@ def decide(res: AlignmentResult) -> None:
         reasons.append(f"{len(acts)} acts (> {ACCEPT['max_acts']})")
     if res.consistency is not None and res.consistency < ACCEPT["consistency_min"]:
         reasons.append(f"act lines explain only {res.consistency:.1%} of textured frames")
+    wrong_lines: list[str] = []
     for a in acts:
         where = f"act {a.start_frame / FPS:.1f}–{a.end_frame / FPS:.1f}s"
         if a.seconds >= 20 and a.consistency is not None and a.consistency < ACCEPT["act_consistency_min"]:
@@ -649,9 +681,8 @@ def decide(res: AlignmentResult) -> None:
         for s0, s1 in a.inconsistent_spans:
             if s1 - s0 >= ACCEPT["max_inconsistent_span_s"]:
                 reasons.append(f"{where}: picture at {s0:.1f}–{s1:.1f}s does not follow the act line")
-        if res.common_slope is not None and a.seconds >= 60 and \
-                abs(a.slope - res.common_slope) * 1e6 > ACCEPT["slope_spread_ppm"]:
-            reasons.append(f"{where}: slope {a.slope * 1e6:+.0f} ppm vs common {res.common_slope * 1e6:+.0f} ppm")
+        if (why := impossible_line(a.slope, res.common_slope, a.seconds)) is not None:
+            wrong_lines.append(f"{where} ({_clock(a.start_frame)}–{_clock(a.end_frame)}): {why}")
     if acts:
         lo, hi = acts[0].start_frame, acts[-1].end_frame
         unmatched = ~res.matched & ~res.flat & (res.idxs > lo) & (res.idxs < hi)
@@ -671,6 +702,7 @@ def decide(res: AlignmentResult) -> None:
         reasons.append("reverse alignment found nothing to compare")
     elif res.reverse_agreement < ACCEPT["reverse_agreement_min"]:
         reasons.append(f"reverse alignment lands on the act lines for only {res.reverse_agreement:.1%} of samples")
+    reasons[:0] = wrong_lines           # first, and never behind "... and N more": a wrong line is the one to fix
     if len(reasons) > 12:
         reasons = [*reasons[:12], f"... and {len(reasons) - 12} more"]
     res.reasons = reasons

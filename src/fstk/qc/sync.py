@@ -315,6 +315,36 @@ class OffsetModel:
             self.fits.append((lo, hi, float(slope), float(icept)))
         if not self.fits:
             raise ArtifactError("no content window had enough samples to fit an offset model")
+        # a stretch whose line cannot be a real speed difference (the alignment matched the wrong pictures there,
+        # S02E12 2026-12-02) is no reference for sync: windows in it are left out and reported, not judged
+        from fstk.media.alignment import impossible_line
+
+        long = [(hi - lo, sl / FPS) for lo, hi, sl, _ in self.fits if hi - lo >= 60] or \
+            [(hi - lo, sl / FPS) for lo, hi, sl, _ in self.fits]
+        long.sort(key=lambda w: w[1])
+        half, acc, common = sum(w for w, _ in long) / 2, 0.0, long[-1][1]
+        for w, sl in long:                                   # duration-weighted median slope
+            acc += w
+            if acc >= half:
+                common = sl
+                break
+        self.common_slope = common
+        self.wrong = {i: why for i, (lo, hi, sl, _) in enumerate(self.fits)
+                      if (why := impossible_line(sl / FPS, common, hi - lo)) is not None}
+
+    def fit_for(self, m: float) -> tuple[int, str | None]:
+        """The fit used at master time ``m`` (its index) and why its line is wrong, if it is."""
+        lo, hi = self.sampled
+        if not lo <= m <= hi:
+            raise ArtifactError(f"requested master time {m:.3f}s is outside the sampled alignment range "
+                                f"{lo:.3f}..{hi:.3f}s; measure the alignment over this anchor first")
+
+        def dist(i):
+            a, b, _, _ = self.fits[i]
+            return 0.0 if a <= m <= b else min(abs(m - a), abs(m - b))
+
+        best = min(range(len(self.fits)), key=dist)
+        return best, self.wrong.get(best)
 
     def __call__(self, m: float) -> float:
         lo, hi = self.sampled
@@ -333,7 +363,7 @@ class OffsetModel:
 def absolute_av(*, ld_audio: np.ndarray, dvd_audio: np.ndarray, delta_s: float, offset: OffsetModel,
                 blacks_out: list[tuple[float, float]], points=DEFAULT_POINTS) -> dict:
     """Measure A/V at each point (split around blacks); fit constant/slope/rms (ms)."""
-    rows, uncovered, dropped_all = [], [], []
+    rows, uncovered, dropped_all, unchecked = [], [], [], []
     for t in points:
         subs, dropped = split_at_cuts(t, blacks_out)
         dropped_all += dropped
@@ -341,6 +371,12 @@ def absolute_av(*, ld_audio: np.ndarray, dvd_audio: np.ndarray, delta_s: float, 
             uncovered.append(t)
         for s, slen, anchor in subs:
             master = delta_s + anchor
+            idx, wrong = offset.fit_for(master) if hasattr(offset, "fit_for") else (None, None)
+            if wrong:
+                lo_m, hi_m = offset.fits[idx][0], offset.fits[idx][1]
+                unchecked.append({"out_time_s": s, "master_s": master, "window_duration_s": slen,
+                                  "stretch_master_s": [lo_m, hi_m], "why": wrong})
+                continue
             off = offset(master)
             d_v = master + off / FPS
             k0 = d_v - anchor
@@ -362,11 +398,13 @@ def absolute_av(*, ld_audio: np.ndarray, dvd_audio: np.ndarray, delta_s: float, 
         raise ArtifactError("no ≥8 s content sub-window remains for A/V point(s) "
                             + ", ".join(f"{p:.1f}s" for p in uncovered))
     if len(rows) < 3:
-        raise ArtifactError(f"only {len(rows)} content windows remain; at least 3 are needed for an A/V fit")
+        raise ArtifactError(f"only {len(rows)} content windows remain; at least 3 are needed for an A/V fit"
+                            + (f" ({len(unchecked)} left out where the DVD alignment line is wrong)" if unchecked
+                               else ""))
     fit = linear_fit([r["out_time_s"] for r in rows], [r["av_ms"] for r in rows], y_in_ms=True)
     gates = {"constant": abs(fit.constant) <= AV_GATE_CONST_MS, "slope": abs(fit.slope_ppm) <= AV_GATE_SLOPE_PPM,
              "rms": fit.rms <= AV_GATE_RMS_MS}
     return {"rows": rows, "constant_ms": fit.constant, "slope_ppm": fit.slope_ppm, "rms_ms": fit.rms,
             "gates": gates, "pass": all(gates.values()), "dropped_subwindows": dropped_all,
-            "slope_stderr_ppm": fit.slope_stderr_ppm,
+            "slope_stderr_ppm": fit.slope_stderr_ppm, "unchecked": unchecked,
             "slope": slope_verdict(fit.slope_ppm, fit.slope_stderr_ppm, AV_GATE_SLOPE_PPM)}

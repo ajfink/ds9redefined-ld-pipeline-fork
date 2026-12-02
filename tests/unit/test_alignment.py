@@ -220,3 +220,16 @@ def test_part_one_aligns_as_usual_when_the_dvd_goes_on_with_part_two():
     res = al.measure(ld, dvd, params=PARAMS)
     assert res.decision == "AUTO-ACCEPTED", res.reasons
     assert len(res.acts) == 1 and np.allclose(res.acts[0].values, 30 - (len(front) + 20), atol=0.6)
+
+
+def test_an_act_line_that_drifts_faster_than_discs_can_differ_is_impossible():
+    """S02E12: 46 s, +9419 ppm vs a common +64 ppm → wrong. Short or gentle lines are not called wrong."""
+    from fstk.media.alignment import impossible_line
+
+    why = impossible_line(9418.7e-6, 63.8e-6, 46.0)
+    assert why and "drifts 13 frames in 46 s" in why
+    assert impossible_line(-3079e-6, 63.8e-6, 64.6)                 # the long act flagged before still is
+    assert impossible_line(2600e-6, 0.0, 20.0) is None              # 1.6 frames over 20 s: too little to say
+    assert impossible_line(9000e-6, 0.0, 15.0) is None              # under 20 s: too few samples to judge
+    assert impossible_line(400e-6, 64e-6, 300.0) is None            # an ordinary act
+    assert impossible_line(9000e-6, None, 60.0) is None             # no common slope yet

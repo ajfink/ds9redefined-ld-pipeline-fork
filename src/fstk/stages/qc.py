@@ -211,6 +211,16 @@ class QcReport(Stage):
                   f"rms {result['rms_ms']:.1f} ms over {len(result['rows'])} windows "
                   f"(gates ±100 ms, ±30 ppm, ≤40 ms); cut at {cuts_from}")
         result["cuts_from"] = cuts_from
+        left_out = result.get("unchecked") or []
+        if left_out:
+            def clock(t: float) -> str:
+                return f"{int(t) // 60}:{int(t) % 60:02d}"
+
+            spans = sorted({(round(u["stretch_master_s"][0], 1), round(u["stretch_master_s"][1], 1))
+                            for u in left_out})
+            detail += (f"; {len(left_out)} window(s) not checked: the DVD alignment line is wrong at "
+                       + ", ".join(f"LD {clock(a)}–{clock(z)}" for a, z in spans)
+                       + " (it drifts faster than two discs can differ), so it is no reference for sync there")
         if not result["pass"]:
             for r in result["rows"]:
                 review.append({"id": f"absolute-av-{len(review) + 1:03d}", "gate": name, "start_s": r["out_time_s"],
@@ -218,7 +228,7 @@ class QcReport(Stage):
                                "reason": "A/V fit window from failed gate",
                                "metrics": {"av_ms": r["av_ms"], "corr": r["corr"]}})
             return Gate(name, "FAIL", detail, result)
-        return Gate(name, "PASS", detail, result)
+        return Gate(name, "WARN" if left_out else "PASS", detail, result)
 
     def _dvd_free_gate(self, ctx, m, deliverable: Path) -> Gate:
         name = "DVD-free sync"

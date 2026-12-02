@@ -294,7 +294,17 @@ class DvdAlignment(Stage):
 
     @staticmethod
     def _review_summary(res, fit: dict) -> str:
-        lines = [f"Automatic picture check: {fit['verdict']}. {fit['text']}"]
+        from fstk.media.alignment import FPS, impossible_line
+
+        wrong = [a for a in res.acts if impossible_line(a.slope, res.common_slope, a.seconds) is not None]
+        lines = []
+        if wrong:
+            spans = ", ".join(f"{int(a.start_frame / FPS) // 60}:{int(a.start_frame / FPS) % 60:02d}–"
+                              f"{int(a.end_frame / FPS) // 60}:{int(a.end_frame / FPS) % 60:02d}" for a in wrong)
+            lines.append(f"WRONG ACT LINE{'S' if len(wrong) > 1 else ''} at {spans} (LaserDisc time): the alignment "
+                         "there drifts faster than two discs can differ, so it matched the wrong pictures. If you "
+                         "approve, that stretch is not used to judge sync later (QC leaves it out and says so).")
+        lines.append(f"Automatic picture check: {fit['verdict']}. {fit['text']}")
         if res.reasons:
             lines.append("Why the numbers held it for review: " + "; ".join(res.reasons) + ".")
         else:

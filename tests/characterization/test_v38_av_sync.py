@@ -151,3 +151,34 @@ def test_absolute_av_measures_a_known_audio_offset():
     assert result["pass"], result
     assert result["constant_ms"] == pytest.approx(av_true * 1000, abs=12) and abs(result["slope_ppm"]) < 30
     assert len(result["rows"]) == 6                   # the 380 s window is split around the black
+
+
+def test_a_stretch_whose_alignment_line_is_impossible_is_left_out_not_judged():
+    """S02E12 2026-12-02: a 46 s act's alignment line drifted 13 frames (+9419 ppm); QC measured the true lag there,
+    compared it with that line, and failed a good episode at +120 ms. Now the stretch is left out and reported."""
+    rng = np.random.default_rng(5)
+    duration, delta, off_frames, av_true = 900.0, 5.0, 12.0, 0.020
+    ld = _bursty(rng, duration, AV_SR)
+    k = delta + off_frames / FPS + av_true
+    dvd = np.concatenate((rng.normal(size=round(k * AV_SR)).astype(np.float32) * 10, ld))
+    master = np.arange(0, (duration + 100) * FPS, 15).astype(float)
+    t = master / FPS
+    offsets = np.full_like(master, off_frames)
+    bad = (t > 455) & (t < 545)
+    offsets[bad] = off_frames + (t[bad] - 455) / 90 * 12          # the alignment's line there drifts 12 frames
+    wins = fit_windows([(450.0, 451.0), (550.0, 551.0)], duration + 50)[0]
+    model = OffsetModel(np.stack([master, offsets], axis=1), wins)
+    assert len(model.wrong) == 1
+    result = absolute_av(ld_audio=ld, dvd_audio=dvd, delta_s=delta, offset=model, blacks_out=[],
+                         points=(50.0, 200.0, 470.0, 600.0, 800.0))
+    assert result["pass"], result
+    assert [round(u["out_time_s"]) for u in result["unchecked"]] == [470]
+    assert "matched the wrong pictures" in result["unchecked"][0]["why"]
+    assert len(result["rows"]) == 4 and result["rms_ms"] < 15
+
+
+def test_a_plausible_model_leaves_nothing_out():
+    master = np.arange(0, 1400 * FPS, 15).astype(float)
+    model = OffsetModel(np.stack([master, 12.0 + master * 60e-6], axis=1),     # +60 ppm, like real discs
+                        fit_windows([(600.0, 602.0)], 1390.0)[0])
+    assert model.wrong == {}

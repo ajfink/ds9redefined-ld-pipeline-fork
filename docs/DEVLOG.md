@@ -2337,3 +2337,24 @@ for each episode in the 'Details' tab."
   A finished banner for a run of another episode now starts with that episode ("DS9:S02E07: Finished: …"), as the
   "Stopped" banner already did.
 Suite 921 passed, 1 skipped.
+
+## CP130 — an impossible DVD alignment line is named at review and no longer fails QC (2026-12-02)
+
+S02E12's QC failed "absolute A/V" (rms 45.0 ms > 40) on one window of nine: +120 ms at LD 40:50–41:33, the others
+within ±13 ms. That window lies in a 46 s alignment act (2447.4–2493.5 s) whose line drifts 13 frames
+(+9419 ppm vs a common +64 ppm) and explains 76% of its frames: it matched the wrong pictures. The lag QC measured
+there (4.637 s) is the lag of everything after it, so the audio was fine and the reference line was not; the 5.1
+track is retimed from audio (not these acts) and between-track sync passed at 0.1 ms. The act escaped the slope check
+(acts ≥ 60 s only) and sat among 16 review reasons behind "... and 4 more"; it was approved "Close enough".
+- `media.alignment.impossible_line(slope, common, seconds)`: an act of ≥ 20 s whose line departs from the common
+  slope by more than 2500 ppm and by ≥ 2 frames over the act cannot be a speed difference between discs. Replaces
+  the ≥ 60 s slope rule (same verdict for long acts). Such acts lead the review reasons (never cut off), in plain words
+  with the act's LD clock time; the review summary opens with "WRONG ACT LINE at 40:47–41:33…" and what approving
+  means. Acts carry `line_possible` in the report.
+- QC `OffsetModel` applies the same test to its own per-stretch fits (common slope = duration-weighted median);
+  `absolute_av` leaves windows in such a stretch out (`unchecked`, with why) and fits the rest; still at least 3
+  windows or ERROR (fail closed). The gate is WARN, naming the stretch, when the rest pass.
+- Replayed on S02E12's real alignment samples: flags 2449–2491 s (+9417 ppm) and 463–524 s (−2622 ppm, already
+  flagged by the alignment), nothing else; of QC's windows only the failing one is left out.
+Tests: impossible-line cases; synthetic QC with a drifting stretch (left out, passes) and a plausible model (nothing
+left out). Suite 924 passed, 1 skipped.
