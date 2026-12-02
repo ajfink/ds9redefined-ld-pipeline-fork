@@ -66,3 +66,21 @@ def test_bundle_name_carries_the_checkpoint(monkeypatch):
         machine = "LenovoFlex"
 
     assert bundle_name(P(), 0).startswith("fstk-debug-LenovoFlex-CP101-")
+
+
+def test_nothing_is_defined_after_a_modules_main_guard():
+    """2026-12-01: two helpers appended after ``if __name__ == "__main__":`` in ui/app.py did not exist yet when
+    ``main()`` ran, so every launch crashed (NameError) though every test, which imports the module, passed."""
+    import ast
+    from pathlib import Path
+
+    src = Path(__file__).resolve().parents[2] / "src" / "fstk"
+    bad = []
+    for path in src.rglob("*.py"):
+        body = ast.parse(path.read_text(encoding="utf-8")).body
+        for k, node in enumerate(body):
+            if (isinstance(node, ast.If) and isinstance(node.test, ast.Compare)
+                    and isinstance(node.test.left, ast.Name) and node.test.left.id == "__name__"
+                    and k != len(body) - 1):
+                bad.append(f"{path.relative_to(src)}:{body[k + 1].lineno}")
+    assert not bad, f"code after the __main__ guard: {bad}"

@@ -3157,8 +3157,6 @@ def main(argv: list[str] | None = None) -> int:
     return code
 
 
-if __name__ == "__main__":
-    raise SystemExit(main())
 
 
 def _machine_of(presence) -> str:
@@ -3196,3 +3194,7 @@ def app_icon():
         p.end()
         icon.addPixmap(pm)
     return icon
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

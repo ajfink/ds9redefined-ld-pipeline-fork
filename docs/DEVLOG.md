@@ -2296,3 +2296,12 @@ transferred episodes from '[also on: <DEVICE> (released)]' to '[Originally on <D
 - Machine names taken out of the comments and tests added in CP122–CP125 before publishing.
 Suite 915 passed, 1 skipped (one run had a timing failure in `test_main_window_smoke`'s banner wait under load;
 it passed alone, in its file and in a full re-run).
+
+## CP127 — the app would not start: two helpers sat after the `__main__` guard (2026-12-02)
+
+CP125 appended `app_icon()` (and CP126 `_machine_of()`) to the end of `ui/app.py`, after
+`if __name__ == "__main__": raise SystemExit(main())`. Run as the launcher runs it (`-m fstk.ui.app`), `main()` ran
+before Python reached those definitions: `NameError: name 'app_icon' is not defined` in `MainWindow.__init__`, on
+every launch. Restart-when-idle picked up the new code on the first machine at 22:08 and it has not started since.
+The tests import the module, so all of them passed. Fixed by moving both above the guard; new
+`test_nothing_is_defined_after_a_modules_main_guard` (ast, every module under src/fstk) fails on the CP126 file.
