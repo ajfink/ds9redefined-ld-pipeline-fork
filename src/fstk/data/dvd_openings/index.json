@@ -185,6 +185,30 @@
     "opening_dvd_frame": 114,
     "seconds": 12.012,
     "runner_up_ncc": 0.216
+   },
+   {
+    "code": "S02E06",
+    "title": "Melora",
+    "disc": null,
+    "opening_dvd_frame": 35,
+    "seconds": 12.012,
+    "runner_up_ncc": 0.085
+   },
+   {
+    "code": "S02E11",
+    "title": "Rivals",
+    "disc": null,
+    "opening_dvd_frame": 62,
+    "seconds": 12.012,
+    "runner_up_ncc": 0.259
+   },
+   {
+    "code": "S02E14",
+    "title": "Whispers",
+    "disc": null,
+    "opening_dvd_frame": 46,
+    "seconds": 12.012,
+    "runner_up_ncc": 0.645
    }
   ]
  }

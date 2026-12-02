@@ -867,19 +867,7 @@ class MainWindow(QMainWindow):
         self.details.set_rows(places + self.services.manifest_rows(episode))
         self._update_pack_target(episode)
         self._show_saved_progress(episode)
-        self._pending = self.services.pending_reviews(episode)
-        self.reviews.clear()
-        for p in self._pending:
-            item = QListWidgetItem(f"{self.REVIEW_NAMES.get(p.review, p.review)} — waiting for you")
-            item.setToolTip(f"{p.review} · job {p.job} · step {p.step}")
-            self.reviews.addItem(item)
-        if self._pending and self.reviews.currentRow() < 0:
-            self.reviews.setCurrentRow(0)
-        n = len(self._pending)
-        idx = self.tabs.indexOf(self.review_page)
-        self.tabs.setTabText(idx, f"Reviews ({n})" if n else "Reviews")
-        self.tabs.tabBar().setTabTextColor(idx, tone("warn") if n else self.palette().color(self.foregroundRole()))
-        self.show_review(self.reviews.currentRow())
+        self.refresh_reviews(episode)
         current = self._find_episode(episode)
         if current is not None:
             self._label_episode(current, episode)
@@ -887,6 +875,31 @@ class MainWindow(QMainWindow):
         self.release_action.setEnabled(not frozen)
         if not frozen and self.banner.isHidden():          # stacked before the prompt existed, or the prompt was missed
             self.offer_release_captures(episode)
+
+    def refresh_reviews(self, episode: str | None = None) -> None:
+        """Rebuild the Reviews list from the saved runs (also when a queue run reaches or passes a review: on the
+        Mac, 2026-12-02, the list still offered DVD alignment while Retimed 5.1 waited, and Approve recorded a
+        second DVD alignment approval). The selection follows the same review where it is still waiting."""
+        episode = episode or self.episode
+        if not episode:
+            return
+        keep = self._selected_review() if getattr(self, "_pending", None) else None
+        self._pending = self.services.pending_reviews(episode)
+        self.reviews.blockSignals(True)
+        self.reviews.clear()
+        for p in self._pending:
+            item = QListWidgetItem(f"{self.REVIEW_NAMES.get(p.review, p.review)} — waiting for you")
+            item.setToolTip(f"{p.review} · job {p.job} · step {p.step}")
+            self.reviews.addItem(item)
+        row = next((i for i, p in enumerate(self._pending) if keep is not None and (p.job, p.step) ==
+                    (keep.job, keep.step)), 0 if self._pending else -1)
+        self.reviews.setCurrentRow(row)
+        self.reviews.blockSignals(False)
+        n = len(self._pending)
+        idx = self.tabs.indexOf(self.review_page)
+        self.tabs.setTabText(idx, f"Reviews ({n})" if n else "Reviews")
+        self.tabs.tabBar().setTabTextColor(idx, tone("warn") if n else self.palette().color(self.foregroundRole()))
+        self.show_review(self.reviews.currentRow())
 
     REVIEW_NAMES: ClassVar[dict[str, str]] = {"dvd-alignment": "DVD alignment", "cadence-review": "Film cadence",
                     "retime-audio": "Retimed 5.1 audio",
@@ -994,6 +1007,14 @@ class MainWindow(QMainWindow):
     def decide(self, decision: str) -> None:
         p = self._selected_review()
         if not p or not self.episode:
+            return
+        still = [(q.job, q.step) for q in self.services.pending_reviews(self.episode)]
+        if (p.job, p.step) not in still:
+            # the list was out of date: this review is decided or no longer waiting. Never record it again
+            self.refresh_reviews(self.episode)
+            QMessageBox.information(self, "Review list updated",
+                                    f"{self.REVIEW_NAMES.get(p.review, p.review)} is no longer waiting (it was "
+                                    "decided already, or its run moved on). The list now shows what is waiting.")
             return
         if p.review == "delivery":   # delivery decisions go through the QC review window
             self.open_delivery_review()
@@ -3015,6 +3036,8 @@ class MainWindow(QMainWindow):
         self.append_log(f"{short} {kind} {event.get('step', '')} {extra}".strip(), level)
         if ep == self.episode and kind != "verifying":
             self.update_progress()
+        if ep == self.episode and kind in ("step-awaiting-review", "step-passed", "step-start"):
+            self.refresh_reviews(ep)                     # a review appeared, or an approved one was applied
 
     def on_event(self, event: dict) -> None:
         if self.tracker is not None:
@@ -3031,6 +3054,8 @@ class MainWindow(QMainWindow):
         if kind == "step-passed" and passed is not None and passed.stage == "remux" \
                 and self.progress_panel.tracker is self.tracker:
             self.progress_panel.update_final_file()              # the "Finished file" row gets its link
+        if kind in ("step-awaiting-review", "step-passed", "step-start") and run_ep and run_ep == self.episode:
+            self.refresh_reviews(run_ep)
         name = self._name_of(event.get("step"))
         ep = (self.run_episode or self.episode or "").split(":")[-1]
         if kind == "step-awaiting-review":

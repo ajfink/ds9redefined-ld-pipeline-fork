@@ -160,3 +160,33 @@ def test_a_step_waiting_for_the_heavy_slot_is_waiting_not_interrupted():
     assert snap.headline() == "Waiting to start b (one heavy job at a time)"
     t.on_event({"kind": "step-start", "step": "b"})
     assert t.snapshot().current and t.snapshot().headline() == "Running b"
+
+
+def test_steps_left_interrupted_by_a_restart_read_pending_once_the_run_is_going():
+    """S02E11 2026-12-02: after a restart, the queue's tracker read the state just before the engine reset the
+    left-over "interrupted" steps to pending: they showed "interrupted" and the banner said "Video trim was
+    interrupted" while the run was going. They are pending (not reached yet), and not a problem."""
+    t = ProgressTracker(plan(), clock=Clock())
+    t.load_state({"steps": {"a": {"status": "passed"}, "b": {"status": "interrupted"},
+                            "c": {"status": "interrupted"}, "d": {"status": "interrupted"}}})
+    assert t.snapshot().failed                                  # a stopped run: interrupted is worth a look
+    t.on_event({"kind": "verified", "step": ""})               # the first word from the run going now
+    snap = t.snapshot()
+    assert [t.steps[s].status for s in "bcd"] == ["pending"] * 3 and not snap.failed
+    t.on_event({"kind": "step-start", "step": "b"})
+    assert t.steps["b"].status == "running" and t.steps["c"].status == "pending"
+
+
+def test_upcoming_steps_read_pending_and_only_a_real_block_reads_blocked():
+    """Owner 2026-12-02: "Pending" for every step not reached yet: never started, or held only because a step before
+    it has not passed (still to run, or waiting for a review). A step blocked for a reason of its own stays blocked."""
+    from fstk.workflow.progress import STATUS_WORDS
+
+    t = ProgressTracker(plan(), clock=Clock())
+    t.load_state({"steps": {"a": {"status": "awaiting-review"},
+                            "b": {"status": "blocked", "blocked_by": ["a"]},
+                            "c": {"status": "blocked", "issues": ["SPACE FAIL | target=D:\\\\ | free=0.0 GiB"]},
+                            "d": {"status": "cancelled"}}})
+    shown = {sid: STATUS_WORDS[st.shown_status] for sid, st in t.steps.items()}
+    assert shown == {"a": "needs you", "b": "pending", "c": "blocked", "d": "pending"}
+    assert STATUS_WORDS["pending"] == "pending" and STATUS_WORDS["queued"] == "waiting"

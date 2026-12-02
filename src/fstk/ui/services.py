@@ -794,12 +794,45 @@ class Services:
                     continue
                 when = (str(st.get("finished_utc") or state.get("created_utc") or ""), job)
                 review = None
-                if st.get("status") == "awaiting-review":
+                if st.get("status") == "awaiting-review" and self._decided_since(episode, stage.review, job, sid,
+                                                                                 st.get("finished_utc")):
+                    # a decision for this very step is on record; the run applies it when it next looks (the Mac,
+                    # 2026-12-02: still listed after approval, then approved twice while retime waited unseen)
+                    pass
+                elif st.get("status") == "awaiting-review":
                     review = PendingReview(job, sid, stage_id, stage.review,
                                            tuple(fp["path"] for fp in st.get("outputs", [])),
                                            st.get("review_detail", ""))
                 out.append((when, stage.review, review))
         return out
+
+    def _decided_since(self, episode, review: str, job: str, sid: str, since) -> bool:
+        """This job's step was approved since it was put up for review (the newest decision is an approval)."""
+        from datetime import datetime
+
+        def when(text) -> datetime | None:
+            try:
+                return datetime.fromisoformat(str(text))
+            except ValueError:
+                return None
+
+        start = when(since) if since else None
+        try:
+            rows = self.workspace(episode).approvals.history(review)
+        except FstkError:
+            return False
+        latest = None
+        for doc in rows:
+            extra = doc.get("extra") or {}
+            if extra.get("job") != job or extra.get("step") != sid:
+                continue
+            at = when(doc.get("utc"))
+            since_review = start is None or (at is not None and at.tzinfo and start.tzinfo and at >= start)
+            newer = latest is None or (at is not None and latest[0] is not None and at >= latest[0])
+            if since_review and newer:
+                latest = (at, doc.get("decision"))
+        # an approval settles it; a rejection left for later can still be changed to an approval
+        return latest is not None and latest[1] == "APPROVED"
 
     def _stage_of(self, episode, job: str, sid: str) -> str:
         plan_path = self.workspace(episode).job_dir(job) / "plan.json"

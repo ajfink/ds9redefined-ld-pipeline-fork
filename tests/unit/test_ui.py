@@ -243,7 +243,7 @@ def test_refresh_icon_appears_for_space_blocked_steps_and_applies_to_all(service
     t.on_event({"kind": "step-unblocked", "step": "b"})
     p.refresh()
     assert p.refresh_buttons["a"].isHidden() and p.refresh_buttons["b"].isHidden()
-    assert p.table.item(0, 1).text() == "waiting"
+    assert p.table.item(0, 1).text() == "pending"                 # not run yet
 
 
 def test_a_job_running_in_another_process_is_reported_not_edited(services, tmp_path):
@@ -1326,3 +1326,41 @@ def test_a_banner_button_calls_its_action_with_its_own_values(services, qtbot):
         if b.text() in ("Restart from here", "Plain"):
             b.click()
     assert got == ["qc", "plain"]
+
+
+def test_a_decided_review_is_not_offered_again_before_its_run_applies_it(services, tmp_path):
+    """Mac 2026-12-02: DVD alignment stayed in the Reviews list after it was approved (the queue had not applied it
+    yet); later, with Retimed 5.1 waiting unseen, Approve recorded a second DVD alignment approval."""
+    services.run_plan(review_plan(tmp_path), actor="op")
+    pending = services.pending_reviews("S01E20")
+    assert len(pending) == 1
+    services.decide("S01E20", pending[0], decision="APPROVED", note="fine", actor="op")
+    assert services.job_state("S01E20", "rv")["steps"]["r"]["status"] == "awaiting-review"   # not applied yet
+    assert services.pending_reviews("S01E20") == []
+    _, state = services.run_plan(review_plan(tmp_path), actor="op")
+    assert state["steps"]["r"]["status"] == "passed"
+
+
+@pytest.mark.gui
+def test_the_reviews_list_follows_queue_runs_and_a_stale_choice_records_nothing(services, tmp_path, qtbot,
+                                                                                  monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+
+    from fstk.ui.app import MainWindow
+
+    w = MainWindow(services, actor="op")
+    qtbot.addWidget(w)
+    w.show_episode("S01E20")
+    assert w.reviews.count() == 0
+    services.run_plan(review_plan(tmp_path), actor="op")      # a queue run reaches the review
+    it = w.queue_runner.store.add(w.episode, "delivery")
+    w._queue_event(it.id, {"kind": "step-awaiting-review", "step": "r"})
+    assert w.reviews.count() == 1
+    stale = w._selected_review()
+    services.decide("S01E20", stale, decision="APPROVED", note="decided elsewhere", actor="op")
+    told = []
+    monkeypatch.setattr(QMessageBox, "information", staticmethod(lambda *a, **k: told.append(a[1])))
+    before = len(list((services.workspace("S01E20").state_dir / "approvals").glob("*.json")))
+    w.decide("APPROVED")                                     # the list still showed it: nothing is recorded
+    after = len(list((services.workspace("S01E20").state_dir / "approvals").glob("*.json")))
+    assert told == ["Review list updated"] and after == before and w.reviews.count() == 0

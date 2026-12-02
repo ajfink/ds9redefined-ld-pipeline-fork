@@ -68,8 +68,9 @@ class ProgressPanel(QWidget):
     HEADER_TIPS: ClassVar[dict[str, str]] = {
         "Step": "The step. Hover over a step's name to see what it does; right-click for its actions. Drag a "
                 "column edge to resize it.",
-        "Status": "Where the step is: waiting, running, done, needs you, out of date, blocked, failed, cancelled "
-                  "or not started.",
+        "Status": "Where the step is: pending (not reached yet), waiting (ready, waiting its turn for the heavy "
+                  "slot), running, done, needs you, out of date, blocked (for a reason of its own), failed or "
+                  "cancelled.",
         "Progress": "How far the running step has got. “working…” means the tool gives no honest percentage.",
         "Time": "How long the step took (or has taken so far), and roughly how long is left when earlier runs give "
                 "a guide.",

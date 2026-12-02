@@ -28,6 +28,7 @@ SPARE_S = 1.0                         # stored past the opening run (the self-sc
 EXPORT_S = al.OPENING["dvd_search_s"] + max(al.OPENING["lengths"]) + 2 * SPARE_S   # DVD seconds an export decodes
 RECIPE = "ffmpeg -map 0:v:0 -vf scale=48:36:flags=area,format=gray -f rawvideo -pix_fmt gray (sequential, frame 0 on)"
 PACK_ROOT = Path(__file__).resolve().parents[1] / "data" / "dvd_openings"
+INDEX_SCHEMA = "fstk-dvd-opening-index-v1"
 
 
 @dataclass
@@ -167,4 +168,29 @@ def export(ff, dvd: Path, *, series: str, code: str, title: str | None = None,
                 "why": f"the DVD's opening run also scores {runner} elsewhere in its first minutes, so it would not "
                        f"pick out one place on the LD"}
     path = save_pack(pack, out or pack_path(series, code))
+    if out is None:
+        update_index(pack)            # the packaged packs are listed in index.json (a pack saved but not listed
+        #                               fails the package check: S02E06, S02E11 and S02E14, 2026-12-02)
     return {"written": True, "path": path, "pack": pack, "decoded": decoded, "runner_up_ncc": runner}
+
+
+def index_row(pack: OpeningPack) -> dict[str, Any]:
+    m = pack.meta
+    return {"code": m["code"], "title": m.get("title"), "disc": (m.get("source") or {}).get("disc"),
+            "opening_dvd_frame": pack.opening_dvd_frame, "seconds": pack.seconds,
+            "runner_up_ncc": m["distinctiveness"][str(pack.seconds)]["runner_up_ncc"]}
+
+
+def update_index(pack: OpeningPack, root: Path | None = None) -> Path:
+    """Add or replace the pack's row in ``index.json`` (rows in episode order)."""
+    path = (root or PACK_ROOT) / "index.json"
+    doc = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {"schema": INDEX_SCHEMA,
+                                                                                 "series": {}}
+    series = pack.meta["series"].upper()
+    rows = [r for r in doc["series"].get(series, []) if r.get("code") != pack.meta["code"]]
+    rows.append(index_row(pack))
+    doc["series"][series] = sorted(rows, key=lambda r: r["code"])
+    tmp = path.with_suffix(".partial")
+    tmp.write_text(json.dumps(doc, indent=1) + "\n", encoding="utf-8")
+    tmp.replace(path)
+    return path

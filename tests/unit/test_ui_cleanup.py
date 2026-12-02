@@ -35,7 +35,7 @@ def test_saved_durations_and_steps_that_never_began():
     t = ProgressTracker(PLAN)
     t.load_state(STATE)
     assert t.steps["retime"].elapsed(0) == pytest.approx(140.0)               # from the saved start and finish
-    assert t.steps["encode"].shown_status == "not-started" and STATUS_WORDS["not-started"] == "not started"
+    assert t.steps["encode"].shown_status == "not-started" and STATUS_WORDS["not-started"] == "pending"
     t.on_event({"kind": "step-start", "step": "encode"})
     t.on_event({"kind": "step-cancelled", "step": "encode", "issues": ["cancelled by operator"]})
     assert t.steps["encode"].shown_status == "cancelled"                       # it did begin this time
@@ -55,7 +55,7 @@ def test_progress_panel_names_bars_times_and_row_actions(qtbot, monkeypatch):
     panel.set_tracker(t)
     assert [panel.table.item(r, 0).text() for r in range(3)] == ["LD audio", "Retime 5.1", "Encode"]
     assert "(dvd-retime)" in panel.table.item(1, 0).toolTip()
-    assert [panel.table.item(r, 1).text() for r in range(3)] == ["out of date", "failed", "not started"]
+    assert [panel.table.item(r, 1).text() for r in range(3)] == ["out of date", "failed", "pending"]
     assert panel.table.item(1, 3).text() == "2m 20s"
     assert all(b.isHidden() for b in panel.bars.values())                    # nothing running: no bars
     assert "Retime 5.1" in panel.headline.text() and "failed" in panel.headline.text()

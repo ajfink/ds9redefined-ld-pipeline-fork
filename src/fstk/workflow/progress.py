@@ -35,9 +35,9 @@ MIN_SECONDS_FOR_ETA = 15.0
 
 #: The words a person sees for each status, everywhere (Progress, run history, banners, notifications).
 STATUS_WORDS: dict[str, str] = {
-    "pending": "waiting", "running": "running", "passed": "done", "awaiting-review": "needs you",
+    "pending": "pending", "running": "running", "passed": "done", "awaiting-review": "needs you",
     "stale": "out of date", "blocked": "blocked", "failed": "failed", "cancelled": "cancelled",
-    "interrupted": "interrupted", "not-started": "not started",
+    "interrupted": "interrupted", "not-started": "pending",
     "queued": "waiting",          # ready, waiting for its turn at the heavy slot (another run holds it)
 }
 #: Which problem to name first when several steps have one (S02E02 2026-11-25: the headline named a step that was only
@@ -246,6 +246,7 @@ class ProgressTracker:
             self.steps[s["id"]] = StepProgress(s["id"], stage, weight=self.timings.expected(stage),
                                                review=stage in review_stages)
         self.started = self.clock()
+        self._run_seen = False      # set by the first event of a live run (see on_event)
         self.paused_at: float | None = None
 
     # ------------------------------------------------------------- inputs
@@ -257,6 +258,10 @@ class ProgressTracker:
             if step is None:
                 continue
             status = st.get("status", "pending")
+            if status == "blocked" and st.get("blocked_by") and not st.get("issues"):
+                # held only because a step before it has not passed (one still to run, or waiting for a review):
+                # it has not been reached yet, which is "pending" (owner 2026-12-02); a real block has its issues
+                status = "pending"
             # a saved "running" belongs to a run that is no longer going (the engine marks it interrupted on the next
             # start): showing it as running would make a dead run look alive
             step.status = "interrupted" if (status == RUNNING and not live) else status
@@ -279,6 +284,14 @@ class ProgressTracker:
                         s.started += gap
                 self.paused_at = None
             return
+        if not self._run_seen and kind not in ("progress",):
+            # the first word from a live run: it has reset what an earlier run left "interrupted" to pending (the
+            # tracker read the state just before that). S02E11 2026-12-02: steps not yet reached showed
+            # "interrupted", and the banner said "Video trim was interrupted", while the run was going.
+            self._run_seen = True
+            for s in self.steps.values():
+                if s.status == "interrupted":
+                    s.status, s.detail, s.took = "pending", "", None
         if kind in ("verifying", "verified"):          # resume check of finished steps (can take a minute)
             self.note = str(event.get("detail", "")) if kind == "verifying" else ""
             return

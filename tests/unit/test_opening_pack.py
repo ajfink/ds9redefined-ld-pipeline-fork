@@ -112,3 +112,17 @@ def test_find_opening_ignores_the_slope_of_a_long_first_shot():
     d = dvd(still_s=10)
     r = al.find_opening(ld_with(d[40:]), d, search_s=120)
     assert r["found"] and r["master_frame"] == 960, r
+
+
+def test_a_saved_pack_is_listed_in_the_index_in_episode_order(tmp_path):
+    """2026-12-02: packs saved from the app (S02E06, S02E11, S02E14) were never added to index.json."""
+    import shutil
+
+    shutil.copy(op.PACK_ROOT / "index.json", tmp_path / "index.json")
+    pack = op.find_pack("DS9", "S02E11")
+    op.update_index(pack, tmp_path)
+    op.update_index(pack, tmp_path)                       # saved again: replaced, not added twice
+    rows = json.loads((tmp_path / "index.json").read_text())["series"]["DS9"]
+    codes = [r["code"] for r in rows]
+    assert codes == sorted(codes) and codes.count("S02E11") == 1
+    assert next(r for r in rows if r["code"] == "S02E11")["opening_dvd_frame"] == 62

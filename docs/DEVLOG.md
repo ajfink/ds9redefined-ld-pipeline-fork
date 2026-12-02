@@ -2401,3 +2401,34 @@ new queue item".
 Tests: engine (download starts while winding, nothing else), queue (only intakes start, once; downloads do not count
 as busy for a restart; Start anyway for a held and a running item), Queue tab text and button. Suite 930 passed, 1
 skipped; `test_single_black_frame_warns_with_a_review_interval` failed once under load and passes alone (3/3).
+
+## CP134 — the Reviews list stays current; "Pending" for every step not reached yet; opening packs indexed (2026-12-02)
+
+**Reviews (the Mac, S02E13).** "The review stages aren't showing cleared after the retime is approved." Both approval
+records on the episode are for DVD alignment (11:47 "Close enough", 13:25 "Keep going", same evidence); none for the
+retime. After the first approval the list was rebuilt before the queue run had applied it, so DVD alignment was still
+listed; when Retimed 5.1 then came up for review, nothing refreshed the list (a queue run's events never did), and
+Approve recorded DVD alignment a second time while retime kept waiting.
+- `Services.pending_reviews` no longer offers a step whose newest decision since it was put up for review is an
+  approval (`_decided_since`; a rejection left for later can still be changed to an approval).
+- `MainWindow.refresh_reviews` rebuilds the list (keeping the selection on the same review), and runs when a queue
+  run or this window's run of the episode on screen starts, passes or reaches a review.
+- `decide` checks the selected review is still waiting first; if not, it refreshes the list and says so, and
+  records nothing.
+
+**Step words (owner: "Make 'Pending' the default for tasks that the stage just hasn't reached yet; this also would
+reflect the nature of the status if the app is waiting for a human review").**
+- `STATUS_WORDS`: "pending" for `pending` and for a step that never began (`not-started`); "waiting" stays for a step
+  ready but waiting its turn at the heavy slot.
+- A step the engine marked `blocked` only because a step before it has not passed (`blocked_by`, no issues of its
+  own: still to run, or waiting for a review) is read as pending; a real block (space, a gate) stays "blocked".
+- After a restart, the queue's tracker read the state just before the engine reset the left-over "interrupted"
+  steps to pending: they showed "interrupted" and the banner said "Video trim was interrupted" while the run was going
+  (S02E11). The first event of a live run now turns them to pending.
+
+**Opening packs.** The app saves packs into `src/fstk/data/dvd_openings/DS9/` but never listed them in `index.json`;
+S02E06 (tracked since 30 Nov, unlisted), S02E11 and S02E14 are added, and `opening_pack.export` now updates the
+index when it saves into the packaged folder (`update_index`). S02E14's runner-up is 0.645 against the 0.65 limit:
+the least distinct pack so far.
+Tests: reviews (decided not offered again; the list follows a queue run; a stale choice records nothing), step words,
+interrupted after a restart, index update. Suite 935 passed, 1 skipped.
