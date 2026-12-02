@@ -2358,3 +2358,11 @@ track is retimed from audio (not these acts) and between-track sync passed at 0.
   flagged by the alignment), nothing else; of QC's windows only the failing one is left out.
 Tests: impossible-line cases; synthetic QC with a drifting stretch (left out, passes) and a plausible model (nothing
 left out). Suite 924 passed, 1 skipped.
+
+## CP131 — banner buttons pass their own values ("step False is not in job") (2026-12-02)
+
+"Restart from here" in the banner answered "Cannot restart: step False is not in job 'delivery-ds9-s02e12-…'".
+The banner connected each action straight to `QPushButton.clicked`, which passes `checked` (False); every action
+written as `lambda sid=…: …` had its bound value replaced by False. Affected: "Restart from here" (step False),
+"Show details" (row False → the first row) and "Show in folder" (path False). The banner now calls each action with
+no arguments. Test clicks a banner button with a bound value (fails without the fix).

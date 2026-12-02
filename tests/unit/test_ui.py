@@ -1308,3 +1308,21 @@ def test_details_lists_where_the_episodes_files_are(services, qtbot, tmp_path):
     assert panel.table.item(0, 0).text() == "Locations"
     labels = [panel.table.item(i, 0).text() for i in range(1, 6)]
     assert labels[:2] == ["DVD", "LaserDisc downloads"] and "Working folder" in labels
+
+
+def test_a_banner_button_calls_its_action_with_its_own_values(services, qtbot):
+    """2026-12-02: "Restart from here" said "step False is not in job …": clicked(bool) passed checked=False over
+    the lambda's bound step id."""
+    from PySide6.QtWidgets import QPushButton
+
+    from fstk.ui.app import MainWindow
+
+    w = MainWindow(services, actor="op")
+    qtbot.addWidget(w)
+    got = []
+    w.set_banner("Stopped", "bad", [("Restart from here", lambda sid="qc": got.append(sid)),
+                                    ("Plain", lambda: got.append("plain"))], kind="needs")
+    for b in w.banner.findChildren(QPushButton):
+        if b.text() in ("Restart from here", "Plain"):
+            b.click()
+    assert got == ["qc", "plain"]

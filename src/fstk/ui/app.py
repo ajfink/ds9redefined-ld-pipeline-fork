@@ -211,7 +211,9 @@ class Banner(QFrame):
                            "#banner QToolButton { color: white; }")
         for label, slot in actions:
             b = QPushButton(label)
-            b.clicked.connect(slot)
+            # clicked(bool) would hand ``checked`` (False) to the slot, replacing a lambda's bound default:
+            # "Restart from here" restarted step False (2026-12-02). Call each action with no arguments.
+            b.clicked.connect(lambda _checked=False, act=slot: act())
             self.buttons.addWidget(b)
         self.setVisible(bool(text))
 
