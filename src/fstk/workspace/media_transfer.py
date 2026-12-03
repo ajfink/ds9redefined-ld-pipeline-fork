@@ -160,7 +160,7 @@ def _copy(src: Path, dst: Path, *, progress: Progress | None, done: int, total: 
 
 
 def _fetch(remote, key: str, dst: Path, *, progress: Progress | None, done: int, total: int, cancel=None,
-           digest=None) -> int:
+           digest=None, expected: int | None = None) -> int:
     """Download ``key`` from the sending app to ``dst`` through ``dst.partial``, which is kept when the download
     stops so the next attempt resumes it. Returns the file's size."""
     if dst.exists():
@@ -176,6 +176,9 @@ def _fetch(remote, key: str, dst: Path, *, progress: Progress | None, done: int,
             progress(done + seen["n"], total, dst.name)
 
     remote.fetch(key, part, on_block=on_block, cancel=cancel)
+    if expected is not None and part.stat().st_size != expected:     # never a short file under the final name
+        raise TransferError(f"{key}: {part.stat().st_size} of {expected} bytes arrived; the part is kept and "
+                            "resumed next time")
     os.replace(part, dst)
     return seen["n"]
 
@@ -307,7 +310,7 @@ def bring(rows: list[dict], *, transfer: Path | None, decode: Callable[[str], st
             else:
                 how = f"directly from {remote.device} over the network"
                 done += _fetch(remote, r["artifact"], dst, progress=progress, done=done, total=total, cancel=cancel,
-                               digest=digest)
+                               digest=digest, expected=int(r["bytes"]) if r.get("bytes") else None)
             copied = True
             why = verify(dst, r)
             if not why and digest is not None:

@@ -1115,10 +1115,25 @@ def test_media_not_there_yet_are_brought_again_until_they_are_then_queued(servic
     w.check_peers()
     qtbot.waitUntil(lambda: len(answers) == 1 and not w._media_jobs, timeout=5000)
     assert w.log.toPlainText().count("still missing") == 1     # a retry that brought nothing says nothing
-    w._bring_tries["DS9:S01E20"] -= w.BRING_RETRY_S
+    assert w.bring_retry_after("DS9:S01E20") == 2 * w.BRING_RETRY_S   # and the next one waits longer
+    w._bring_tries["DS9:S01E20"] -= w.bring_retry_after("DS9:S01E20")
     w.check_peers()
     qtbot.waitUntil(lambda: bool(w.queue_runner.store.items), timeout=5000)
     assert [(i.episode, i.status) for i in w.queue_runner.store.items] == [("DS9:S01E20", "queued")]
+
+
+@pytest.mark.gui
+def test_bring_retries_back_off_to_half_an_hour_and_reset_when_something_arrives(services, qtbot):
+    """Legion 2026-12-03: one file that could not come was tried every two minutes for seven hours."""
+    from fstk.ui.app import MainWindow
+
+    w = MainWindow(services, actor="op")
+    qtbot.addWidget(w)
+    assert w.bring_retry_after("DS9:S01E20") == w.BRING_RETRY_S
+    w._bring_stalls = {"DS9:S01E20": 3}
+    assert w.bring_retry_after("DS9:S01E20") == 8 * w.BRING_RETRY_S
+    w._bring_stalls["DS9:S01E20"] = 40
+    assert w.bring_retry_after("DS9:S01E20") == w.BRING_RETRY_MAX_S
 
 
 @pytest.mark.gui

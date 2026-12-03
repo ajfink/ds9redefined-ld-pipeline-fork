@@ -136,6 +136,40 @@ def test_an_interrupted_download_resumes_from_its_partial(serving, monkeypatch):
     assert dst.read_bytes() == master.read_bytes() and not dst.with_name("master.mkv.partial").exists()
 
 
+def test_a_stream_cut_off_early_is_kept_as_a_part_never_renamed_into_place(serving, monkeypatch):
+    """Legion 2026-12-02 (S02E15): http.client's read(n) returns b"" when the connection drops before the length it
+    announced, so a cut-off L2.tbc looked complete and a 60 GiB part was renamed to the capture's own name."""
+    import http.client
+
+    pc, mac, folder, tree, server = serving
+    master = _stack(pc, size=600_000)
+    tree.handoff(EP, to=SharedTree(mac).device, actor="a", send_media=True, via="direct")
+    mt = SharedTree(mac)
+    mt.adopt(EP, source=tree.device, actor="b")
+    real = http.client.HTTPResponse.read
+    sent = {"n": 0}
+
+    def cut(self, amt=None):
+        if amt is None:                                  # small answers (ping, hashes) read whole
+            return real(self, amt)
+        if sent["n"]:
+            return b""                                   # the sender went away mid-file
+        block = real(self, min(amt, 200_000))
+        sent["n"] += len(block)
+        return block
+
+    monkeypatch.setattr(http.client.HTTPResponse, "read", cut)
+    done = mt.bring_media(EP)
+    row = next(r for r in done["media"] if r["artifact"] == "stack_master")
+    dst = mac.root("prores", EP) / "master.mkv"
+    assert row["status"] == "missing" and "stopped sending" in row["how"]
+    assert not dst.exists() and dst.with_name("master.mkv.partial").stat().st_size < 600_000
+    monkeypatch.setattr(http.client.HTTPResponse, "read", real)
+    done = mt.bring_media(EP)                             # the next try resumes the part and finishes
+    assert next(r for r in done["media"] if r["artifact"] == "stack_master")["status"] == "present"
+    assert dst.read_bytes() == master.read_bytes()
+
+
 def test_a_file_already_complete_here_is_checked_and_counted_not_refused(serving):
     """Legion 2026-12-03 (S02E15): a bring stopped after L2.tbc was complete but before that was recorded; every
     retry then said "already exists; it is never overwritten" and the episode waited for its media for good."""

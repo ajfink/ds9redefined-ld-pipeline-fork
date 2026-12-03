@@ -2535,3 +2535,27 @@ files, and the Flex correctly refused to hand off again something already taken 
   where to retry there.
 
 Suite 949 passed, 1 skipped.
+
+## CP140 — a cut-off download never lands under the file's own name; stuck brings back off (2026-12-03)
+
+Read from the Legion and Flex logs of 2026-12-02/03 (S02E15 recovered; S02E14 and S01E16 running on the Flex):
+
+- Where the truncated L2.tbc came from: CP139 set aside a 64,936,214,528-byte `DS9-S02E15-Paradise-L2.tbc`
+  (the sender's is 79,463,303,920). `Remote.fetch` stopped reading when `resp.read(n)` returned `b""`, but
+  http.client returns `b""` when the connection closes before the announced length instead of raising, so a
+  cut-off stream (the app closing at 23:20) looked complete and `_fetch` renamed the `.partial` into place. Now
+  `fetch` compares what arrived with the announced length and raises (keeping the part to resume), and `_fetch`
+  renames only a part of exactly the row's size.
+- The automatic bring retry tried the same impossible file every two minutes from 00:59 to 08:07 (201 times).
+  Retries that bring nothing new now double their wait (2, 4, 8 … up to 30 minutes, `bring_retry_after`), and the
+  wait goes back to 2 minutes as soon as a retry makes progress. The log line says when the next try is.
+
+Noted, not changed:
+- `video-quality` is the slowest step on every machine: about 5.5 h on Legion (S02E10/11/12) and 7.9 h on the Flex
+  (S02E14), about 2.3 frames a second, because it reads every frame through the chain and writes the lossless copy
+  the encode reuses. While it runs, the Flex's other heavy steps (S01E16, VOY S01E02 stack and EFM) waited all
+  night under the one-heavy-job rule. Worth profiling which part dominates (chain or the per-frame measures).
+- The update check counts a commit of files it already runs as a new version (Legion restarted at 08:07 for
+  "CP139 (3832a9d)" and again at 08:11 for "CP139 (0d4bc11)"), because the sync lands a moment before the commit.
+
+Suite 951 passed, 1 skipped.

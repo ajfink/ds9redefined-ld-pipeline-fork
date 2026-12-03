@@ -1515,8 +1515,13 @@ class MainWindow(QMainWindow):
                     counts = self._missing_counts = {}
                 before = counts.get(episode)
                 counts[episode] = len(left)
+                stalls = getattr(self, "_bring_stalls", None)
+                if stalls is None:
+                    stalls = self._bring_stalls = {}
+                stalls[episode] = stalls.get(episode, 0) + 1 if (left and before == len(left)) else 0
                 if quiet and left and before == len(left):       # an automatic retry that brought nothing new
-                    LOG.info("bring %s: still %d missing", episode, len(left))
+                    LOG.info("bring %s: still %d missing; next try in %d min", episode, len(left),
+                             self.bring_retry_after(episode) // 60)
                     if self.episode == episode:
                         self.show_episode(episode)
                     return
@@ -2236,6 +2241,14 @@ class MainWindow(QMainWindow):
 
     BRING_RETRY_S: ClassVar[int] = 120
 
+    BRING_RETRY_MAX_S = 30 * 60
+
+    def bring_retry_after(self, episode: str) -> float:
+        """Seconds between automatic tries: doubles with each try that brought nothing new, up to half an hour
+        (Legion 2026-12-03: one file that could never come was tried every two minutes for seven hours)."""
+        stalls = (getattr(self, "_bring_stalls", None) or {}).get(episode, 0)
+        return min(self.BRING_RETRY_S * 2 ** min(stalls, 10), self.BRING_RETRY_MAX_S)
+
     def _retry_brings(self) -> None:
         """A taken-over episode whose media were not all there yet (the sender still copying, or not reachable):
         bring them again every few minutes until they are all here; then its work joins the queue."""
@@ -2244,7 +2257,7 @@ class MainWindow(QMainWindow):
         tries = getattr(self, "_bring_tries", None) or {}
         jobs = getattr(self, "_media_jobs", None) or {}
         for episode in sorted(getattr(self, "_queue_after_bring", None) or set()):
-            if episode in jobs or time.monotonic() - tries.get(episode, -1e9) < self.BRING_RETRY_S:
+            if episode in jobs or time.monotonic() - tries.get(episode, -1e9) < self.bring_retry_after(episode):
                 continue
             LOG.info("bring %s: trying again", episode)
             self.move_media("bring", episode, quiet=True)

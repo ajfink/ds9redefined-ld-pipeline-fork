@@ -305,6 +305,8 @@ class Remote:
             mode = "ab"
             if have and resp.status != 206:                      # the server sent the whole file: start again
                 have, mode = 0, "wb"
+            length = resp.headers.get("Content-Length")
+            expect = have + int(length) if length and length.isdigit() else None
             if have:
                 with part.open("rb") as fh:
                     while block := fh.read(CHUNK):
@@ -323,3 +325,9 @@ class Remote:
                         break
                     out.write(block)
                     on_block(block)
+            got = part.stat().st_size
+        if expect is not None and got != expect:
+            # http.client's read(n) returns b"" when the connection closes early rather than raising: a cut-off
+            # stream once looked complete and a 60 GiB part was renamed into place (Legion 2026-12-02, S02E15)
+            raise DirectError(f"{self.device} stopped sending {key} after {got} of {expect} bytes; it resumes from "
+                              "here next time")
