@@ -243,11 +243,15 @@ class StepPlan:
     input_scope: dict[str, str] = field(default_factory=dict)
     #: Per-output fingerprint scope; outputs not listed use head+tail when ≥ LARGE_OUTPUT_BYTES.
     output_scope: dict[str, str] = field(default_factory=dict)
+    #: Outputs the step writes when it can, and goes without otherwise (it records why): fingerprinted when
+    #: present, never a reason for the step to fail when absent.
+    optional_outputs: list[Path] = field(default_factory=list)
 
     def describe(self) -> str:
         lines = [f"{self.stage}: {self.summary}".rstrip(": ")]
         lines += [f"  in : {p}" for p in self.inputs]
         lines += [f"  out: {p}" for p in self.outputs]
+        lines += [f"  out (if it can): {p}" for p in self.optional_outputs]
         if self.space:
             lines.append(f"  space: {self.space.planned_gib:.2f} GiB on '{self.space.root}' ({self.space.basis})")
         return "\n".join(lines)

@@ -249,3 +249,29 @@ def test_lossless_segments_survive_an_interrupted_scan(env, monkeypatch):
     assert st["status"] == "passed", st.get("issues")
     m = ws.store.load()
     assert ff.count_frames(prof.root("work", EP) / m.artifact("lossless_intermediate")["name"]) == FRAMES
+
+
+def test_a_lossless_intermediate_that_cannot_be_resumed_does_not_fail_the_step(env, monkeypatch):
+    """Legion 2026-12-03 (S02E15): a restart interrupted the scan; on resuming, the frames already written could not
+    be proven complete, so the encode was to read the chain instead (as designed). The step then failed anyway:
+    the intermediate was a declared output. It is an optional one now."""
+    import json
+
+    import fstk.stages.quality as q
+    from fstk.tools import lossless as ll
+
+    prof, ws, ff = _lossless_env(env)
+    monkeypatch.setattr(q, "CHECKPOINT_EVERY", 20)
+    plan = lambda job: {"schema": PLAN_SCHEMA, "episode": str(EP), "job": job, "steps": [   # noqa: E731
+        {"id": "q", "stage": "video-quality", "after": [], "params": {}}]}
+    st = Engine(prof, plan("qc"), actor="op", tool_overrides={"vapoursynth": TeeVS(stop_at=45),
+                                                                "ffmpeg": ff}).run()["steps"]["q"]
+    assert st["status"] == "failed"
+    monkeypatch.setattr(ll, "prepare_resume", lambda *a, **k: False)
+    st = Engine(prof, plan("qd"), actor="op", tool_overrides={"vapoursynth": TeeVS(), "ffmpeg": ff}).run()["steps"]["q"]
+    assert st["status"] == "passed", st.get("issues")
+    m = ws.store.load()
+    assert not m.artifact("lossless_intermediate")
+    report = json.loads(next(prof.root("reports", EP).glob("quality-video-*.json")).read_text())
+    assert report["lossless_intermediate"]["used"] is False
+    assert "could not be proven complete" in report["lossless_intermediate"]["note"]

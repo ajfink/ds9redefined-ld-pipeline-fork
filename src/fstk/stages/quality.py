@@ -170,7 +170,12 @@ class VideoQuality(Stage):
         for p in outs.values():
             if p.exists():
                 raise GateError(f"refusing to overwrite {p}")
-        return StepPlan(self.id, params, inputs=[base], outputs=list(outs.values()), space=space,
+        # The lossless intermediate is a speed-up for the encode: when the frames written before an interruption
+        # cannot be proven complete, the encode reads the chain instead (same pictures) and the step must not fail
+        # for the missing file (Legion 2026-12-03, S02E15: a restart mid-scan failed a finished 38-minute pass).
+        optional = [outs[k] for k in ("lossless", "lossless_script") if k in outs]
+        return StepPlan(self.id, params, inputs=[base], space=space,
+                        outputs=[p for p in outs.values() if p not in optional], optional_outputs=optional,
                         summary="measure + finish script" + (" + lossless intermediate" if lossless else ""),
                         data={"base": str(base), **{k: str(v) for k, v in outs.items()},
                               "frames": m.require("video.frames"), "chroma": m.get("mode.chroma_output") or "422",

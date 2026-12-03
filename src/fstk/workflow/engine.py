@@ -815,7 +815,7 @@ class Engine:
                 self._emit("step-failed", step=sid, issues=issues)
                 return
             outputs = [Fingerprint.of(p, scope=output_scope_for(Path(p), plan.output_scope)).to_dict()
-                       for p in plan.outputs if Path(p).is_file()]
+                       for p in [*plan.outputs, *plan.optional_outputs] if Path(p).is_file()]
             missing = [str(p) for p in plan.outputs if not Path(p).is_file()]
             if missing:
                 st.update(status="failed", finished_utc=utc_now_iso(),

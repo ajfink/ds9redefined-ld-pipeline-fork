@@ -2650,3 +2650,27 @@ Validation still owed: a real two-pass episode with the kept maps should give th
 and comparing with its recorded values would show it.
 
 Suite 977 passed, 1 skipped.
+
+## CP144 — a lossless intermediate that can't be resumed no longer fails video-quality (2026-12-03)
+
+Legion bundle 14:28 (S02E15). Video-quality started at 13:29 in a window still running CP140's scan code (about
+3 frames a second). At 13:47 the app was closed while the step ran ("close-while-running"), at frame 3000, its
+latest checkpoint. The relaunched CP143 resumed from frame 3000 and finished the scan at 14:27: about 62,200 frames
+in 36 minutes, about 29 frames a second, against 5.5–8 h per episode before CP141.
+
+It then failed: "declared output missing: …chain-lossless-…mkv" and "…lossless-source-…vpy". On resuming, the
+FFV1 segments written before the close could not be proven complete (`lossless.prepare_resume`), so by design the
+intermediate was given up and the encode was to read the chain (same pictures, only slower). The report records
+this ("the frames the interrupted run wrote could not be proven complete…"). But the plan listed both files as
+required outputs, so the engine failed a step that had worked.
+
+- `StepPlan.optional_outputs` (new): files a step writes when it can and otherwise goes without, recording why.
+  They are fingerprinted when present and never required. Video-quality's lossless intermediate and its source
+  script are optional now.
+- Test: an interrupted scan whose segments can't be resumed now passes, without a `lossless_intermediate`
+  artifact, and its report gives the reason.
+
+For S02E15: run video-quality again (Restart from here). The failed run had already cleared the scan's saved
+progress, so the scan runs again in full (about 40 minutes at the new speed).
+
+Suite 978 passed, 1 skipped.
