@@ -2604,3 +2604,49 @@ restarts that did come back (23:47, 12:50) were onto files already complete.
   the QProcess restart that has worked there.
 
 Suite 968 passed, 1 skipped (`test_main_window_smoke` failed once under load and passed on rerun, as before).
+
+## CP143 — faster Orc steps: pass 2 keeps the frame maps, EFM decodes run together, checked captures aren't re-read (2026-12-03)
+
+Owner, after FINDING-ORC-SPEEDUPS (project doc): "Yes, proceed" with items 1, 2 and 4. For item 2 the owner chose to
+skip the TBC re-check only for files this machine already checked in full and that have not changed since, and to
+check hand-off captures against the Archive's MD5 as they arrive.
+
+- **Stack reference, second pass** (`stages/stack.py`, `tools/orc_project.py`, `tools/orc.py`): a pass after the
+  first gets the previous pass's measured frame maps by capture label (`frame_map_ranges`, `set_frame_map`,
+  `build_stack_project(frame_maps=)`) and runs `orc-cli tools refresh --only source_alignment`. A capture's frame
+  map is measured from that capture alone; only the alignment depends on the reference order. If Orc changes a
+  kept map anyway, the step fails. The report gives each pass's `frame_maps` ("measured" / "kept from the previous
+  pass"). Plan parameter `reuse_frame_maps: false` restores measuring on every pass. Expected saving: about
+  25–30 min on Legion when Orc moves the reference (S02E10 and S02E12 both needed it).
+- **EFM decode** (`stages/efm.py`):
+  - Captures decode several at a time (`_decode_all`): up to 5, and at most half the cores. Plan parameter
+    `parallel` sets the number. A `.efm.7z` that has to be unpacked keeps one at a time.
+  - A TBC this machine already checked in full against the Archive's MD5, unchanged since, is not read again.
+    The provenance records `md5_checked` (how and when) with `hash_scope` head/tail.
+  - Any other TBC is hashed alongside the decodes, one file at a time, and stops on cancel. Its decode is recorded
+    only after the check passes; a mismatch fails that capture as before. A passing full check is remembered.
+  - The JSON and EFM are still hashed in full every time (they are small, and the EFM hash also guards the
+    decode's input).
+  - Expected on Legion: 22 min → about 3–4 min, or about 13 min where the TBCs still need their check.
+- **What counts as checked** (`workspace/verified.py`, new): either the download's `download-manifest.csv`
+  (verified, same name, size and MD5, not modified since it was written; the rule the download step already uses
+  when it resumes), or `fstk-verified.json` in the same folder, which holds the exact size and modified time
+  (nanoseconds) at the time of the check.
+- **Hand-offs** (`workspace/media_transfer.bring`, `SharedTree.bring_media`): capture files with an Archive MD5
+  are MD5-hashed as the bytes arrive (a resumed download includes the part already here). A copy that differs is
+  removed ("what arrived differs from the Archive's MD5"). One that matches is recorded as checked "while it was
+  brought over". Before this, the middle of a brought capture was never compared with anything on the receiver.
+- **Processor and disk use of every tool** (`tools/process._Usage`): sampled every 30 s and written to the tool's
+  log every minute; the end of each run gets a summary line in the tool log and the app log ("usage of orc-cli:
+  processor 1180% of 1600% on average (peak 1550%), read 210.3 GiB (410 MB/s since start), wrote 41.0 GiB").
+  100% means one core. macOS gives no per-process disk figures, so those lines show the processor only.
+
+Not done: the five frame maps of a pass still run one after another inside Orc (a separate change, possibly
+upstream), and Orc's single-entry metadata cache (140 reloads per pass, about 3 min) is an upstream fix still to
+write.
+
+Validation still owed: a real two-pass episode with the kept maps should give the same `stack.alignment_map`,
+`stack.frames` and coverage as measuring them again. Re-running S02E12's stack reference (captures still present)
+and comparing with its recorded values would show it.
+
+Suite 977 passed, 1 skipped.

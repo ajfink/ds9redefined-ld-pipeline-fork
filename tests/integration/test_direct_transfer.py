@@ -300,3 +300,38 @@ def test_the_server_says_which_files_it_is_sending_while_it_sends_them(serving, 
     mt.bring_media(EP, progress=progress)
     assert any(s["name"] == "master.mkv" and s["what"] == "sending" and s["peer"] == "127.0.0.1" for s in seen)
     assert server.sending() == []                                # nothing left once done
+
+
+def test_captures_brought_over_are_checked_against_the_archive_md5(serving, monkeypatch):
+    """2026-12-03: a hand-off checked a capture's size and first/last 4 MiB only; its middle was never compared with
+    anything on the receiver. The Archive's MD5 is now computed as the bytes arrive, and a matching file is
+    remembered as checked so the EFM decode need not read it again."""
+    import copy
+    import hashlib
+
+    from fstk.workspace.verified import verified_before
+
+    pc, mac, folder, tree, server = serving
+    _apart(monkeypatch, mac)
+    tree.handoff(EP, to=SharedTree(mac).device, actor="a", send_media=True, via="direct")
+    mt = SharedTree(mac)
+    mt.adopt(EP, source=tree.device, actor="b")
+    store = ManifestStore(mac.episode_state_dir(EP) / "manifest")
+    sources = copy.deepcopy(store.load().doc["sources"])
+    wrong = None
+    for cap in sources["captures"]:
+        for rec in cap["files"].values():
+            rec["md5"] = hashlib.md5((folder / rec["name"]).read_bytes()).hexdigest()
+            if wrong is None and rec["name"].endswith(".tbc"):
+                wrong, rec["md5"] = rec["name"], "0" * 32            # the Archive says otherwise
+    with store.transaction(by="t", reason="Archive MD5s") as m:
+        m.set_sources(sources)
+    done = mt.bring_media(EP)
+    caps = {r["name"]: r for r in done["media"] if r.get("capture")}
+    assert caps[wrong]["status"] == "missing" and "differs from the Archive's MD5" in caps[wrong]["how"]
+    good = [r for n, r in caps.items() if n != wrong]
+    assert good and all(r["status"] == "present" and "against the Archive's MD5" in r["how"] for r in good)
+    home = mac.downloads_dir(EP)
+    md5s = {rec["name"]: rec["md5"] for cap in sources["captures"] for rec in cap["files"].values()}
+    assert all(verified_before(home / n, md5s[n]) for n in caps if n != wrong)
+    assert not (home / wrong).exists()

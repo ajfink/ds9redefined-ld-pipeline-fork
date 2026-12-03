@@ -784,8 +784,15 @@ class SharedTree:
 
             remote = Remote(machines.status_path(self.devices, str(source)).parent, device=str(source),
                             episode=episode, token=str(direct["token"]))
+        archive_md5 = {}
+        with contextlib.suppress(OSError, ValueError, FstkError):
+            m = ManifestStore(self._local_state(episode) / "manifest").load()
+            for cap in (m.doc.get("sources") or {}).get("captures") or []:
+                for kind, rec in (cap.get("files") or {}).items():
+                    if rec.get("md5"):
+                        archive_md5[f"capture:{cap.get('label')}:{kind}"] = str(rec["md5"])
         rows = mt.bring(rows, transfer=transfer, decode=self.pmap.decode_path, progress=progress, cancel=cancel,
-                        remote=remote)
+                        remote=remote, archive_md5=archive_md5)
         self._repoint(episode, rows)
         removed = mt.finish_transfer(transfer, rows)
         self._point_at_captures(episode, rows)

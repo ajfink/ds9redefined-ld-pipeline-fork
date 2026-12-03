@@ -20,7 +20,7 @@ LABELS = ["L1", "M1", "P1", "P6"]
 FRAMES = 1000
 
 
-def _orc_rewrites(project, order, frames):
+def _orc_rewrites(project, order, frames, maps=True):
     """What Orc's refresh writes back into the project: a measured range list on every frame map and the
     alignment map it measured (these captures lose nothing, so there are no PADs)."""
     import re
@@ -28,7 +28,7 @@ def _orc_rewrites(project, order, frames):
     text = Path(project).read_text(encoding="utf-8")
     out = []
     for block in re.split(r"(?m)^(?=    - id: )", text):
-        if re.search(r"(?m)^      stage: frame_map\s*$", block):
+        if maps and re.search(r"(?m)^      stage: frame_map\s*$", block):
             block = block.replace(
                 "      tool_refresh:\n        tool: field_mapping\n",
                 "      tool_refresh:\n        tool: field_mapping\n      parameters:\n        ranges:\n"
@@ -46,9 +46,13 @@ class FakeOrc:
     def __init__(self, preferred="P6", coverage=(10, 90, 900), flip_flop=False, render_frames=FRAMES):
         self.preferred, self.coverage, self.flip_flop, self.render_frames = preferred, coverage, flip_flop, render_frames
         self.refreshes = 0
+        self.only: list = []
+        self.projects: list[str] = []
 
-    def refresh(self, project, *, log_name="", cancel=None, on_progress=None):
+    def refresh(self, project, *, log_name="", cancel=None, on_progress=None, only=None):
         self.refreshes += 1
+        self.only.append(only)
+        self.projects.append(Path(project).read_text(encoding="utf-8"))
         order = project_source_labels(project)
         if on_progress is not None:                # Orc's own lines: one task per frame map, then the alignment
             from fstk.tools.orc import parse_refresh_progress
@@ -63,7 +67,8 @@ class FakeOrc:
                              "quality data... - Frame 48256 / 83115"):
                     on_progress(parse_refresh_progress(line))
             on_progress(parse_refresh_progress(f"[{tasks}/{tasks}] source_alignment on 'Align':  100% done"))
-        _orc_rewrites(project, order, sum(self.coverage))
+        # --only source_alignment leaves the frame maps as they are and writes the alignment map
+        _orc_rewrites(project, order, sum(self.coverage), maps=only is None)
         pref = order[1] if self.flip_flop else self.preferred
         stats = {"sourceCount": len(order), "suggestedReference": order.index(pref) + 1,
                  "referenceRunnerUp": 1 if order[0] != pref else 2, "stackSigma": 1.2, "bestSingleSigma": 2.0,
@@ -162,6 +167,65 @@ def test_reference_loop_converges_and_records_measurements(env):
     assert project_source_labels(project)[0] == "P6"
     report = json.loads((prof.root("reports", EP) / "stack-reference.json").read_text())
     assert [p["decision"]["suggested_label"] for p in report["passes"]] == ["P6", "P6"]
+
+
+def test_a_second_pass_keeps_the_frame_maps_and_only_aligns(env):
+    """2026-12-03: pass 2 re-measured all five frame maps (~25 min on Legion) though only the reference changed;
+    a capture's frame map does not depend on which capture is the reference."""
+    from fstk.tools.orc_project import frame_map_ranges
+
+    prof, ws, _ = env
+    orc = FakeOrc(preferred="P6")
+    state = run(env, [REF], "keep1", orc=orc)
+    assert state["steps"]["ref"]["status"] == "passed", state["steps"]["ref"]
+    assert orc.only == [None, ["source_alignment"]]
+    assert frame_map_ranges(orc.projects[0]) == {}                          # pass 1: Orc measures them
+    assert frame_map_ranges(orc.projects[1]) == {x: "0-999" for x in LABELS}  # pass 2: given, by capture
+    project = prof.root("stack", EP) / "stack-full-ds9-s01e20.orcprj"
+    assert frame_map_ranges(project.read_text()) == {x: "0-999" for x in LABELS}
+    assert project_source_labels(project)[0] == "P6"
+    report = json.loads((prof.root("reports", EP) / "stack-reference.json").read_text())
+    assert [p["frame_maps"] for p in report["passes"]] == ["measured", "kept from the previous pass"]
+
+
+def test_frame_maps_can_still_be_measured_again_on_every_pass(env):
+    orc = FakeOrc(preferred="P6")
+    ref = dict(REF, params={"reuse_frame_maps": False})
+    state = run(env, [ref], "keep2", orc=orc)
+    assert state["steps"]["ref"]["status"] == "passed" and orc.only == [None, None]
+
+
+def test_a_kept_frame_map_that_orc_changes_fails_the_step(env):
+    class Changes(FakeOrc):
+        def refresh(self, project, **kw):
+            res = super().refresh(project, **kw)
+            if kw.get("only"):
+                p = Path(project)
+                p.write_text(p.read_text().replace("value: 0-999", "value: 0-998", 1))
+            return res
+
+    state = run(env, [REF], "keep3", orc=Changes(preferred="P6"))
+    st = state["steps"]["ref"]
+    assert st["status"] == "failed" and any("frame maps kept from the previous pass changed" in i for i in st["issues"])
+
+
+def test_set_frame_map_replaces_or_adds_the_ranges():
+    from fstk.tools.orc_project import build_stack_project, bundled_template, frame_map_ranges
+
+    paths = {"A": Path("a.tbc"), "B": Path("b.tbc")}
+    text = build_stack_project(bundled_template(), ["B", "A"], paths, Path("m.mkv"), "x",
+                               frame_maps={"A": "0-10,PAD_1,11-20", "B": "0-20"})
+    assert frame_map_ranges(text) == {"A": "0-10,PAD_1,11-20", "B": "0-20"}
+    again = build_stack_project(bundled_template(), ["A", "B"], paths, Path("m.mkv"), "x",
+                                frame_maps={"A": "0-5", "B": "0-6"})
+    assert frame_map_ranges(again) == {"A": "0-5", "B": "0-6"} and again.count("ranges:") == 2
+    measured = (Path(__file__).parents[1] / "fixtures" / "orc" / "s01e20-stack-with-timecode-pads.orcprj").read_text()
+    labels = list(frame_map_ranges(measured))
+    over = build_stack_project(measured, labels, {x: Path(f"{x}.tbc") for x in labels}, Path("m.mkv"), "x",
+                               frame_maps={x: "0-7" for x in labels})        # a template that had ranges already
+    assert frame_map_ranges(over) == {x: "0-7" for x in labels} and over.count("ranges:") == len(labels)
+    with pytest.raises(Exception, match="frame maps given"):
+        build_stack_project(bundled_template(), ["A", "B"], paths, Path("m.mkv"), "x", frame_maps={"A": "0-5"})
 
 
 def test_unstable_recommendation_fails_without_writing(env):

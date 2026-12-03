@@ -361,3 +361,95 @@ def test_field_count_is_read_from_the_end_of_a_huge_capture_json_without_parsing
     monkeypatch.setattr(efm.json, "loads", lambda *a, **k: (_ for _ in ()).throw(AssertionError("parsed whole")))
     size, basis = efm.estimate_wav_bytes(path, "NTSC")
     assert basis.startswith("1234 fields")
+
+
+# ---- 2026-12-03: decodes several at a time; a TBC already checked against the Archive's MD5 is not read again
+class SlowOrc(FakeOrc):
+    """Records how many decodes run at once."""
+
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        import threading
+
+        self.lock, self.now, self.most = threading.Lock(), 0, 0
+
+    def decode_efm(self, project, orc_log, **kw):
+        import time
+
+        with self.lock:
+            self.now += 1
+            self.most = max(self.most, self.now)
+        time.sleep(0.3)
+        try:
+            return super().decode_efm(project, orc_log, **kw)
+        finally:
+            with self.lock:
+                self.now -= 1
+
+
+def _tbc_reads(monkeypatch):
+    """Which TBCs were hashed in full."""
+    import fstk.stages.efm as efm
+
+    seen, real = [], efm._hash_md5_sha256
+
+    def spy(path, on_chunk=None):
+        if path.name.endswith(".tbc"):
+            seen.append(path.name)
+        return real(path, on_chunk)
+
+    monkeypatch.setattr(efm, "_hash_md5_sha256", spy)
+    return seen
+
+
+def test_captures_decode_several_at_a_time(env):
+    orc = SlowOrc()
+    state = run(env, [dict(DECODE, params={"parallel": 3})], "par1", orc=orc)
+    assert state["steps"]["efm"]["status"] == "passed", state["steps"]["efm"]
+    assert orc.most == 3 and len(orc.calls) == 3
+
+
+def test_a_tbc_the_download_verified_is_not_read_again(env, monkeypatch):
+    import csv
+    import os
+    import time
+
+    prof, ws, _, dl = env
+    seen = _tbc_reads(monkeypatch)
+    caps = {c["label"]: c for c in ws.store.load().captures}
+    manifest = dl / "download-manifest.csv"
+    with manifest.open("w", newline="", encoding="utf-8") as fh:
+        w = csv.DictWriter(fh, fieldnames=["Name", "Bytes", "MD5", "ArchiveId", "Status"])
+        w.writeheader()
+        for c in caps.values():
+            f = c["files"]["tbc"]
+            w.writerow({"Name": f["name"], "Bytes": f["bytes"], "MD5": f["md5"], "ArchiveId": "x", "Status": "verified"})
+    later = time.time() + 5
+    os.utime(manifest, (later, later))
+    tbc_l1 = dl / caps["L1"]["files"]["tbc"]["name"]
+    os.utime(tbc_l1, (later + 5, later + 5))                # L1 changed after the download checked it
+    state = run(env, [DECODE], "skip1", orc=FakeOrc())
+    assert state["steps"]["efm"]["status"] == "passed", state["steps"]["efm"]
+    assert seen == [tbc_l1.name]                             # only the changed one is read
+    prov = {p: json.loads(p.read_text()) for p in prof.root("reports", EP).glob("efm-provenance-*.json")}
+    by = {v["capture"]: v["sources"]["tbc"] for v in prov.values()}
+    assert by["P1"]["md5_checked"] == "MD5 checked by the download, unchanged since"
+    assert by["P1"]["md5_matches_archive"] is True and by["L1"]["hash_scope"] == "full"
+
+
+def test_a_tbc_checked_once_is_remembered_and_one_that_differs_fails_its_capture(env, monkeypatch):
+    prof, ws, _, dl = env
+    seen = _tbc_reads(monkeypatch)
+    assert run(env, [DECODE], "rem1", orc=FakeOrc())["steps"]["efm"]["status"] == "passed"
+    assert len(seen) == 3                                    # nothing known yet: all three checked
+    record = json.loads((dl / "fstk-verified.json").read_text())
+    assert {c["files"]["tbc"]["name"] for c in ws.store.load().captures} <= set(record["files"])
+    seen.clear()
+    state = run(env, [dict(DECODE, params={"redecode": True})], "rem2", orc=FakeOrc())
+    assert state["steps"]["efm"]["status"] == "passed" and seen == []      # remembered: not read again
+    p1 = dl / f"DS9-S01E20-{TITLE}-P1.tbc"
+    p1.write_bytes(b"X" * p1.stat().st_size)                 # same size, different bytes, new modified time
+    state = run(env, [dict(DECODE, params={"redecode": True})], "rem3", orc=FakeOrc())
+    assert seen == [p1.name]
+    failures = ws.store.load().get("audio.efm_decode_failures") or {}
+    assert "MD5 differs from the Archive metadata" in failures["P1"]["reason"]

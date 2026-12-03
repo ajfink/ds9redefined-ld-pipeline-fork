@@ -29,7 +29,7 @@ from collections import deque
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import IO
+from typing import IO, Any
 
 from fstk.core.errors import ToolError
 from fstk.core.timeutil import utc_now_iso
@@ -331,6 +331,93 @@ def run(args: Sequence[str | os.PathLike], *, log_path: Path | None = None, cwd:
     return res
 
 
+#: seconds between samples of a running tool's processor and disk use; samples go to its log every minute
+USAGE_EVERY_S = 30.0
+
+
+class _Usage:
+    """What a running tool uses: processor (all its processes, summed: 100 % = one core) and bytes read and written
+    (where the system reports them; not on macOS). Written to the tool's log while it runs and summed up at the end,
+    so a slow step shows whether the processor or the disk held it back (2026-12-03: the stack render ran at
+    8, 16.5 and 31 frames a second on three machines, and nothing said why)."""
+
+    def __init__(self, procs: list, every: float | None = None):
+        every = USAGE_EVERY_S if every is None else every
+        self.every, self.started, self.next = every, time.monotonic(), time.monotonic() + every
+        self.tracked: dict[int, Any] = {}
+        self.cpu: list[float] = []
+        self.io0: tuple[int, int] | None = None
+        self.io_last: tuple[int, int] | None = None
+        self.last_line = 0.0
+        try:
+            import psutil
+
+            self.psutil = psutil
+            self.cores = psutil.cpu_count() or 1
+            for p in procs:
+                self._track(p.pid)
+            self.io0 = self._io()
+        except Exception:                   # usage is evidence only: never a reason for a tool run to fail
+            self.psutil = None
+
+    def _track(self, pid: int) -> None:
+        if pid in self.tracked:
+            return
+        with contextlib.suppress(Exception):
+            proc = self.psutil.Process(pid)
+            proc.cpu_percent(None)          # primes the counter: the next call reports the time since
+            self.tracked[pid] = proc
+
+    def _io(self) -> tuple[int, int] | None:
+        read = written = 0
+        seen = False
+        for proc in list(self.tracked.values()):
+            with contextlib.suppress(Exception):
+                io = proc.io_counters()
+                read, written, seen = read + io.read_bytes, written + io.write_bytes, True
+        return (read, written) if seen else None
+
+    def maybe_sample(self, log: _Log) -> None:
+        now = time.monotonic()
+        if self.psutil is None or now < self.next:
+            return
+        self.next = now + self.every
+        with contextlib.suppress(Exception):
+            for proc in list(self.tracked.values()):
+                with contextlib.suppress(Exception):
+                    for child in proc.children(recursive=True):
+                        self._track(child.pid)
+            total = 0.0
+            for pid, proc in list(self.tracked.items()):
+                try:
+                    total += proc.cpu_percent(None)
+                except Exception:
+                    self.tracked.pop(pid, None)
+            self.cpu.append(total)
+            io = self._io()
+            if io is not None:
+                self.io_last = io
+            if now - self.last_line >= 60:
+                self.last_line = now
+                log.write(f"[{utc_now_iso()}] [usage] {self._text(now, latest=True)}\n")
+
+    def _text(self, now: float, *, latest: bool = False) -> str:
+        cpu = self.cpu[-1] if latest else (sum(self.cpu) / len(self.cpu))
+        text = f"processor {cpu:.0f}% of {self.cores * 100}%" + ("" if latest else f" on average (peak {max(self.cpu):.0f}%)")
+        if self.io0 is not None and self.io_last is not None:
+            secs = max(now - self.started, 1e-6)
+            read, written = (self.io_last[0] - self.io0[0]), (self.io_last[1] - self.io0[1])
+            text += (f", read {read / 2**30:.1f} GiB ({read / secs / 2**20:.0f} MB/s since start), "
+                     f"wrote {written / 2**30:.1f} GiB")
+        return text
+
+    def summary(self) -> str:
+        """One line for the end of the run ("" when nothing was measured)."""
+        if self.psutil is None or not self.cpu:
+            return ""
+        return self._text(time.monotonic())
+
+
 def run_pipeline(commands: Sequence[Sequence[str | os.PathLike]], *, log_path: Path | None = None,
                  cwd: Path | None = None, env: Mapping[str, str] | None = None,
                  capture_stdout: bool = False, stdout_path: Path | None = None,
@@ -391,7 +478,9 @@ def run_pipeline(commands: Sequence[Sequence[str | os.PathLike]], *, log_path: P
                 procs[0].stdin.close()
         cancelled = timed_out = False
         paused_before = PAUSE.paused_total
+        usage = _Usage(procs)
         while any(p.poll() is None for p in procs):
+            usage.maybe_sample(log)
             if cancel is not None and cancel.is_set():
                 cancelled = True
             elif (timeout is not None and not PAUSE.is_paused
@@ -418,6 +507,10 @@ def run_pipeline(commands: Sequence[Sequence[str | os.PathLike]], *, log_path: P
                 " (cancelled)" if cancelled else "", " (timed out)" if timed_out else "")
         log.write(f"[{utc_now_iso()}] EXIT: {[p.returncode for p in procs]} after {duration:.1f}s"
                   f"{' (cancelled)' if cancelled else ''}{' (timed out)' if timed_out else ''}\n")
+        used = usage.summary()
+        if used:
+            log.write(f"[{utc_now_iso()}] [usage] {used}\n")
+            LOG.info("usage of %s: %s", " | ".join(names), used)
         return ProcessResult(argv[-1] if len(argv) == 1 else argv[0], rc, duration,
                              b"".join(sink) if sink is not None else None, list(tail), log_path,
                              cancelled, timed_out, stage_results if len(procs) > 1 else [])

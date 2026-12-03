@@ -85,6 +85,37 @@ def clear_alignment(block: list[str]) -> None:
     raise PipelineError("source_align template has no alignment-map value")
 
 
+def frame_map_ranges(text: str) -> dict[str, str]:
+    """Capture label → the measured ``ranges`` of its "Frame Map <label>" node in a refreshed project (only the
+    nodes that have one)."""
+    _head, blocks, _tail = split_nodes(text)
+    out = {}
+    for block in blocks.values():
+        joined = "\n".join(block)
+        if not re.search(r"(?m)^      stage: frame_map\s*$", joined):
+            continue
+        label = re.search(r"(?m)^      user_label: Frame Map (.+?)\s*$", joined)
+        value = re.search(r"(?m)^        ranges:\s*\n\s+type: string\s*\n\s+value: *(\S.*?)\s*$", joined)
+        if label and value:
+            out[label.group(1)] = value.group(1)
+    return out
+
+
+def set_frame_map(block: list[str], value: str) -> None:
+    """Give a frame_map node the measured ``ranges`` (replacing any there, or adding the parameter)."""
+    for i, line in enumerate(block):
+        if re.match(r"^\s+ranges:\s*$", line):
+            for j in range(i + 1, min(i + 3, len(block))):
+                m = re.match(r"^(\s+value:)", block[j])
+                if m:
+                    block[j] = f"{m.group(1)} {value}"
+                    return
+    if not any(re.match(r"^      parameters:\s*$", line) for line in block):
+        block.append("      parameters:")
+    at = next(i for i, line in enumerate(block) if re.match(r"^      parameters:\s*$", line)) + 1
+    block[at:at] = ["        ranges:", "          type: string", f"          value: {value}"]
+
+
 LOSSLESS_SINK_FORMAT = "mkv-ffv1"
 
 
@@ -147,12 +178,16 @@ def find_capture_file(folder: Path, label: str) -> Path:
     return path
 
 def build_stack_project(template_text: str, ordered: list[str], capture_paths: dict[str, Path],
-                        master_out: Path, name: str) -> str:
+                        master_out: Path, name: str, *, frame_maps: dict[str, str] | None = None) -> str:
     """Generate an Orc weighted-stack project (v38 ``build_stack_project.main`` body, made pure).
 
     ``ordered`` is the Orc input order with the reference first. Frame maps and the
     source alignment are cleared: Orc's refresh measures them; this never invents offsets.
+    ``frame_maps`` (label → ranges, every label): frame maps Orc measured for these same captures in an earlier
+    refresh, kept instead; a capture's map depends on that capture alone, not on which one is the reference.
     """
+    if frame_maps is not None and set(frame_maps) != set(ordered):
+        raise PipelineError(f"frame maps given for {sorted(frame_maps)}, not for the captures {sorted(ordered)}")
     if len(ordered) < MIN_STACK_CAPTURES:
         raise PipelineError(f"weighted stack needs at least {MIN_STACK_CAPTURES} captures; found {len(ordered)}")
     if len(set(ordered)) != len(ordered):
@@ -183,6 +218,8 @@ def build_stack_project(template_text: str, ordered: list[str], capture_paths: d
                                  else map_prototype, map_id)
         set_label(fmap, f"Frame Map {label}")
         clear_frame_map(fmap)
+        if frame_maps is not None:
+            set_frame_map(fmap, frame_maps[label])
         nodes.extend((src, fmap))
         edges.extend(((source_id, map_id), (map_id, 2 * len(ordered) + 1)))
 

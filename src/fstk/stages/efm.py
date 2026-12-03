@@ -112,17 +112,37 @@ def _hash_md5_sha256(path: Path, on_chunk=None) -> tuple[str, str]:
     return md5.hexdigest(), sha.hexdigest()
 
 
-def _verify_source(path: Path, spec: dict, role: str, *, full_hash: bool) -> dict:
-    """Size against the inventory; MD5 against Archive metadata when known."""
+def _verify_source(path: Path, spec: dict, role: str, *, full_hash: bool, trust_earlier: bool = False,
+                   cancel=None) -> dict:
+    """Size against the inventory; MD5 against Archive metadata when known. ``trust_earlier``: a file this machine
+    already checked in full against that MD5 and that has not changed since (``workspace.verified``) is not read
+    again; the record says how it was checked."""
     size = path.stat().st_size
     if spec.get("bytes") is not None and size != spec["bytes"]:
         raise ArtifactError(f"{role} size {size} differs from the inventory ({spec['bytes']}): {path}")
     rec: dict[str, Any] = {"name": path.name, "size_bytes": size}
     want_md5 = str(spec.get("md5") or "").lower()
+    if trust_earlier and want_md5:
+        from fstk.workspace.verified import verified_before
+
+        how = verified_before(path, want_md5)
+        if how:
+            digest, scope = head_tail_sha256(path)
+            rec.update(md5=want_md5, sha256=digest, hash_scope=scope, md5_matches_archive=True, md5_checked=how)
+            return rec
     if full_hash or want_md5:
-        md5, sha = _hash_md5_sha256(path)
+        def stop(_done: int) -> None:
+            if cancel is not None and cancel.is_set():
+                raise WorkflowError("cancelled by operator")
+
+        md5, sha = _hash_md5_sha256(path, on_chunk=stop)
         if want_md5 and md5 != want_md5:
             raise ArtifactError(f"{role} MD5 differs from the Archive metadata: {path}")
+        if want_md5:
+            from fstk.workspace.verified import record_verified
+
+            with contextlib.suppress(OSError):        # remembered so the next step need not read it again
+                record_verified(path, want_md5, "by the EFM decode")
         rec.update(md5=md5, sha256=sha, hash_scope="full", md5_matches_archive=bool(want_md5))
     else:
         digest, scope = head_tail_sha256(path)
@@ -261,6 +281,17 @@ def _record_still_valid(ctx, record: dict) -> tuple[bool, str, dict | None]:
         return False, f"provenance entry unreadable: {exc}", None
 
 
+def _wait(future, ctx) -> dict:
+    """The result of a background TBC check, waiting for it while watching for a cancel."""
+    import concurrent.futures as cf
+
+    while True:
+        try:
+            return future.result(timeout=1.0)
+        except cf.TimeoutError:
+            ctx.check_cancel()
+
+
 def _rel(path: Path, root: Path) -> str:
     return path.resolve().relative_to(root.resolve()).as_posix()
 
@@ -354,7 +385,10 @@ class EfmDecode(Stage):
                               "formats_from": formats_from, "audio_dir": str(audio_dir)})
 
     # -- one capture
-    def _decode_one(self, ctx, plan, item: dict, position: tuple[int, int] = (1, 1)) -> dict:
+    def _decode_one(self, ctx, plan, item: dict, position: tuple[int, int] = (1, 1), *, tbc_check=None,
+                    progress_to=None) -> dict:
+        """``tbc_check()``: the TBC's verification record (it may still be hashing alongside the decodes; waited for
+        before the decode is recorded). ``progress_to(fraction, message)``: progress of this capture alone."""
         label = item["label"]
         number, count = position
         tag = f"{number} of {count}" if count > 1 else ""
@@ -367,8 +401,11 @@ class EfmDecode(Stage):
             if p.exists() or p.is_symlink():
                 raise ArtifactError(f"refusing to overwrite existing EFM decode artifact: {p}")
         specs = item["specs"]
-        ctx.report((number - 1) / count, f"{lead}{label}: verifying sources")
-        src_tbc = _verify_source(tbc, specs["tbc"], f"{label} TBC", full_hash=False)
+        say = progress_to or (lambda frac, msg: ctx.report(None if frac is None else (number - 1 + frac) / count, msg))
+        say(0.0, f"{lead}{label}: verifying sources")
+        if tbc_check is None:
+            src_tbc = _verify_source(tbc, specs["tbc"], f"{label} TBC", full_hash=False)
+            tbc_check = lambda: src_tbc  # noqa: E731
         src_json = _verify_source(meta, specs["json"], f"{label} TBC JSON", full_hash=True)
         src_efm = _verify_source(efm, specs["efm"], f"{label} EFM", full_hash=True)
 
@@ -383,7 +420,7 @@ class EfmDecode(Stage):
             if free < size + reserve:
                 raise GateError(f"not enough work space to unpack {efm.name}: need {size / GIB:.2f} GiB plus "
                                 f"{reserve / GIB:.1f} GiB reserve, free {free / GIB:.2f} GiB")
-            ctx.report((number - 1) / count, f"{lead}{label}: extracting {member}")
+            say(0.0, f"{lead}{label}: extracting {member}")
             zipper.extract_member(efm, member, size, target)
             decode_input, decoded_root = target, "work"
         input_sha = (src_efm["sha256"] if decode_input == efm else sha256_file(decode_input))
@@ -397,11 +434,11 @@ class EfmDecode(Stage):
             stream.write(text)
         wav.parent.mkdir(parents=True, exist_ok=True)
         orc_log.parent.mkdir(parents=True, exist_ok=True)
-        ctx.report((number - 1) / count, f"{lead}{label}: Orc EFMSink decode")
+        say(0.0, f"{lead}{label}: Orc EFMSink decode")
         from fstk.tools.progress_lines import LineProgress
 
         res = ctx.tool("orc").decode_efm(project, orc_log, log_name=f"orc-efm-{label}", cancel=ctx.cancel,
-                                         on_line=LineProgress(ctx.report, base=(number - 1) / count, span=1 / count,
+                                         on_line=LineProgress(say, base=0.0, span=1.0,
                                                               label=f"{lead}{label}: Orc EFM decode"))
         ctx.check_cancel()
 
@@ -415,6 +452,8 @@ class EfmDecode(Stage):
             raise ArtifactError(f"{label}: raw EFM input changed during the decode")
         report_text = decode_text(report.read_bytes())
         quality = parse_efm_report(report_text)
+        say(1.0, f"{lead}{label}: decoded; waiting for the TBC check")
+        src_tbc = tbc_check()                      # raises when the TBC does not match the Archive's MD5
         audio_root = ctx.root("audio")
         prov = {
             "schema": PROVENANCE_SCHEMA, "status": "VERIFIED", "episode": str(ctx.episode), "capture": label,
@@ -444,6 +483,82 @@ class EfmDecode(Stage):
                 "report_sha256": sha256_file(prov_path), "wav_sha256": prov["wav"]["sha256"],
                 "verified_utc": prov["created_utc"], "run": plan.data["run"]}
 
+    def _decode_all(self, ctx, plan, todo: list[dict], kept: int, count: int) -> dict:
+        """Decode the captures several at a time; label → its record entry, or the exception it failed with.
+
+        Each Orc EFM decode is one process of about two threads and takes under two minutes; one after another they
+        left most of the machine idle (2026-12-03, Legion: 5 × 105 s). A TBC this machine has not already checked
+        against the Archive's MD5 is hashed meanwhile, one file at a time (several large reads at once slow a hard
+        disk down), and its decode is recorded only once that check has passed. A ``.efm.7z`` that has to be
+        unpacked keeps the old one-at-a-time order, as its disk-space check counts on nothing else writing."""
+        import concurrent.futures as cf
+        import threading
+
+        if not todo:
+            return {}
+        progress = _load_progress(ctx)
+        lock = threading.Lock()
+        parts: dict[str, float] = {it["label"]: 0.0 for it in todo}
+
+        def reporter(label: str):
+            def say(frac, msg):
+                with lock:
+                    if frac is not None:
+                        parts[label] = max(parts[label], min(1.0, frac))
+                    done = (kept + sum(parts.values())) / max(1, count)
+                ctx.report(done, msg)
+            return say
+
+        hasher = cf.ThreadPoolExecutor(max_workers=1, thread_name_prefix="efm-tbc-md5")
+        checks, how = {}, {}
+        from fstk.workspace.verified import verified_before
+
+        for it in todo:
+            spec, path, label = it["specs"]["tbc"], Path(it["tbc"]), it["label"]
+            if not spec.get("md5") or verified_before(path, str(spec["md5"])):
+                rec = _verify_source(path, spec, f"{label} TBC", full_hash=False, trust_earlier=True)
+                checks[label] = (lambda r=rec: r)
+                how[label] = rec.get("md5_checked") or "no Archive MD5: head/tail only"
+            else:
+                fut = hasher.submit(_verify_source, path, spec, f"{label} TBC", full_hash=False, cancel=ctx.cancel)
+                checks[label] = (lambda f=fut: _wait(f, ctx))
+                how[label] = "MD5 being checked alongside the decodes"
+        width = 1 if any(it.get("extract_to") for it in todo) else \
+            int(plan.params.get("parallel") or min(len(todo), 5, max(1, (os.cpu_count() or 2) // 2)))
+        results: dict[str, Any] = {}
+
+        def one(n: int, it: dict):
+            ctx.check_cancel()
+            label = it["label"]
+            try:
+                entry = self._decode_one(ctx, plan, it, (kept + n + 1, count), tbc_check=checks[label],
+                                         progress_to=reporter(label))
+            except (ArtifactError, GateError, ToolError) as exc:
+                _discard_partial(it)
+                if ctx.cancel.is_set():       # stopped by the operator or a closing app: not a failed capture
+                    raise WorkflowError("cancelled by operator") from exc
+                return label, exc
+            except BaseException:
+                _discard_partial(it)
+                raise
+            with lock:
+                progress[label] = entry
+                _save_progress(ctx, progress)  # kept even if the run is stopped before the step commits
+            return label, entry
+
+        LOG.info("efm-decode: %d capture(s), %d at a time; TBCs: %s", len(todo), width,
+                 "; ".join(f"{k}: {v}" for k, v in how.items()))
+        pool = cf.ThreadPoolExecutor(max_workers=width, thread_name_prefix="efm-decode")
+        try:
+            futures = [pool.submit(one, n, it) for n, it in enumerate(todo)]
+            for f in cf.as_completed(futures):
+                label, got = f.result()
+                results[label] = got
+        finally:
+            pool.shutdown(wait=True, cancel_futures=True)
+            hasher.shutdown(wait=True, cancel_futures=True)
+        return results
+
     def run(self, ctx, plan):
         """Decode every capture; one failure does not stop the others (owner: best-quality outcome —
         every successful decode is a candidate). Failures are recorded and excluded from the
@@ -456,7 +571,6 @@ class EfmDecode(Stage):
         merged = {k: list(v) for k, v in (ctx.manifest.get("audio.efm_provenance") or {}).items()}
         failures = dict(ctx.manifest.get("audio.efm_decode_failures") or {})
         added, failed = {}, {}
-        progress = _load_progress(ctx)
         for label, entry in (plan.data.get("adopted") or {}).items():
             merged.setdefault(label, []).append(entry)
             added[label] = entry
@@ -466,33 +580,25 @@ class EfmDecode(Stage):
         if kept and todo:
             ctx.resume_from(kept / count, f"kept {kept} finished decode(s) from the interrupted run "
                                           f"({', '.join(sorted(plan.data['adopted']))}); {len(todo)} to go")
-        for n, item in enumerate(todo):
-            ctx.check_cancel()
-            ctx.report((kept + n) / max(1, count), f"[{kept + n + 1} of {count}] {item['label']}: starting")
-            try:
-                entry = self._decode_one(ctx, plan, item, (kept + n + 1, count))
-            except (ArtifactError, GateError, ToolError) as exc:
-                if ctx.cancel.is_set():       # stopped by the operator or a closing app: not a failed capture
-                    _discard_partial(item)
-                    raise WorkflowError("cancelled by operator") from exc
-                _discard_partial(item)
-                failed[item["label"]] = {"run": plan.data["run"], "reason": str(exc)[:2000],
-                                         "efm_bytes": item["specs"]["efm"].get("bytes"), "utc": utc_now_iso()}
+        results = self._decode_all(ctx, plan, todo, kept, count)
+        for item in todo:
+            label = item["label"]
+            got = results.get(label)
+            if isinstance(got, BaseException):
+                failed[label] = {"run": plan.data["run"], "reason": str(got)[:2000],
+                                 "efm_bytes": item["specs"]["efm"].get("bytes"), "utc": utc_now_iso()}
                 prov = Path(item["provenance"])
                 if not prov.exists():
                     atomic_write_json(prov, {"schema": PROVENANCE_SCHEMA, "status": "FAILED", "episode": str(ctx.episode),
-                                             "capture": item["label"], "run": plan.data["run"],
-                                             "created_utc": utc_now_iso(), "reason": str(exc),
+                                             "capture": label, "run": plan.data["run"],
+                                             "created_utc": utc_now_iso(), "reason": str(got),
                                              "orc_version": plan.data.get("orc_version", "unknown")})
                 continue
-            except BaseException:
-                _discard_partial(item)
-                raise
-            progress[item["label"]] = entry
-            _save_progress(ctx, progress)       # kept even if the run is stopped before the step commits
-            merged.setdefault(item["label"], []).append(entry)
-            added[item["label"]] = entry
-            failures.pop(item["label"], None)
+            if got is None:
+                continue
+            merged.setdefault(label, []).append(got)
+            added[label] = got
+            failures.pop(label, None)
         if todo and not added:
             raise ArtifactError("no capture decoded: " + "; ".join(f"{k}: {v['reason'][:300]}" for k, v in failed.items()))
         failures.update(failed)

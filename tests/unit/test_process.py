@@ -85,3 +85,19 @@ def test_stdin_bytes_and_redaction(tmp_path):
     res = run(py("import sys; d=sys.stdin.read(); sys.stderr.write(d)"), stdin_bytes=b"/secret/path\n",
               log_path=log, redact=lambda t: t.replace("/secret", "<root>"))
     assert res.exited_cleanly and "<root>/path" in log.read_text() and "/secret" not in log.read_text()
+
+
+def test_a_running_tool_s_processor_and_disk_use_is_written_to_its_log(tmp_path, monkeypatch):
+    """2026-12-03: the stack render ran at 8, 16.5 and 31 fps on three machines and nothing said whether the
+    processor or the disk held it back."""
+    import sys
+
+    from fstk.tools import process
+
+    monkeypatch.setattr(process, "USAGE_EVERY_S", 0.2)
+    log = tmp_path / "tool.log"
+    script = "import time\nt=time.time()\nwhile time.time()-t<1.5: sum(range(10000))\n"
+    res = process.run([sys.executable, "-c", script], log_path=log)
+    assert res.returncode == 0
+    lines = [ln for ln in log.read_text().splitlines() if "[usage]" in ln]
+    assert lines and "processor" in lines[-1] and "on average (peak" in lines[-1]

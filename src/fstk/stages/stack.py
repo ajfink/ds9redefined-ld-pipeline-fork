@@ -32,6 +32,7 @@ from fstk.tools.orc_project import (
     build_stack_project,
     bundled_template,
     find_capture_file,
+    frame_map_ranges,
     lossless_render_project,
     strip_timecode_pads,
 )
@@ -174,14 +175,21 @@ class StackReference(Stage):
         decision = None
         final_project_text = None
         expected = 1 if recorded in labels else 2
+        maps: dict[str, str] | None = None      # frame maps measured by the previous pass, kept for the next
+        reuse = plan.params.get("reuse_frame_maps", True) is not False
         for n in range(1, MAX_REFERENCE_PASSES + 1):
             ctx.check_cancel()
             order = [first, *[c for c in labels if c != first]]
             where = sorted(labels).index(first) + 1 if first in labels else 0
             lo, hi = _pass_span(n, expected)
-            ctx.report(lo, f"[capture {where} of {len(labels)}] refresh pass {n}: reference candidate {first}")
+            kept = maps if reuse and maps is not None and set(maps) == set(labels) else None
+            ctx.report(lo, f"[capture {where} of {len(labels)}] refresh pass {n}: reference candidate {first}"
+                       + (" (frame maps kept from the previous pass; aligning only)" if kept else ""))
+            # A capture's frame map depends on that capture alone, not on which one is the reference: a second pass
+            # with another reference keeps them and runs only the source alignment (2026-12-03: pass 2 spent
+            # about 25 min re-measuring five unchanged frame maps; the alignment itself takes seconds).
             text = build_stack_project(template, order, paths, Path(plan.data["master"]),
-                                       f"{ctx.episode.code} weighted stack (pass {n})")
+                                       f"{ctx.episode.code} weighted stack (pass {n})", frame_maps=kept)
             project = scratch / f"pass{n}.orcprj"
             refreshed_project = scratch / f"pass{n}.refreshed.orcprj"
             key = _text_sha(text, paths)
@@ -196,18 +204,24 @@ class StackReference(Stage):
             else:
                 atomic_write_bytes(project, text.encode("utf-8"))
                 refreshed = orc.refresh(project, log_name=f"orc-refresh-pass{n}", cancel=ctx.cancel,
-                                        on_progress=_pass_progress(ctx, n, first, expected))
+                                        on_progress=_pass_progress(ctx, n, first, expected),
+                                        only=["source_alignment"] if kept else None)
                 decision = source_alignment_decision(refreshed.report, order)
                 exit_code = refreshed.process.returncode
                 # Orc rewrites the project with the measured frame maps and alignment map; that text is what the
                 # next steps need, and it cannot be rebuilt from the template (CP84: an empty alignmentMap made
                 # Orc reject the saved project). Keep it beside the cached decision so a reuse gets it too.
                 refreshed_text = project.read_text(encoding="utf-8")
+                if kept and frame_map_ranges(refreshed_text) != kept:
+                    raise ArtifactError(f"refresh pass {n}: the frame maps kept from the previous pass changed "
+                                        "while only the source alignment ran")
                 atomic_write_bytes(refreshed_project, refreshed_text.encode("utf-8"))
                 atomic_write_json(scratch / f"pass{n}.result.json",
                                   {"order": order, "project_sha256": key, "orc_exit": exit_code,
                                    "decision": decision})
-            passes.append({"pass": n, "order": order, "orc_exit": exit_code, "decision": decision})
+            passes.append({"pass": n, "order": order, "orc_exit": exit_code, "decision": decision,
+                           "frame_maps": "kept from the previous pass" if kept else "measured"})
+            maps = frame_map_ranges(refreshed_text)
             if decision["suggested_label"] == first:
                 final_project_text = refreshed_text
                 break

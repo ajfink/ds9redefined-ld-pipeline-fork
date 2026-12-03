@@ -311,9 +311,10 @@ class Orc:
         return {"version": self.version(), "exe": exe.name, "exe_sha256": digest}
 
     def refresh(self, project: Path, *, log_name: str = "orc-refresh", cancel=None,
-                on_progress=None) -> RefreshResult:
+                on_progress=None, only: list[str] | None = None) -> RefreshResult:
         """Refresh analysis/maps only (never ``--process``); parse the JSON from mixed output. ``on_progress``
-        gets each of Orc's task progress lines parsed (``RefreshProgress``)."""
+        gets each of Orc's task progress lines parsed (``RefreshProgress``). ``only``: run just the stages these
+        refresh tools serve (``--only``), e.g. ``["source_alignment"]`` when the frame maps are already set."""
         texts: list[str] = []
 
         def line_seen(stream: str, line: str) -> None:
@@ -325,7 +326,8 @@ class Orc:
                 if step is not None:
                     on_progress(step)
 
-        res = process.run([self.exe, "tools", "refresh", str(project), "--json"], capture_stdout=True,
+        cmd = [self.exe, "tools", "refresh", str(project), "--json"] + (["--only", ",".join(only)] if only else [])
+        res = process.run(cmd, capture_stdout=True,
                           log_path=self._log(log_name), cancel=cancel, on_line=line_seen)
         stdout = (res.stdout or b"").decode("utf-8", errors="replace")
         report = parse_refresh_report([stdout, "\n".join(texts)])

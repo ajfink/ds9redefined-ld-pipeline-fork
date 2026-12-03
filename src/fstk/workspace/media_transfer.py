@@ -252,12 +252,28 @@ def staged_name(row: dict) -> str:
 
 
 # ------------------------------------------------------------------------ receiver
+class _Feed:
+    """One ``update`` for several hash objects (None ones skipped)."""
+
+    def __init__(self, *digests):
+        self.digests = [d for d in digests if d is not None]
+
+    def update(self, block: bytes) -> None:
+        for d in self.digests:
+            d.update(block)
+
+
 def bring(rows: list[dict], *, transfer: Path | None, decode: Callable[[str], str | None],
-          progress: Progress | None = None, cancel=None, remote=None) -> list[dict]:
+          progress: Progress | None = None, cancel=None, remote=None,
+          archive_md5: dict[str, str] | None = None) -> list[dict]:
     """Bring each row whose ``status`` is missing to its ``local_path``: from the transfer folder when it is
     complete, else directly from a reachable volume path, else from the sending app over the network (``remote``,
     a ``direct.Remote``). Every copy is verified against the row; a file that does not verify is removed again.
+    ``archive_md5`` (artifact key → the Archive's MD5, for capture files): every byte is also hashed with MD5 as it
+    arrives, a copy that differs is removed, and one that matches is remembered as checked
+    (``workspace.verified``), so later steps need not read 75 GB again (2026-12-03).
     Returns the rows with ``status`` and ``how`` updated."""
+    archive_md5 = {k: v.lower() for k, v in (archive_md5 or {}).items() if v}
     staged, sender_full = {}, {}
     if transfer is not None and (transfer / COMPLETE).is_file():
         with contextlib.suppress(Exception):
@@ -303,16 +319,21 @@ def bring(rows: list[dict], *, transfer: Path | None, decode: Callable[[str], st
                         if transfer is not None and not staged else "no copy this machine can reach")
             continue
         digest = hashlib.sha256() if every_byte(r) else None
+        want_md5 = archive_md5.get(r["artifact"])
+        md5 = hashlib.md5() if want_md5 else None
+        feed = _Feed(digest, md5) if (digest is not None or md5 is not None) else None
         copied = False
         try:
             if src is not None:
-                done += _copy(src, dst, progress=progress, done=done, total=total, cancel=cancel, digest=digest)
+                done += _copy(src, dst, progress=progress, done=done, total=total, cancel=cancel, digest=feed)
             else:
                 how = f"directly from {remote.device} over the network"
                 done += _fetch(remote, r["artifact"], dst, progress=progress, done=done, total=total, cancel=cancel,
-                               digest=digest, expected=int(r["bytes"]) if r.get("bytes") else None)
+                               digest=feed, expected=int(r["bytes"]) if r.get("bytes") else None)
             copied = True
             why = verify(dst, r)
+            if not why and md5 is not None and md5.hexdigest() != want_md5:
+                why = "what arrived differs from the Archive's MD5"
             if not why and digest is not None:
                 if progress:
                     progress(done, total, f"{dst.name} (checking every byte)")
@@ -331,7 +352,14 @@ def bring(rows: list[dict], *, transfer: Path | None, decode: Callable[[str], st
                 dst.unlink()
             r["how"] = f"copied but {why}; removed again"
         else:
-            r["status"], r["how"] = "present", how + (" (every byte checked)" if digest is not None else "") + aside
+            checked = " (every byte checked)" if digest is not None else ""
+            if md5 is not None:
+                from .verified import record_verified
+
+                with contextlib.suppress(OSError):
+                    record_verified(dst, want_md5, "while it was brought over")
+                checked = " (every byte checked against the Archive's MD5)"
+            r["status"], r["how"] = "present", how + checked + aside
     out += [dict(x) for x in rows[len(out):]]
     return out
 
