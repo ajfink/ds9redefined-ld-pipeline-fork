@@ -219,3 +219,14 @@ def test_stage_no_dvd_route_uses_the_dvd_opening_pack(tmp_path, monkeypatch):
     assert master_of(m.get("video.head_trim")) >= 1398 > master_of(m.get("video.head_trim") - 1)   # two black frames before
     report = next((tmp_path / "d").rglob("video-trim-*.json")).read_text(encoding="utf-8")
     assert "DVD opening pack DS9 S01E20: LD frame 1400 matches DVD frame 50" in report
+
+
+def test_the_tail_probe_reaches_past_a_long_ld_only_tail():
+    """Part I of a story the DVD has as one feature may end on LD-only credits longer than the usual 3000-frame
+    probe; the probe now reaches back past wherever the LD-only tail starts."""
+    from fstk.stages.trim import HEAD_PROBE_MARGIN, TAIL_PROBE, tail_probe
+
+    assert tail_probe(100_000, None) == TAIL_PROBE
+    assert tail_probe(100_000, 99_000) == TAIL_PROBE                    # a short tail: the usual window
+    long = tail_probe(100_000, 90_000)                                    # 10,000 master frames ≈ 5.6 min
+    assert long == 10_000 * 4 // 5 + HEAD_PROBE_MARGIN and long > TAIL_PROBE

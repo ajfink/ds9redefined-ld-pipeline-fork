@@ -2674,3 +2674,34 @@ For S02E15: run video-quality again (Restart from here). The failed run had alre
 progress, so the scan runs again in full (about 40 minutes at the new speed).
 
 Suite 978 passed, 1 skipped.
+
+## CP145 — getting ahead of the first real two-part run (Voyager "Caretaker", 2026-12-03)
+
+Owner: "Is there anything we can proactively prep for to get ahead of potential issues 1, 2, and 3?" (1: Part I's
+audio clock and retime with the DVD running on past Part I; 2: Part II's alignment starting where Part I ends;
+3: Part II's LD-only front). Reviewed every step that reads the DVD for a whole-DVD assumption.
+
+- **Audio clock bootstrap** (`media/dvd_audio.bootstrap`, `ActMap.dvd_span_s`): the first guess matched one 60 s LD
+  window against the whole DVD. On a DVD that holds both parts as one feature, the other part could take that
+  match, a recurring music cue for example. Part II's clock would then fail ("matched outside the picture map");
+  for Part I it is the same risk with Part II's material after it. It now searches only the DVD span of this
+  episode's acts, plus `BOOTSTRAP_MARGIN_S` (30 s). For an ordinary episode the acts cover almost the whole DVD,
+  so nothing changes there. Test: Part II on a double-length DVD whose Part I holds an exact copy of the bootstrap
+  window's sound. It fails with the old whole-DVD search and recovers the rate and origin (within 2 ms) with the
+  new one.
+- **Tail probe** (`stages/trim.tail_probe`): the IVTC probe read a fixed 3000 output frames (about 2 min) at the
+  tail. Part I may end on LD-only material the DVD doesn't have (credits, "to be continued"); a longer tail stopped
+  the step ("the tail probe window does not cover the LD-only tail"). The probe now reaches back past wherever the
+  LD-only tail starts.
+- **Checked, no change needed:**
+  - Part II's alignment searches `dvd[end of Part I:]` and its opening search reaches 900 s into the LD, so a recap
+    plus title card is found and trimmed like other LD-only front matter.
+  - Retime maps through the measured clock windows only: DVD material outside the part is not used, and DVD
+    subtitle cues on it are dropped and counted.
+  - No step gates on the DVD's total length.
+  - A DVD that has the parts as separate files works as two ordinary episodes.
+- **Still to watch on the real run:** the head of Part II. When the LD cuts straight from its title card into the
+  story, the trim's fade-up rule may keep up to 15 frames (half a second) before the frame-exact start, as it does
+  for every episode. Check the first second of Part II's delivered file.
+
+Suite 980 passed, 1 skipped.

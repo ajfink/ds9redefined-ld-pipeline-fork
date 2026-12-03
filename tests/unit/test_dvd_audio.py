@@ -59,3 +59,23 @@ def test_act_map_round_trips():
         d = amap.master_to_dvd_s(m)
         assert abs(amap.dvd_to_master_s(d) - m) < 1e-9
     assert amap.master_to_dvd_s(150.5) is None                         # LD-only insert: no DVD picture
+
+
+def test_part_two_on_a_feature_dvd_ignores_a_matching_cue_in_part_one():
+    """A DVD with a two-part story as one feature holds Part I before Part II's picture. The bootstrap matched one
+    60 s LD window against the whole DVD; a recurring cue in Part I (here an exact copy of that window's sound)
+    took the match and the clock could not be measured. It now searches only the DVD span of this part's acts
+    (2026-12-03, before the first real two-part run)."""
+    lead = 300.0                                                     # seconds of Part I before Part II on the DVD
+    acts = [{"knots": a["knots"], "values": [v + lead * FPS for v in a["values"]]} for a in ACTS]
+    ld, part = make()
+    rng = np.random.default_rng(7)
+    part_one = (rng.normal(0, 300, int(lead * da.SR))).astype(np.float32)
+    at = int(len(ld) / da.SR * 0.3 * da.SR)
+    part_one[int(60 * da.SR):int(60 * da.SR) + int(60 * da.SR)] = ld[at:at + int(60 * da.SR)]   # the decoy cue
+    dvd = np.concatenate([part_one, part])
+    fit = da.measure_clock(ld, dvd, acts)
+    assert abs(fit.intercept_s - ICPT) * 1000 < 2.0, fit.intercept_s
+    assert abs(fit.rate_hz - 44100 / SLOPE) < 0.1 and fit.windows_used >= 15
+    s_lo, s_hi = da.ActMap(acts).dvd_span_s()
+    assert abs(s_lo - (lead - 30 / FPS)) < 1.0 and s_hi > lead + 300

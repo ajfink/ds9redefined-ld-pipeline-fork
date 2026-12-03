@@ -47,6 +47,15 @@ def _route(ctx, manifest):
     return False, "record mode.dvd_reference_available first"
 
 
+def tail_probe(master_frames: int, tail_cut: int | None) -> int:
+    """Output frames to probe at the tail: the usual window, or enough to reach back past an LD-only tail that is
+    longer (Part I of a story the DVD has as one feature may end on credits or a "to be continued" the DVD does
+    not have; prepared 2026-12-03 for Voyager's Caretaker)."""
+    if tail_cut is None or master_frames <= tail_cut:
+        return TAIL_PROBE
+    return max(TAIL_PROBE, (master_frames - tail_cut) * 4 // 5 + HEAD_PROBE_MARGIN)
+
+
 @register
 class VideoTrim(Stage):
     id = "video-trim"
@@ -145,7 +154,7 @@ class VideoTrim(Stage):
         vc = {int(k): v for k, v in (d.get("video_cycles") or {}).items()}
         script = ivtc_vpy_script(d["master"], d["pad"], 0, 0, [tuple(r) for r in d["ranges"]], d["repair"],
                                  probe_json=d["probe_json"], probe_head=expected_head + HEAD_PROBE_MARGIN,
-                                 probe_tail=TAIL_PROBE, chroma=d["chroma"], video_cycles=vc)
+                                 probe_tail=tail_probe(len(flat), tail_cut), chroma=d["chroma"], video_cycles=vc)
         Path(d["probe_script"]).parent.mkdir(parents=True, exist_ok=True)
         atomic_write_bytes(d["probe_script"], script.encode())
         ctx.report(0.05, "probing the IVTC frame map (head and tail)")

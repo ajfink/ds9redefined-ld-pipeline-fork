@@ -92,6 +92,10 @@ class ActMap:
                 raise ValueError("an act curve is not monotonic in DVD time")
             self.acts.append((m, d))
 
+    def dvd_span_s(self) -> tuple[float, float]:
+        """The DVD time the episode's picture covers: from the first act's start to the last act's end."""
+        return min(float(d[0]) for _m, d in self.acts) / FPS, max(float(d[-1]) for _m, d in self.acts) / FPS
+
     def act_of_master(self, m_frame: float) -> int | None:
         for i, (m, _d) in enumerate(self.acts):
             if m[0] <= m_frame <= m[-1]:
@@ -169,17 +173,29 @@ def _fit(x: np.ndarray, y: np.ndarray) -> tuple[float, float, np.ndarray]:
     return float(sol[0]), float(sol[1]), y - A @ sol
 
 
+#: seconds of DVD either side of the episode's picture span that the clock bootstrap may still match in
+BOOTSTRAP_MARGIN_S = 30.0
+
+
 def bootstrap(ld_coarse: np.ndarray, dvd_coarse: np.ndarray, amap: ActMap, *, at_s: float | None = None,
               length_s: float = 60.0) -> tuple[float, float]:
-    """(intercept guess, corr): match one long LD window against the whole DVD envelope."""
+    """(intercept guess, corr): match one long LD window against the DVD envelope, only where this episode's
+    picture is on the DVD (its acts, with ``BOOTSTRAP_MARGIN_S`` either side). A DVD that carries a two-part story
+    as one feature holds the other part too; a recurring music cue there could otherwise take the match
+    (prepared 2026-12-03 for the first real two-part run, Voyager's Caretaker)."""
     total = len(ld_coarse) * COARSE_HOP
     at = at_s if at_s is not None else total * 0.3
     n = int(length_s / COARSE_HOP)
     a0 = int(at / COARSE_HOP)
     x = ld_coarse[a0:a0 + n]
-    s = slide_corr(x, dvd_coarse)
+    lo_s, hi_s = amap.dvd_span_s()
+    j0 = max(0, int((lo_s - BOOTSTRAP_MARGIN_S) / COARSE_HOP))
+    j1 = min(len(dvd_coarse), int((hi_s + BOOTSTRAP_MARGIN_S) / COARSE_HOP) + 1)
+    s = slide_corr(x, dvd_coarse[j0:j1])
+    if not len(s):
+        raise ValueError("bootstrap window does not fit in the DVD span of the picture map")
     k = int(np.argmax(s))
-    dvd_start = k * COARSE_HOP
+    dvd_start = (j0 + k) * COARSE_HOP
     master = amap.dvd_to_master_s(dvd_start + length_s / 2)
     if master is None:
         raise ValueError("bootstrap window matched outside the picture map")
