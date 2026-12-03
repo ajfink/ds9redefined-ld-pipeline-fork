@@ -1624,7 +1624,10 @@ class MainWindow(QMainWindow):
         if record.get("taken_by"):
             QMessageBox.information(self, "Hand off", f"{episode} was taken over by "
                                     f"{', '.join(record['taken_by'])}; it carries on there. Hand it back from that "
-                                    "machine to run it here again.")
+                                    "machine to run it here again.\n\nThis machine keeps offering its media: "
+                                    "that machine fetches them itself, so nothing needs sending from here. If its "
+                                    "media did not all arrive, use Try again on that machine's banner (or Episode › "
+                                    "Bring the media over).")
             return False
         choice = self._handoff_choice(episode, record)
         LOG.info("action handoff-again episode=%s choice=%s", episode, choice)

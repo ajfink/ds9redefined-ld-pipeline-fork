@@ -2516,3 +2516,22 @@ on Legion for S02E11, removed at 23:21.
 - The window title no longer lists a peer's removed copy under "also on".
 
 Suite 947 passed, 1 skipped.
+
+## CP139 — a file already brought over is checked and counted, not refused for good (2026-12-03)
+
+S02E15 on Legion, after CP137/138: the bring resumed, but every attempt ended with "capture:L2:tbc:
+Z:\DS9-S02E15-LaserDisc-Copies\DS9-S02E15-Paradise-L2.tbc already exists; it is never overwritten". The bring
+interrupted at 23:20 had finished L2.tbc (its `.partial` was already renamed into place) before the result was saved
+in `media.json`, so the row still read missing, and both `_copy` and `_fetch` refuse an existing file. The queue
+then waited for that episode's media indefinitely. Re-sending from the Flex would not help: the receiver fetches the
+files, and the Flex correctly refused to hand off again something already taken over.
+
+- `media_transfer.bring` / `_already_here`: when a missing row's file is already in place, it is checked against the
+  sender's copy (size and head/tail hash, plus the whole-file hash for rows that need every byte, from the shared
+  folder's record or asked from the sending app). If it matches, it counts as present ("already here (checked
+  against the sender's)") and is not copied again. If it differs, or there is no sender hash to check it against,
+  it is renamed to `<name>.set-aside-<utc>`, never deleted or overwritten, and the fresh copy's note names it.
+- The sender's "taken over" hand-off message now explains that the other machine fetches the media itself, and
+  where to retry there.
+
+Suite 949 passed, 1 skipped.

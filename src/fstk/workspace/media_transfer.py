@@ -38,7 +38,7 @@ from fstk.core.errors import FstkError
 from fstk.core.fsio import atomic_write_json, read_json
 from fstk.core.hashing import SCOPE_HEAD_TAIL, Fingerprint
 from fstk.core.identity import EpisodeId
-from fstk.core.timeutil import utc_now_iso
+from fstk.core.timeutil import utc_now_iso, utc_stamp
 
 CHUNK = 8 * 1024 * 1024
 TRANSFER_DIR = "transfer"
@@ -276,6 +276,18 @@ def bring(rows: list[dict], *, transfer: Path | None, decode: Callable[[str], st
             r["how"] = r.get("how") or "this machine has no folder for it (set the downloads folder in Settings)"
             continue
         dst = Path(r["local_path"])
+        aside = ""
+        if dst.exists():                                   # an earlier bring finished it but was not recorded
+            try:
+                aside = _already_here(dst, r, sender_full.get(r["artifact"]), remote, cancel=cancel)
+            except (TransferError, FstkError) as exc:
+                r["how"] = str(exc)
+                if cancel is not None and cancel.is_set():
+                    break
+                continue
+            if not aside:
+                r["status"], r["how"] = "present", "already here (checked against the sender's)"
+                continue
         src, how = None, ""
         if r["artifact"] in staged and (transfer / staged[r["artifact"]]).is_file():
             src, how = transfer / staged[r["artifact"]], "through the shared folder"
@@ -316,9 +328,29 @@ def bring(rows: list[dict], *, transfer: Path | None, decode: Callable[[str], st
                 dst.unlink()
             r["how"] = f"copied but {why}; removed again"
         else:
-            r["status"], r["how"] = "present", how + (" (every byte checked)" if digest is not None else "")
+            r["status"], r["how"] = "present", how + (" (every byte checked)" if digest is not None else "") + aside
     out += [dict(x) for x in rows[len(out):]]
     return out
+
+
+def _already_here(dst: Path, row: dict, sender_sha: str | None, remote, *, cancel=None) -> str:
+    """A file is already where a missing row goes (Legion 2026-12-03: a bring interrupted after a file was complete
+    left it unrecorded, and every retry refused to write over it). "" when it is the sender's file (size and head/tail
+    hash, and the whole-file hash where the row asks for every byte). Otherwise it is set aside under a new name,
+    never deleted or overwritten, and the note saying so is returned."""
+    why = verify(dst, row)
+    if not why and every_byte(row):
+        if sender_sha is None and remote is not None:
+            sender_sha = remote.sha256(row["artifact"])
+        if not sender_sha:
+            why = "the sender's whole-file hash is not available to check it"
+        elif full_hash(dst, cancel=cancel) != sender_sha:
+            why = "content differs from the sender's (whole-file hash)"
+    if not why:
+        return ""
+    kept = dst.with_name(f"{dst.name}.set-aside-{utc_stamp()}")
+    os.replace(dst, kept)
+    return f"; the file already there ({why}) was kept as {kept.name}"
 
 
 def _every_byte_why(dst: Path, read_sha: str, sender_sha: str | None, *, cancel=None) -> str:

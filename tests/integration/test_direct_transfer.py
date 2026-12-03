@@ -136,6 +136,40 @@ def test_an_interrupted_download_resumes_from_its_partial(serving, monkeypatch):
     assert dst.read_bytes() == master.read_bytes() and not dst.with_name("master.mkv.partial").exists()
 
 
+def test_a_file_already_complete_here_is_checked_and_counted_not_refused(serving):
+    """Legion 2026-12-03 (S02E15): a bring stopped after L2.tbc was complete but before that was recorded; every
+    retry then said "already exists; it is never overwritten" and the episode waited for its media for good."""
+    pc, mac, folder, tree, server = serving
+    master = _stack(pc)
+    tree.handoff(EP, to=SharedTree(mac).device, actor="a", send_media=True, via="direct")
+    mt = SharedTree(mac)
+    mt.adopt(EP, source=tree.device, actor="b")
+    dst = mac.root("prores", EP) / "master.mkv"
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    dst.write_bytes(master.read_bytes())                          # the earlier bring finished it
+    done = mt.bring_media(EP)
+    row = next(r for r in done["media"] if r["artifact"] == "stack_master")
+    assert row["status"] == "present" and row["how"] == "already here (checked against the sender's)"
+    assert still_missing(done["media"]) == []
+
+
+def test_a_different_file_in_the_way_is_set_aside_never_overwritten(serving):
+    pc, mac, folder, tree, server = serving
+    master = _stack(pc)
+    tree.handoff(EP, to=SharedTree(mac).device, actor="a", send_media=True, via="direct")
+    mt = SharedTree(mac)
+    mt.adopt(EP, source=tree.device, actor="b")
+    dst = mac.root("prores", EP) / "master.mkv"
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    dst.write_bytes(b"x" * 1000)                                   # a cut-off copy of something
+    done = mt.bring_media(EP)
+    row = next(r for r in done["media"] if r["artifact"] == "stack_master")
+    assert row["status"] == "present" and "was kept as master.mkv.set-aside-" in row["how"]
+    assert dst.read_bytes() == master.read_bytes()
+    kept = [p for p in dst.parent.iterdir() if p.name.startswith("master.mkv.set-aside-")]
+    assert len(kept) == 1 and kept[0].read_bytes() == b"x" * 1000
+
+
 def test_a_byte_damaged_on_arrival_is_caught_by_the_every_byte_check(serving, monkeypatch):
     pc, mac, folder, tree, server = serving
     _stack(pc, size=24 * 2**20)                      # larger than the head and tail the inventory hashes
