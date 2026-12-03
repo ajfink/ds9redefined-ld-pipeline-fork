@@ -1377,3 +1377,47 @@ def test_the_app_icon_comes_from_its_file_and_falls_back_to_the_drawn_one(servic
     monkeypatch.setattr(appmod, "ICON_DIR", tmp_path)                   # a copy without the files
     assert not appmod.app_icon().isNull()
     assert appmod.set_windows_app_id() is (sys.platform == "win32")
+
+
+@pytest.mark.gui
+def test_an_approved_delivery_continues_its_job_without_it_still_being_listed(services, tmp_path, qtbot,
+                                                                            monkeypatch):
+    """S02E11 2026-12-02: after CP134 an approved review is no longer listed as waiting, and the QC window's approval
+    looked its job up in that list, so the job never continued and stayed at QC. It continues the approval's job."""
+    from fstk.ui.app import MainWindow
+
+    services.run_plan(review_plan(tmp_path), actor="op")
+    w = MainWindow(services, actor="op")
+    qtbot.addWidget(w)
+    w.show_episode("S01E20")
+    waiting = services.pending_reviews("S01E20")[0]
+    services.decide("S01E20", waiting, decision="APPROVED", note="fine", actor="op")
+    assert services.pending_reviews("S01E20") == []                     # approved: not listed any more
+    approval = max((services.workspace("S01E20").state_dir / "approvals").glob("*.json"),
+                   key=lambda p: p.stat().st_mtime_ns)
+    started = []
+    monkeypatch.setattr(w, "start_plan", lambda path: started.append(path) or True)
+    w.on_delivery_decided(str(approval))
+    assert len(started) == 1 and started[0].endswith("plan.json")
+
+
+@pytest.mark.gui
+def test_an_approval_whose_run_never_carried_on_offers_continue(services, tmp_path, qtbot, monkeypatch):
+    """S02E11 2026-12-02 (stuck at QC after its delivery was approved): the episode says so and offers Continue."""
+    from PySide6.QtWidgets import QPushButton
+
+    from fstk.ui.app import MainWindow
+
+    services.run_plan(review_plan(tmp_path), actor="op")
+    services.decide("S01E20", services.pending_reviews("S01E20")[0], decision="APPROVED", note="ok", actor="op")
+    assert [j for j, _s, _st in services.approved_not_continued("S01E20")] == ["rv"]
+    w = MainWindow(services, actor="op")
+    qtbot.addWidget(w)
+    started = []
+    monkeypatch.setattr(w, "start_plan", lambda path: started.append(path) or True)
+    w.show_episode("S01E20")
+    assert "was approved, but its run has not carried on" in w.banner.label.text()
+    next(b for b in w.banner.findChildren(QPushButton) if b.text() == "Continue").click()
+    assert len(started) == 1
+    services.run_plan(review_plan(tmp_path), actor="op")      # the run applies the approval
+    assert services.approved_not_continued("S01E20") == []

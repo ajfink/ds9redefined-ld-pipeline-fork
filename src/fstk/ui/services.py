@@ -806,6 +806,27 @@ class Services:
                 out.append((when, stage.review, review))
         return out
 
+    def approved_not_continued(self, episode: str | EpisodeId) -> list[tuple[str, str, str]]:
+        """(job, step, stage) of review steps approved but still waiting: the approval is recorded, and the run that would
+        apply it has not run since (the app was closed right after, or, before CP136, the QC window's approval did
+        not continue the job: S02E11 2026-12-02). The newest job only."""
+        out = []
+        for job in self.jobs(episode):
+            try:
+                state = self.job_state(episode, job)
+            except (FstkError, OSError, ValueError):
+                continue
+            for sid, st in state["steps"].items():
+                if st.get("status") != "awaiting-review":
+                    continue
+                try:
+                    stage = get_stage(st.get("stage") or self._stage_of(episode, job, sid))
+                except FstkError:
+                    continue
+                if stage.review and self._decided_since(episode, stage.review, job, sid, st.get("finished_utc")):
+                    out.append((job, sid, stage.id))
+        return out[-1:]
+
     def _decided_since(self, episode, review: str, job: str, sid: str, since) -> bool:
         """This job's step was approved since it was put up for review (the newest decision is an approval)."""
         from datetime import datetime

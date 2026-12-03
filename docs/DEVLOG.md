@@ -2454,3 +2454,19 @@ the proposed steps.
 - `.gitattributes`: .ico/.icns binary; the bundle's script keeps LF. INSTALL.md says how to make the shortcut and
   use the Mac app.
 Suite 937 passed, 1 skipped.
+
+## CP136 — an approved delivery continues its job again (CP134 regression) (2026-12-02)
+
+S02E11: "Final delivery approved, but seems stuck on QC." The delivery approval was recorded at 22:43 (job and step in
+the record) and nothing continued: the queue item stayed at needs-review. `continue_after_delivery_decision` looked
+the job up among the waiting reviews, and since CP134 an approved review is no longer listed as waiting, so it found
+nothing. It now continues the job the approval names (`extra.job`), falling back to the waiting list only for a record
+without one, and says so if neither finds the run. The existing test had stubbed the waiting list and so could not
+see this; a new test records a real approval and continues from it (fails on CP135); another covers the
+Continue banner.
+- A job whose review is approved but whose run never carried on (as S02E11 now; or the app closed right after an
+  approval) is no longer stuck silently: `Services.approved_not_continued` finds it, and when nothing runs for the
+  episode the banner says "QC was approved, but its run has not carried on yet" with Continue (`continue_job`).
+- While building it, a second `MainWindow._queue_running` (with an argument) silently replaced the existing one and
+  14 tests failed; ruff does not flag a method redefined in a class. `test_no_class_defines_a_method_twice` (ast)
+  now does. Suite 940 passed, 1 skipped.

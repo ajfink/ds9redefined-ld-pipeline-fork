@@ -99,3 +99,28 @@ def test_the_mac_app_wrapper_starts_the_launcher_and_carries_the_icon():
     shortcut = (root / "tools" / "windows" / "make-shortcut.ps1").read_text(encoding="utf-8")
     from fstk.ui.app import APP_USER_MODEL_ID
     assert f'"{APP_USER_MODEL_ID}"' in shortcut and "fstk.ico" in shortcut and "launch.ps1" in shortcut
+
+
+def test_no_class_defines_a_method_twice():
+    """2026-12-02: a second ``_queue_running(self, episode)`` in MainWindow silently replaced the first (no
+    arguments), and 14 tests failed. ruff does not flag a method redefined in a class body; this does."""
+    import ast
+    from pathlib import Path
+
+    src = Path(__file__).resolve().parents[2] / "src" / "fstk"
+    twice = []
+    for path in src.rglob("*.py"):
+        for cls in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if not isinstance(cls, ast.ClassDef):
+                continue
+            seen: dict[str, int] = {}
+            for node in cls.body:
+                if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+                    if any(isinstance(d, ast.Attribute) and d.attr in ("setter", "deleter") for d in
+                           node.decorator_list):
+                        continue                                  # a property's setter repeats its name
+                    if node.name in seen:
+                        twice.append(f"{path.relative_to(src)}:{cls.name}.{node.name} (lines {seen[node.name]}, "
+                                     f"{node.lineno})")
+                    seen[node.name] = node.lineno
+    assert not twice, twice

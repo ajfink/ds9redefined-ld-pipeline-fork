@@ -1252,6 +1252,14 @@ class MainWindow(QMainWindow):
             more = f" (and {len(pending) - 1} more)" if len(pending) > 1 else ""
             msg, tn = f"{name} is waiting for your review{more}.", "info"
             actions = [("Review now", self.open_first_review)]
+        elif self.thread is None and not self._queue_runs_episode(episode) and \
+                (stuck := self.services.approved_not_continued(episode)):
+            from fstk.ui.step_help import step_name
+
+            job, _sid, stage = stuck[0]
+            msg, tn = (f"{step_name(stage)} was approved, but its run has not carried on yet (the approval is "
+                       "on record).", "warn")
+            actions = [("Continue", lambda j=job: self.continue_job(j, what="Approved"))]
         elif snap is not None and (problems := self._banner_problems(snap)) and self.thread is None:
             worst = problems[0]
             label = self.progress_panel.step_label(worst)
@@ -1271,6 +1279,10 @@ class MainWindow(QMainWindow):
                 self.set_banner(msg, tn, actions, kind="needs")
         elif self.banner.kind == "needs":
             self.banner.setVisible(False)
+
+    def _queue_runs_episode(self, episode: str) -> bool:
+        item = self.services.queue_item(episode)
+        return item is not None and item.status == "running"
 
     def _banner_problems(self, snap) -> list:
         """The steps the banner may name: not a step blocked only because a step before it has not run yet (the table
@@ -1314,24 +1326,31 @@ class MainWindow(QMainWindow):
         if self.episode:
             self.show_episode(self.episode)
         try:
-            approved = json.loads(Path(path).read_text(encoding="utf-8")).get("decision") == "APPROVED"
+            doc = json.loads(Path(path).read_text(encoding="utf-8"))
         except (OSError, ValueError):
-            approved = False
+            doc = {}
         self.raise_()
         self.activateWindow()
-        if approved:
-            self.continue_after_delivery_decision()
+        if doc.get("decision") == "APPROVED":
+            self.continue_after_delivery_decision((doc.get("extra") or {}).get("job"))
         else:
             self.set_banner("Delivery decision recorded.", "info")
 
-    def continue_after_delivery_decision(self) -> None:
-        """The QC window recorded an approval: continue the job whose delivery review it answered."""
+    def continue_after_delivery_decision(self, job: str | None = None) -> None:
+        """The QC window recorded an approval: continue the job whose delivery review it answered — the job the
+        approval names. (It used to look the job up among the waiting reviews; since CP134 an approved review is no
+        longer listed as waiting, so S02E11 stayed at QC after its delivery was approved, 2026-12-02.)"""
         if not self.episode:
             return
-        for pending in self.services.pending_reviews(self.episode):
+        if job:
+            self.continue_job(job, what="Delivery approved")
+            return
+        for pending in self.services.pending_reviews(self.episode):       # an approval without its job (older)
             if pending.review == "delivery":
                 self.continue_job(pending.job, what="Delivery approved")
                 return
+        self.set_banner("Delivery approved, but the run it answers was not found: press Run to delivery to carry on.",
+                        "warn", [("Run to delivery", lambda: self.main_run.defaultAction().trigger())])
 
     # ---------------------------------------------------------------- review windows
     def open_dvd(self) -> None:
