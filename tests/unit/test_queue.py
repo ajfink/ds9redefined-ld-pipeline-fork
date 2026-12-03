@@ -487,3 +487,37 @@ def test_start_anyway_lets_a_running_item_carry_on_past_its_step(tmp_path):
     assert not eng.wind_down.is_set() and runner.restart_hold(it) == ""
     runner.wind_down()                                   # a second update arriving does not stop it again
     assert not eng.wind_down.is_set()
+
+
+def test_items_of_an_episode_whose_media_are_still_coming_wait_and_start_once_they_are_here(env):
+    """Legion 2026-12-02: a taken-over episode's intake must not plan an Archive download of captures that are on
+    their way from the other machine; it waits, says why, and starts by itself when they are here."""
+    from fstk.workflow.queue import MEDIA_WAIT, status_text
+
+    prof, tmp = env
+    store = QueueStore(tmp / "queue.json")
+    waiting = store.add("DS9:S01E20", "intake")
+    other = store.add("DS9:S01E21", "intake")
+    coming = {"DS9:S01E20": MEDIA_WAIT + " from PC"}
+    runner = make_runner(env, store)
+    runner.media_gate = lambda ep: coming.get(ep, "")
+    runner.start()
+    assert wait_for(lambda: other.status == DONE)
+    assert waiting.status == QUEUED and waiting.detail == MEDIA_WAIT + " from PC"
+    assert status_text(waiting) == "Waiting for media"
+    coming.clear()
+    runner.regate("DS9:S01E20")
+    assert wait_for(lambda: waiting.status == DONE)
+    runner.stop()
+    runner.shutdown(5)
+
+
+def test_a_failing_media_check_never_holds_work_back(env):
+    prof, tmp = env
+    runner = make_runner(env, QueueStore(tmp / "queue.json"))
+
+    def broken(ep):
+        raise OSError("share gone")
+
+    runner.media_gate = broken
+    assert runner.gate("DS9:S01E20") == ""

@@ -46,7 +46,9 @@ ADOPTED_MARKER = "adopted.json"
 DOWNLOAD_CHOICES = ("downloads_base", "downloads_override")   # per-episode capture-folder choices of one machine
 TRAVELLING_DIRS = ("approvals", "reports", "references")
 MAX_TRAVEL_FILE = 32 * 1024 * 1024        # reports/references larger than this stay local
-STATES = ("active", "handed-off", "released")
+#: "removed": the episode was removed from this machine (or only its entry, its project kept) and nothing works on
+#: it here; peers no longer see it as active (Mac 2026-12-02 saw a Flex episode removed a day earlier as active)
+STATES = ("active", "handed-off", "released", "removed")
 
 
 class SharedError(FstkError):
@@ -319,6 +321,37 @@ class SharedTree:
                                 "machine": self.profile.machine, "episode": episode.canonical, "state": "released",
                                 "updated_utc": utc_now_iso(), "released_to": receipt.get("device"),
                                 "released_utc": utc_now_iso()})
+
+    def mark_removed(self, episode: EpisodeId) -> bool:
+        """The episode was removed here, not handed off: its shared status says so, and it is no longer active here.
+        Nothing to do when it was never shared or is already released or removed. True if the status changed."""
+        own = self._own(episode) / "status.json"
+        try:
+            previous = read_json(own) if own.is_file() else {}
+        except FstkError:
+            previous = {}
+        if not previous or previous.get("state") in ("released", "removed"):
+            return False
+        atomic_write_json(own, {**previous, "state": "removed", "updated_utc": utc_now_iso(),
+                                "removed_utc": utc_now_iso(), "handoff": None})
+        return True
+
+    def tidy_removed(self) -> list[str]:
+        """This device's shared statuses still "active" for episodes removed here (their project gone, or only their
+        entry hidden) by an older app that did not say so: marked removed now. Returns the episodes changed."""
+        from .episodes import is_hidden
+
+        base = self.devices / self.device / "episodes"
+        changed = []
+        for status in sorted(base.glob("*/*/status.json")) if base.is_dir() else []:
+            with contextlib.suppress(OSError, ValueError, FstkError):
+                ep = EpisodeId.parse(f"{status.parent.parent.name}:{status.parent.name}")
+                if read_json(status).get("state") != "active":
+                    continue
+                gone = not (self.profile.episode_state_dir(ep) / "manifest").is_dir()
+                if (gone or is_hidden(self.profile, ep)) and self.mark_removed(ep):
+                    changed.append(ep.canonical)
+        return changed
 
     def active_elsewhere(self, episode: EpisodeId) -> list[Presence]:
         return [p for p in self.presence(episode) if not p.mine and p.state == "active"]

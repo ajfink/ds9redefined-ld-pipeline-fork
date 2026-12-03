@@ -43,10 +43,16 @@ STATUS_TEXT = {QUEUED: "Queued", RUNNING: "Running", DONE: "Done", REVIEW: "Need
 ATTENTION = (REVIEW, BLOCKED, FAILED, STOPPED)
 
 
+#: the detail of a queued item whose episode's media are still coming over from another machine
+MEDIA_WAIT = "waiting for its media to come over"
+
+
 def status_text(item: Item) -> str:
     """The word a person sees for an item: a run that only waits for its turn is "Waiting", not "Running"."""
     if item.status == RUNNING and item.waiting_turn:
         return "Waiting"
+    if item.status == QUEUED and (item.detail or "").startswith(MEDIA_WAIT):
+        return "Waiting for media"
     return STATUS_TEXT.get(item.status, item.status)
 
 
@@ -412,6 +418,34 @@ class QueueRunner:
         self._despite_restart: set[str] = set()
         self._was_busy = False
         self._runner_lock: Any = None          # the queue-runner lock while this process runs the queue
+        #: episode → why its items may not start yet ('' = they may): a taken-over episode whose media are still
+        #: coming over from another machine waits for them rather than planning an Archive download of them
+        self.media_gate: Callable[[str], str] | None = None
+        self._gate_seen: dict[str, tuple[float, str]] = {}
+        self.gate_ttl = 10.0
+
+    def regate(self, episode: str | None = None) -> None:
+        """Read the media check again at the next dispatch (its media came over, say)."""
+        if episode is None:
+            self._gate_seen.clear()
+        else:
+            self._gate_seen.pop(episode, None)
+
+    def gate(self, episode: str) -> str:
+        """``media_gate`` for the episode, read again at most every ``gate_ttl`` seconds (the dispatch polls)."""
+        if self.media_gate is None:
+            return ""
+        now = time.monotonic()
+        seen = self._gate_seen.get(episode)
+        if seen is not None and now - seen[0] < self.gate_ttl:
+            return seen[1]
+        try:
+            why = self.media_gate(episode) or ""
+        except Exception:                      # unknown: do not hold work back on a failed check
+            LOG.exception("media check of %s failed", episode)
+            why = ""
+        self._gate_seen[episode] = (now, why)
+        return why
 
     def downloading(self, item_id: str) -> bool:
         """The item is an intake whose download has not finished (or one just starting, whose plan begins with it):
@@ -633,6 +667,13 @@ class QueueRunner:
                     if it.kind != "intake" and self.slots_used() >= self.max_active:
                         continue
                     if it.episode in active_eps or (it.group and it.group in active_eps):
+                        continue
+                    why = self.gate(it.episode)
+                    if why:                          # its media are on their way here: it starts once they are
+                        if it.detail != why:
+                            it.detail = why
+                            self.store.save()
+                            self._changed(it.id)
                         continue
                     active_eps.add(it.episode)
                     if it.group:

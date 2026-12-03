@@ -844,7 +844,7 @@ class MainWindow(QMainWindow):
         others = [p for p in self.services.presence(episode) if not p.mine]
         # an episode handed over to this machine names where it came from; one shared and active elsewhere says so
         came_from = [p for p in others if p.state in ("released", "handed-off")]
-        active = [p for p in others if p not in came_from]
+        active = [p for p in others if p not in came_from and p.state != "removed"]
         if frozen:
             title += "   [handed off — read only on this machine]"
         else:
@@ -1485,7 +1485,10 @@ class MainWindow(QMainWindow):
 
         def finished(result) -> None:
             self._media_jobs.pop(episode, None)
-            self._media_progress.pop(episode, None)
+            p = self._media_progress.pop(episode, None) or {}
+            LOG.info("%s %s: ended after %.1f of %.1f GiB: %s", how, episode, int(p.get("done") or 0) / 2**30,
+                     int(p.get("total") or 0) / 2**30,
+                     result if isinstance(result, Exception) else "cancelled" if cancel.is_set() else "finished")
             bridge.deleteLater()
             self.publish_machine_status()            # the other machines see it end now, not a minute later
             if isinstance(result, Exception):
@@ -1528,6 +1531,9 @@ class MainWindow(QMainWindow):
                                     "(this machine tries again every few minutes)")
                 else:
                     waiting.discard(episode)
+                    with contextlib.suppress(FstkError, OSError):     # a download it planned meanwhile now fits
+                        if self.services.requeue_after_space(episode):
+                            self.append_log(f"{episode}: its queue item stopped for disk space waits again")
                     self._queue_next_run(episode)
             if self.episode == episode:
                 self.show_episode(episode)
@@ -1535,6 +1541,7 @@ class MainWindow(QMainWindow):
         bridge.step.connect(lambda text: self.set_banner(text, "info", [("Stop", cancel.set)]))
         bridge.done.connect(finished)
         self._media_jobs[episode] = cancel
+        LOG.info("%s %s: started%s", how, episode, " (automatic retry)" if quiet else "")
         threading.Thread(target=work, name=f"media-{how}", daemon=True).start()
         if not quiet:                                 # a retry shows up once something comes over
             self.set_banner(f"{verb} {episode}'s media…", "info", [("Stop", cancel.set)])
@@ -2205,8 +2212,14 @@ class MainWindow(QMainWindow):
         if not getattr(self, "_after_bring_seeded", False):        # kept across a restart: read from the records
             self._after_bring_seeded = True
             load_async(self.services.awaiting_media, self._awaiting_media_loaded, self)
+            load_async(self.services.tidy_shared_statuses, self._tidied_loaded, self)
         else:
             self._retry_brings()
+
+    def _tidied_loaded(self, episodes) -> None:
+        if episodes:
+            self.append_log("the other machines no longer see " + ", ".join(episodes)
+                            + " as active here: they were removed from this machine")
 
     def _awaiting_media_loaded(self, episodes) -> None:
         if episodes:
@@ -2339,6 +2352,8 @@ class MainWindow(QMainWindow):
             if blocker:
                 self.append_log(f"{episode}: not queued again — {blocker}")
                 if "in the queue" in blocker:            # added by hand meanwhile: make sure the queue runs it
+                    with contextlib.suppress(Exception):
+                        self.queue_runner.regate(episode)  # it waited for these media: they are here now
                     with contextlib.suppress(FstkError):
                         self.queue_runner.start()
                     self.queue_panel.refresh()
@@ -2811,6 +2826,17 @@ class MainWindow(QMainWindow):
         for sid, check in results.items():
             self.append_log(f"space re-check {sid}: " + ("enough space now, step is pending again" if check.ok
                                                           else check.describe()))
+        if engine is None and results and all(c.ok for c in results.values()):
+            try:
+                requeued = self.services.requeue_after_space(self.episode, job)
+            except (FstkError, OSError) as exc:
+                requeued = False
+                self.append_log(f"space re-check: its queue item could not be put back: {exc}", "warn")
+            if requeued:
+                self.append_log(f"{self.episode}: its queue item waits in the queue again")
+                with contextlib.suppress(FstkError):
+                    self.queue_runner.start()
+                self.queue_panel.refresh()
         self.update_progress()
         if self.thread is None:
             self.show_episode(self.episode)

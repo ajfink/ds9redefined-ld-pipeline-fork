@@ -2470,3 +2470,49 @@ Continue banner.
 - While building it, a second `MainWindow._queue_running` (with an argument) silently replaced the existing one and
   14 tests failed; ruff does not flag a method redefined in a class. `test_no_class_defines_a_method_twice` (ast)
   now does. Suite 940 passed, 1 skipped.
+
+## CP137 — a taken-over episode's queued work waits for its media; the interrupted bring resumes (2026-12-02)
+
+S02E15 on Legion: "An interrupted cross-device handoff transfer didn't resume upon app restart and space recheck."
+Read from the log: the hand-off was taken over at 22:47 and the bring started; at 23:12, with the bring still copying,
+the episode's intake was added to the queue. Its download step planned the captures still missing (303.1 GiB, live
+Archive sizes minus bytes present) as an Archive download of the same files the bring was writing, and the space check
+blocked it (free space fell from 264 to 222 GiB as the bring copied). The window was closed at 23:20 with the bring in
+progress. After the relaunch `awaiting_media` skipped the episode because it had a job and a queue item, so the bring
+never resumed. At 23:21:45 the Progress tab's space re-check passed ("step is pending again"), but the queue item
+stayed blocked: only the Queue tab's re-check put items back.
+
+- `Services.ran_here`: a job counts as having run here only once one of its steps passed. A queued job, or one that
+  stopped before any step passed, no longer hides a taken-over episode from `awaiting_media`, so the bring resumes
+  after a restart.
+- `QueueRunner.media_gate` (`Services.media_coming`): the queue does not start an item of a taken-over episode whose
+  media are still coming over and that has not run here. The item stays queued with "waiting for its media to come
+  over from <machine>" and reads "Waiting for media". The check is cached for 10 s; `regate` clears it when the bring
+  finishes. A failing check never holds work back.
+- When the bring finishes, queue items of the episode that stopped for disk space wait in the queue again
+  (`Services.requeue_after_space(episode)`); the download they plan has shrunk to what is still missing.
+- The Progress tab's re-check: when every space-blocked step now fits and no engine runs, the job's queue item that
+  stopped for space waits again, and the queue starts.
+- The log now says when a bring or send starts and ends (how much, and finished, cancelled or the error). Before, a
+  transfer showed only in the banner, which made this run hard to read.
+- Debug bundles carry an episode's `adopted.json` and `media.json` (keys naming a token, secret, password or key are
+  hidden), so a stuck hand-off can be read from the bundle.
+
+For S02E15 after updating: on relaunch the bring resumes by itself ("waiting for the media of DS9:S02E15 to come
+over"); once the media are all here the blocked intake waits again and the delivery follows.
+
+## CP138 — an episode removed here stops showing as active on the other machines (2026-12-02)
+
+Mac: the episode picker said "DS9:S02E16 is active on LENOVOFLEX" and refused to create it, while the Flex was working
+on S01E16. The Flex log: S02E16 was queued on 2026-12-01 at 16:52 and removed (its entry; project kept) at 17:00.
+Removal never touched the shared status, so the Flex's `status.json` for S02E16 still said "active". The same was true
+on Legion for S02E11, removed at 23:21.
+
+- New shared state "removed" (`SharedTree.mark_removed`): written when an episode, or only its entry, is removed here,
+  unless it was handed over (then "released", as before). Peers no longer count it as active, so a new workspace is
+  not refused. The status keeps its snapshot details. Working on the episode here again publishes "active".
+- `SharedTree.tidy_removed` / `Services.tidy_shared_statuses`, run once at startup in the background: this machine's
+  statuses that an older app left "active" for removed or hidden episodes are marked removed, and the log names them.
+- The window title no longer lists a peer's removed copy under "also on".
+
+Suite 947 passed, 1 skipped.

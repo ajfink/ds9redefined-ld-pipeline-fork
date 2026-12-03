@@ -126,6 +126,21 @@ def bundle_name(profile, when: float | None = None) -> str:
     return "-".join(["fstk-debug", *(x for x in (machine, cp) if x), stamp]) + ".zip"
 
 
+#: an episode's records next to its folders that explain a hand-off (what came over, what is still missing)
+EPISODE_RECORDS = ("adopted.json", "media.json")
+SECRET_KEYS = ("token", "secret", "password", "key")
+
+
+def hide_secrets(doc: Any) -> Any:
+    """``doc`` with the value of every key that names a secret (a direct hand-off's token, say) replaced."""
+    if isinstance(doc, dict):
+        return {k: "<hidden>" if any(w in str(k).lower() for w in SECRET_KEYS) and isinstance(v, str | int)
+                else hide_secrets(v) for k, v in doc.items()}
+    if isinstance(doc, list):
+        return [hide_secrets(v) for v in doc]
+    return doc
+
+
 def build_bundle(profile, out: str | Path, *, episodes: list[str] | None = None, logs_dir: Path | None = None) -> dict[str, Any]:
     """Write the zip. ``episodes`` are canonical ids (``DS9:S01E20``); None = every episode with saved state."""
     redact = redactor()
@@ -178,6 +193,12 @@ def build_bundle(profile, out: str | Path, *, episodes: list[str] | None = None,
                     top = rel.split("/")[0]
                     if top in ("logs", "plans", "manifest", "reports", "approvals", "review"):
                         add_file(f"{base}/{rel}", f, MAX_LOG_BYTES if top == "logs" else MAX_SMALL_BYTES)
+                    elif rel in EPISODE_RECORDS:          # a hand-off's adoption and media records, secrets hidden
+                        try:
+                            add_text(f"{base}/{rel}", json.dumps(hide_secrets(json.loads(f.read_text("utf-8"))),
+                                                                 indent=2, default=str))
+                        except (OSError, ValueError) as exc:
+                            skipped.append(f"{base}/{rel} ({exc})")
         readme = ("FromStunToKill debug bundle\n"
                   f"created {time.strftime('%Y-%m-%d %H:%M:%S')} local, machine {platform.node()}, "
                   f"build {RUNNING.text()}\n"

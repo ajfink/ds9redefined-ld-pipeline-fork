@@ -605,6 +605,71 @@ def test_an_episode_taken_over_without_its_media_is_remembered_until_they_come(p
     assert svc.awaiting_media() == []
 
 
+def test_queued_work_of_a_taken_over_episode_waits_for_its_media_and_the_bring_resumes(pair):
+    """Legion 2026-12-02 (S02E15): intake was queued while the media still came over; it planned an Archive download
+    of the same captures, stopped for disk space, and after a restart the bring never resumed (a queued job hid the
+    episode from the awaiting list). Queued or stopped-before-any-step work does not count as having run here, and
+    the queue holds the episode's items until its media are here."""
+    from fstk.ui.services import Services
+    from fstk.workflow.queue import BLOCKED, QUEUED
+
+    pc_a, mac, folder = pair
+    _stacked(pc_a, folder, master_bytes=b"m" * 1000)
+    lt, mt = SharedTree(pc_a), SharedTree(mac)
+    lt.handoff(EP, to=mt.device, actor="a", send_media=True)
+    mt.adopt(EP, source=lt.device, actor="b")
+    svc = Services(mac)
+    store = svc.queue_store()
+    item = store.add(EP.canonical, "intake")
+    item.job, item.status, item.detail = "intake-x", BLOCKED, "download: SPACE FAIL | planned=303.1 GiB"
+    store.save()
+    plans = svc.workspace(EP).state_dir / "plans" / "intake-x"
+    plans.mkdir(parents=True)
+    (plans / "state.json").write_text(json.dumps({"steps": {"download": {"status": "blocked"}}}))
+    assert not svc.ran_here(EP)
+    assert svc.awaiting_media() == [EP.canonical]                # still brought over after a restart
+    assert svc.media_coming(EP).startswith("waiting for its media to come over from ")
+    assert lt.device.rsplit("-", 1)[0] in svc.media_coming(EP)
+    lt.stage_media(EP)
+    mt.bring_media(EP)
+    assert svc.awaiting_media() == [] and svc.media_coming(EP) == ""
+    assert svc.requeue_after_space(EP) and store.get(item.id).status == QUEUED
+    (plans / "state.json").write_text(json.dumps({"steps": {"download": {"status": "passed"}}}))
+    assert svc.ran_here(EP)
+
+
+def test_an_episode_removed_here_is_no_longer_active_for_the_other_machines(pair):
+    """Mac 2026-12-02: the episode picker said S02E16 was active on the Flex, which had removed it a day earlier, and
+    refused to start it. Removing an episode (or only its entry) now says so in the shared status."""
+    from fstk.ui.services import Services
+
+    pc_a, mac, folder = pair
+    create_from_local(pc_a, folder, actor="a")
+    lt, mt = SharedTree(pc_a), SharedTree(mac)
+    lt.publish(EP)
+    with pytest.raises(SharedError, match="is active on"):
+        mt.check_new_episode(EP)
+    Services(pc_a).remove_episode(EP, {"entry"}, actor="a")           # its project kept
+    assert [p.state for p in mt.presence(EP) if not p.mine] == ["removed"]
+    mt.check_new_episode(EP)                                           # free to start on the Mac now
+    lt.publish(EP)                                                     # worked on again here: active again
+    assert [p.state for p in mt.presence(EP) if not p.mine] == ["active"]
+
+
+def test_statuses_left_active_by_an_older_app_are_tidied(pair):
+    from fstk.ui.services import Services
+    from fstk.workspace.episodes import hide
+
+    pc_a, mac, folder = pair
+    create_from_local(pc_a, folder, actor="a")
+    lt = SharedTree(pc_a)
+    lt.publish(EP)
+    hide(pc_a, EP, actor="a")                                          # removed by an app that left it "active"
+    assert Services(pc_a).tidy_shared_statuses() == [EP.canonical]
+    assert [p.state for p in SharedTree(mac).presence(EP)] == ["removed"]
+    assert Services(pc_a).tidy_shared_statuses() == []
+
+
 def test_a_hand_off_the_target_took_over_can_be_removed_by_hand_on_the_sender(pair):
     """Flex 2026-12-01: Remove refused a handed-off episode ("this device no longer runs it") even after the
     Legion had taken it over, so its 382 GB of captures could not be freed."""

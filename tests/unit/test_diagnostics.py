@@ -116,6 +116,24 @@ def test_bundle_contents_redaction_and_no_media(fresh_logging, tmp_path):
     assert not any(n.startswith("episodes/") for n in zipfile.ZipFile(res2["path"]).namelist())
 
 
+def test_bundle_carries_the_hand_off_records_without_their_secrets(fresh_logging, tmp_path):
+    """Legion 2026-12-02: a stuck hand-off could not be read from the bundle; its adoption and media records were
+    left out. They go in now, with a direct hand-off's token hidden."""
+    prof = Profile.from_dict({"schema": SCHEMA, "machine": "T", "os": "linux", "data_root": str(tmp_path / "d"),
+                              "media_root": str(tmp_path / "m")})
+    ws = EpisodeWorkspace(prof, EP)
+    ws.store.create(import_v38(json.loads(FIX.read_text())), by="t", reason="f")
+    state = prof.episode_state_dir(EP)
+    (state / "adopted.json").write_text(json.dumps({"from": {"device": "PC-1"}, "direct": {"token": "s3cret"},
+                                                    "media": [{"artifact": "capture:L1:tbc", "status": "missing"}]}))
+    (state / "media.json").write_text(json.dumps({"media": [{"artifact": "capture:L1:tbc", "status": "present"}]}))
+    res = build_bundle(prof, tmp_path / "b.zip", episodes=["DS9:S01E20"], logs_dir=fresh_logging)
+    z = zipfile.ZipFile(res["path"])
+    adopted = z.read("episodes/DS9-S01E20/adopted.json").decode()
+    assert "PC-1" in adopted and "capture:L1:tbc" in adopted and "s3cret" not in adopted and "<hidden>" in adopted
+    assert "present" in z.read("episodes/DS9-S01E20/media.json").decode()
+
+
 def test_cli_bundle(fresh_logging, tmp_path, monkeypatch, capsys):
     from fstk.cli.main import main
 

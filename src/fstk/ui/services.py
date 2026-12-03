@@ -137,26 +137,72 @@ class Services:
             return None, ""
         return tree.confirm_received(EpisodeId.parse(str(episode)), step=step, actor=actor)
 
+    def tidy_shared_statuses(self) -> list[str]:
+        """Episodes removed here that the shared folder still showed as active here (``SharedTree.tidy_removed``)."""
+        tree = self.shared_tree()
+        if tree is None:
+            return []
+        try:
+            return tree.tidy_removed()
+        except (OSError, FstkError):
+            LOG_SETTINGS.exception("could not tidy this machine's shared statuses")
+            return []
+
     def awaiting_media(self) -> list[str]:
         """Episodes taken over here whose media are not all here yet and that have not run here: their work joins
         the queue once the media are brought (kept across a restart: read from the adoption and media records)."""
-        from fstk.workspace.shared import ADOPTED_MARKER, still_missing
-
         out = []
         for ep in self.episodes():
-            with contextlib.suppress(OSError, ValueError, FstkError):
-                state = self.profile.episode_state_dir(ep)
-                adopted = state / ADOPTED_MARKER
-                if not adopted.is_file() or self.jobs(ep) or self.queue_item(ep) is not None:
-                    continue
-                doc = read_json(adopted)
-                if (doc.get("from") or {}).get("fork"):
-                    continue
-                latest = state / "media.json"
-                rows = (read_json(latest).get("media") if latest.is_file() else None) or doc.get("media") or []
-                if still_missing(rows):
-                    out.append(ep.canonical)
+            out += self._awaiting(ep)
         return out
+
+    def ran_here(self, episode: str | EpisodeId) -> bool:
+        """A step of one of the episode's jobs passed on this machine. A job that is only queued, or that stopped
+        before any step passed (blocked by disk space, say), has not run here: a taken-over episode's media are
+        still brought over for it (Legion 2026-12-02: a queued intake kept the interrupted bring from resuming)."""
+        ep = episode if isinstance(episode, EpisodeId) else EpisodeId.parse(str(episode))
+        plans = self.workspace(ep).state_dir / "plans"
+        for job in self.jobs(ep):
+            with contextlib.suppress(OSError, ValueError):
+                steps = (read_json(plans / job / "state.json").get("steps") or {}).values()
+                if any(st.get("status") == "passed" for st in steps):
+                    return True
+        return False
+
+    def media_coming(self, episode: str | EpisodeId) -> str:
+        """Why the episode's queued work waits ('' when it need not): it was taken over from another machine whose
+        media are not all here yet and nothing has run here. Without this, its intake planned an Archive download of
+        captures that were on their way over (Legion 2026-12-02: a 303 GiB download blocked by disk space)."""
+        ep = episode if isinstance(episode, EpisodeId) else EpisodeId.parse(str(episode))
+        return f"waiting for its media to come over from {self._adopted_from(ep)}" \
+            if ep.canonical in self._awaiting(ep) else ""
+
+    def _awaiting(self, ep: EpisodeId) -> list[str]:
+        from fstk.workspace.shared import ADOPTED_MARKER, still_missing
+
+        with contextlib.suppress(OSError, ValueError, FstkError):
+            state = self.profile.episode_state_dir(ep)
+            adopted = state / ADOPTED_MARKER
+            if not adopted.is_file() or self.ran_here(ep):
+                return []
+            doc = read_json(adopted)
+            if (doc.get("from") or {}).get("fork"):
+                return []
+            latest = state / "media.json"
+            rows = (read_json(latest).get("media") if latest.is_file() else None) or doc.get("media") or []
+            return [ep.canonical] if still_missing(rows) else []
+        return []
+
+    def _adopted_from(self, ep: EpisodeId) -> str:
+        from fstk.workspace.shared import ADOPTED_MARKER
+
+        with contextlib.suppress(OSError, ValueError, FstkError):
+            doc = read_json(self.profile.episode_state_dir(ep) / ADOPTED_MARKER)
+            src = doc.get("from") or {}
+            name = src.get("device") if isinstance(src, dict) else src
+            if name:
+                return str(name).rsplit("-", 1)[0]
+        return "the other machine"
 
     def completed_handoffs(self) -> list[dict]:
         """This machine's hand-offs whose target confirmed it has everything, checked, and works on it."""
@@ -1336,8 +1382,10 @@ class Services:
         def factory(plan_path, events, priority):
             return Engine(self.profile, load_plan(plan_path), actor=actor, events=events, priority=priority)
 
-        return QueueRunner(self.queue_store(), planner=self.queue_plan, engine_factory=factory,
-                           timings=self.timings())
+        runner = QueueRunner(self.queue_store(), planner=self.queue_plan, engine_factory=factory,
+                             timings=self.timings())
+        runner.media_gate = self.media_coming       # a taken-over episode waits for its media to come over
+        return runner
 
     @staticmethod
     def sleep_command(os_name: str | None = None) -> list[str]:
@@ -1624,6 +1672,23 @@ class Services:
                 + (f" (pid {pid})" if pid else "") + ", so its steps cannot be changed from here. Use the Refresh icon "
                 "in that window, or close it (or wait for it to finish) and try again.") from exc
 
+    def requeue_after_space(self, episode: str | EpisodeId, job: str | None = None) -> bool:
+        """The job's steps that disk space blocked now fit (re-checked on the Progress tab): its queue item, stopped
+        as blocked by space, waits in the queue again, as the Queue tab's re-check does. Without this the step read
+        "pending" while the item stayed blocked and nothing started (Legion 2026-12-02). ``job`` None: every such
+        item of the episode (its media came over, so what it downloads shrank). True if an item was put back."""
+        from fstk.workflow.queue import BLOCKED
+
+        ep = episode if isinstance(episode, EpisodeId) else EpisodeId.parse(str(episode))
+        store = self.queue_store()
+        back = False
+        for it in list(store.items):
+            if (it.episode == ep.canonical and (job is None or it.job == job) and it.status == BLOCKED
+                    and "SPACE FAIL" in (it.detail or "")):
+                store.retry(it.id)
+                back = True
+        return back
+
     def recheck_queue_space(self, runner) -> list[dict]:
         """The Refresh icon of the queue: re-measure free space for every item that stopped as blocked by it.
 
@@ -1729,11 +1794,12 @@ class Services:
         taken = "" if handed_over else self.taken_over_by(ep)
         removed = remove_episode(self.profile, ep, scope, manifest, actor=actor,
                                  handed_over=handed_over or bool(taken))
-        if taken and not self.profile.episode_state_dir(ep).is_dir():   # the project went: it lives there now
-            tree = self.shared_tree()
-            with contextlib.suppress(OSError, FstkError):
-                if tree is not None:
-                    tree.mark_released(ep, {"device": taken})
+        tree = self.shared_tree()
+        with contextlib.suppress(OSError, FstkError):
+            if tree is not None and taken and not self.profile.episode_state_dir(ep).is_dir():
+                tree.mark_released(ep, {"device": taken})          # the project went: it lives there now
+            elif tree is not None and not taken and not handed_over:
+                tree.mark_removed(ep)                              # nothing works on it here: peers stop seeing it active
         store.drop_episode(str(ep))                    # its waiting queue items would only fail now
         return removed
 

@@ -1211,6 +1211,35 @@ def test_recheck_queue_space_requeues_what_fits_and_updates_what_does_not(servic
 
 
 @pytest.mark.gui
+def test_a_progress_tab_space_recheck_that_fits_puts_the_blocked_queue_item_back(services, qtbot, monkeypatch):
+    """Legion 2026-12-02 (S02E15): the re-check said "enough space now, step is pending again", but its queue item
+    stayed blocked and nothing started."""
+    from types import SimpleNamespace
+
+    from fstk.ui.app import MainWindow
+    from fstk.workflow.progress import ProgressTracker
+    from fstk.workflow.queue import BLOCKED, QUEUED
+
+    w = MainWindow(services, actor="op")
+    qtbot.addWidget(w)
+    store = services.queue_store()
+    it = store.add("DS9:S01E20", "intake")
+    it.status, it.detail, it.job = BLOCKED, "download: SPACE FAIL | planned=303 GiB", "jx"
+    store.save()
+    monkeypatch.setattr(type(w), "episode", property(lambda self: "DS9:S01E20"))
+    monkeypatch.setattr(w, "show_episode", lambda ep: None)
+    w.tracker = ProgressTracker({"job": "jx", "episode": "DS9:S01E20",
+                                 "steps": [{"id": "download", "stage": "archive-download"}]})
+    monkeypatch.setattr(services, "recheck_space",
+                        lambda ep, job, **kw: {"download": SimpleNamespace(ok=True, describe=lambda: "SPACE PASS")})
+    started = []
+    monkeypatch.setattr(w.queue_runner, "start", lambda: started.append(1))
+    w.recheck_space()
+    assert store.get(it.id).status == QUEUED and started
+    assert "waits in the queue again" in w.log.toPlainText()
+
+
+@pytest.mark.gui
 def test_the_banner_does_not_announce_a_step_blocked_only_because_an_earlier_one_has_not_run(services, qtbot):
     """Owner 2026-12-01: "Encode is blocked." on the banner while Video quality was still running. The table keeps
     the status; the banner names a step that holds the run up for a reason of its own."""
