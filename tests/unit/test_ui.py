@@ -1248,7 +1248,7 @@ def test_the_app_has_an_icon_so_its_tray_and_notifications_can_show(services, qt
     from fstk.ui.app import MainWindow, app_icon
 
     icon = app_icon()
-    assert not icon.isNull() and {s.width() for s in icon.availableSizes()} >= {16, 32}
+    assert not icon.isNull() and icon.availableSizes()
     w = MainWindow(services, actor="op")
     qtbot.addWidget(w)
     assert not w.tray.icon().isNull() and not w.windowIcon().isNull()
@@ -1364,3 +1364,16 @@ def test_the_reviews_list_follows_queue_runs_and_a_stale_choice_records_nothing(
     w.decide("APPROVED")                                     # the list still showed it: nothing is recorded
     after = len(list((services.workspace("S01E20").state_dir / "approvals").glob("*.json")))
     assert told == ["Review list updated"] and after == before and w.reviews.count() == 0
+
+
+def test_the_app_icon_comes_from_its_file_and_falls_back_to_the_drawn_one(services, monkeypatch, tmp_path):
+    import sys
+
+    import fstk.ui.app as appmod
+
+    icon = appmod.app_icon()
+    assert (appmod.ICON_DIR / "fstk.ico").is_file() and (appmod.ICON_DIR / "fstk.png").is_file()
+    assert max(s.width() for s in icon.availableSizes()) >= 256        # the file, not the drawn 16–256 set
+    monkeypatch.setattr(appmod, "ICON_DIR", tmp_path)                   # a copy without the files
+    assert not appmod.app_icon().isNull()
+    assert appmod.set_windows_app_id() is (sys.platform == "win32")

@@ -3190,7 +3190,9 @@ class MainWindow(QMainWindow):
 def main(argv: list[str] | None = None) -> int:
     real_run = argv is None
     argv = list(sys.argv[1:] if argv is None else argv)
+    set_windows_app_id()                       # before any window: the taskbar shows our icon, not Python's
     app = QApplication.instance() or QApplication([sys.argv[0], *argv])
+    app.setWindowIcon(app_icon())
     if real_run:                                     # not a test: keep an application log and catch crashes
         from fstk.core import applog
 
@@ -3232,8 +3234,40 @@ def _machine_of(presence) -> str:
     return str(name) if name else presence.device
 
 
+ICON_DIR = Path(__file__).resolve().parents[1] / "data" / "icons"
+#: Windows groups taskbar buttons by this id; without it the window counts as Python's (Python's icon, Python's
+#: group). Shortcuts made by tools/windows/make-shortcut.ps1 carry the same id, so a pinned app and the running window
+#: are one button.
+APP_USER_MODEL_ID = "FromStunToKill.App"
+
+
+def set_windows_app_id() -> bool:
+    """Tell Windows this process is FromStunToKill, not pythonw.exe. Must run before the first window appears."""
+    if sys.platform != "win32":
+        return False
+    try:
+        import ctypes
+
+        return ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_USER_MODEL_ID) == 0
+    except (AttributeError, OSError):
+        return False
+
+
 def app_icon():
-    """The app's icon, drawn here (no image file to lose): a silver disc with its centre hole, on a dark tile."""
+    """The app's icon: ``data/icons/fstk.ico`` (Windows) or ``fstk.png``, else one drawn here (a silver disc with
+    its centre hole, on a dark tile) so a copy without the files still has an icon."""
+    from PySide6.QtGui import QIcon
+
+    for name in (("fstk.ico", "fstk.png") if sys.platform == "win32" else ("fstk.png", "fstk.ico")):
+        path = ICON_DIR / name
+        if path.is_file():
+            icon = QIcon(str(path))
+            if not icon.isNull() and icon.availableSizes():
+                return icon
+    return _drawn_icon()
+
+
+def _drawn_icon():
     from PySide6.QtCore import QPointF, QRectF
     from PySide6.QtGui import QBrush, QColor, QIcon, QPainter, QPen, QPixmap, QRadialGradient
 

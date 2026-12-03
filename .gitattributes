@@ -13,3 +13,6 @@ tools/launch.sh        text eol=lf
 FromStunToKill.cmd     text eol=crlf
 tools/launch.ps1       text eol=crlf
 *.whl                  binary
+*.ico binary
+*.icns binary
+FromStunToKill.app/Contents/MacOS/FromStunToKill text eol=lf

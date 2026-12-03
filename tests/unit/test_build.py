@@ -84,3 +84,18 @@ def test_nothing_is_defined_after_a_modules_main_guard():
                     and k != len(body) - 1):
                 bad.append(f"{path.relative_to(src)}:{body[k + 1].lineno}")
     assert not bad, f"code after the __main__ guard: {bad}"
+
+
+def test_the_mac_app_wrapper_starts_the_launcher_and_carries_the_icon():
+    import plistlib
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    contents = root / "FromStunToKill.app" / "Contents"
+    info = plistlib.loads((contents / "Info.plist").read_bytes())
+    assert (contents / "Resources" / f"{info['CFBundleIconFile']}.icns").is_file()
+    script = (contents / "MacOS" / info["CFBundleExecutable"]).read_text(encoding="utf-8")
+    assert script.startswith("#!/bin/sh") and "tools/launch.sh" in script and "\r" not in script
+    shortcut = (root / "tools" / "windows" / "make-shortcut.ps1").read_text(encoding="utf-8")
+    from fstk.ui.app import APP_USER_MODEL_ID
+    assert f'"{APP_USER_MODEL_ID}"' in shortcut and "fstk.ico" in shortcut and "launch.ps1" in shortcut

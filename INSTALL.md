@@ -10,6 +10,13 @@ The folder itself is never written to, so one copy can serve Windows, Mac and Li
 | Apple Silicon Mac (macOS 15 or newer) | `FromStunToKill.command` |
 | Linux | `./FromStunToKill.sh` |
 
+**With the app's icon.** On Windows, run once per machine (and again after the app folder moves):
+`powershell -NoProfile -ExecutionPolicy Bypass -File W:\FromStunToKill\tools\windows\make-shortcut.ps1`. It puts a
+FromStunToKill shortcut with the icon on the Desktop and in the Start menu; pin that one (unpin any old FromStunToKill
+or Python button first), and the pinned button and the running app are one taskbar button with the icon. On the Mac,
+double-click `FromStunToKill.app` in the app folder (drag it to the Dock to keep it there); the first time, right-click
+→ Open. Both start the app as the launchers above do.
+
 On every start in a terminal window the launcher also checks that the tools the profile names still exist (for example a
 folder you cleaned up) and, if one is gone, offers to run setup to find or install it again before the app opens.
 

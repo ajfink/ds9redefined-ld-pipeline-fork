@@ -1,0 +1,13 @@
+#!/bin/sh
+# macOS: double-click FromStunToKill.app (it carries the app's icon). It starts the app the way
+# FromStunToKill.command does (tools/launch.sh builds or updates this Mac's Python environment first), without a
+# Terminal window. The app folder is the one that contains FromStunToKill.app.
+root=$(CDPATH= cd -- "$(dirname -- "$0")/../../.." && pwd)
+# Finder starts apps with a minimal PATH; add the usual Python install locations.
+PATH="/opt/homebrew/bin:/usr/local/bin:/Library/Frameworks/Python.framework/Versions/Current/bin:$PATH"
+export PATH
+log="${TMPDIR:-/tmp}/fstk-launch.log"
+if ! /bin/sh "$root/tools/launch.sh" "$@" >"$log" 2>&1; then
+  osascript -e "display alert \"FromStunToKill did not start\" message \"Double-click FromStunToKill.command in the app folder to see why. Details: $log\""
+  exit 1
+fi

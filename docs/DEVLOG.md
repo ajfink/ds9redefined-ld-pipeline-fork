@@ -2432,3 +2432,25 @@ index when it saves into the packaged folder (`update_index`). S02E14's runner-u
 the least distinct pack so far.
 Tests: reviews (decided not offered again; the list follows a queue run; a stale choice records nothing), step words,
 interrupted after a restart, index update. Suite 935 passed, 1 skipped.
+
+## CP135 — a permanent app icon: taskbar, shortcuts, Dock (2026-12-02)
+
+The taskbar showed Python's icon: Windows groups windows by the process (`pythonw.exe`), so the icon drawn in CP125
+only reached the window itself. Owner: use the existing phaser icon (`launcher-assets` of the v15 app) and roll out
+the proposed steps.
+- Icon files in the app: `src/fstk/data/icons/fstk.ico` (16–256 px) and `fstk.png` (512 px). `app_icon()` loads
+  the .ico on Windows, the .png elsewhere, and falls back to the drawn disc when the files are missing.
+- `set_windows_app_id()`: before the first window, the app sets its AppUserModelID (`FromStunToKill.App`), so
+  Windows treats it as its own app and shows its icon on the taskbar. `main()` also sets the application icon
+  before the window exists.
+- `tools/windows/make-shortcut.ps1`, rewritten: it had pointed at an old venv path and started Python directly,
+  bypassing the launcher. Its shortcuts (Desktop and Start menu) now start `tools\launch.ps1` (as
+  FromStunToKill.cmd does), minimized, with the .ico as their icon and the same AppUserModelID set through the
+  shortcut's property store (a small C# helper via Add-Type), so a pinned shortcut and the running window are one
+  taskbar button. Not yet run on Windows: the first run is on the owner's machine.
+- `FromStunToKill.app` at the top of the app folder (Info.plist, `Contents/MacOS/FromStunToKill`,
+  `Resources/fstk.icns`): runs tools/launch.sh without a Terminal window and shows an alert pointing to
+  FromStunToKill.command if it does not start. The .icns lives only there.
+- `.gitattributes`: .ico/.icns binary; the bundle's script keeps LF. INSTALL.md says how to make the shortcut and
+  use the Mac app.
+Suite 937 passed, 1 skipped.
