@@ -283,9 +283,11 @@ class VideoQuality(Stage):
                         flagged_frames.append({"frame": jc, "reason": "flash/scene event (defect area cap)"})
                         continue
                     grain = (metrics["grain"][-1]["std"] if metrics["grain"] else grain_default)
+                    resid = measure._residual(yc) if boxes else None      # once per frame, not once per defect
                     for b in boxes:
                         fix, why = conceal.plan_fix(jc, yc, {-1: (ym, mm), 1: (yn, mn)}, b,
-                                                    max_cost=conceal.expected_cost(grain), cur_mask=mc)
+                                                    max_cost=conceal.expected_cost(grain), cur_mask=mc,
+                                                    cur_residual=resid)
                         if fix is not None and 1 <= jc < frames - 1:
                             fixes.append(fix)
                         else:

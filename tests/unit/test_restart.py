@@ -205,6 +205,8 @@ def test_restart_starts_the_new_copy_only_after_this_one_let_go(tmp_path, qtbot,
     seen = []
     monkeypatch.setattr(app_mod.QProcess, "startDetached",
                         lambda *a, **k: seen.append(w.queue_runner._runner_lock is None) or True)
+    monkeypatch.setattr(app_mod, "launch_new_copy", lambda: seen.append(w.queue_runner._runner_lock is None) or 4242)
+    monkeypatch.setattr(app_mod, "preflight_new_copy", lambda: "")
     w.restart_app()
     assert seen == [True]                                   # started after the queue-runner lock was released
 
@@ -253,3 +255,27 @@ def test_restart_when_idle_waits_for_file_transfers(tmp_path, qtbot, monkeypatch
     w._media_progress = {}
     w._restart_if_idle()
     assert restarted == [True] and not w._idle_watch.isActive()
+
+
+def test_a_new_copy_that_dies_at_once_leaves_its_words_in_the_restart_log(tmp_path, monkeypatch):
+    """Mac 2026-12-02/03: restarted copies vanished without a line in any log."""
+    import os
+    import time
+
+    import pytest
+
+    from fstk.core import applog
+    from fstk.ui import app as app_mod
+
+    if os.name == "nt":
+        pytest.skip("Windows keeps the QProcess restart")
+    monkeypatch.setattr(applog, "log_dir", lambda: tmp_path)
+    monkeypatch.setattr(app_mod.sys, "executable", "/bin/sh")
+    monkeypatch.setattr(app_mod.sys, "argv", ["-c", "echo 'SyntaxError: unexpected EOF' >&2; exit 1"])
+    assert app_mod.launch_new_copy() > 0
+    log = tmp_path / "fstk-restart.log"
+    deadline = time.monotonic() + 10
+    while "SyntaxError" not in log.read_text() and time.monotonic() < deadline:
+        time.sleep(0.1)
+    text = log.read_text()
+    assert "--- restart " in text and "SyntaxError: unexpected EOF" in text

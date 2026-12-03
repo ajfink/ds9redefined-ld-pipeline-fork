@@ -52,26 +52,40 @@ def _ring(shape, x, y, w, h, ring):
 
 
 def plan_fix(frame: int, cur: np.ndarray, sources: dict[int, tuple[np.ndarray, np.ndarray]], d: Dropout, *,
-             max_cost: float, cur_mask: np.ndarray | None = None) -> tuple[Fix | None, str]:
-    """Best fix for one defect, or (None, reason). ``sources``: {-1: (prev_luma, prev_mask), 1: (next_luma, next_mask)}."""
+             max_cost: float, cur_mask: np.ndarray | None = None,
+             cur_residual: np.ndarray | None = None) -> tuple[Fix | None, str]:
+    """Best fix for one defect, or (None, reason). ``sources``: {-1: (prev_luma, prev_mask), 1: (next_luma, next_mask)}.
+    ``cur_residual``: ``_residual(cur)``, when the caller computed it once for the frame's defects.
+
+    Works on the ring's own pixels: the motion search used to shift the whole frame twice per candidate offset
+    (98 full-frame copies per defect, about 50 ms each), which made video-quality the slowest step of a delivery
+    (5.5-8 h, 2026-12-03). Same pixels, same order, same arithmetic: the result is identical, wrap-around at the
+    picture's edges included (``np.roll`` wrapped too)."""
     h_img, w_img = cur.shape
     x, y, w, h = even_rect(d, w_img, h_img)
-    ring = _ring(cur.shape, x, y, w, h, RING)
+    y0, y1 = max(0, y - RING), min(h_img, y + h + RING)
+    x0, x1 = max(0, x - RING), min(w_img, x + w + RING)
+    local = np.ones((y1 - y0, x1 - x0), bool)
+    local[y - y0:y - y0 + h, x - x0:x - x0 + w] = False
     if cur_mask is not None:
-        ring &= ~cur_mask
-    if ring.sum() < 40:
+        local &= ~cur_mask[y0:y1, x0:x1]
+    if local.sum() < 40:
         return None, "no clean surround to compare"
+    ry, rx = np.nonzero(local)
+    ry += y0
+    rx += x0
+    ref = cur[ry, rx]
     best, best_cost = None, 1e9
     for src, (img, msk) in sources.items():
         for dy in range(-SEARCH, SEARCH + 1, 2):
+            ys_idx = (ry + dy) % h_img
             for dx in range(-SEARCH, SEARCH + 1, 2):
                 xs, ys = x + dx, y + dy
                 if xs < 0 or ys < 0 or xs + w > w_img or ys + h > h_img:
                     continue
                 if msk[ys:ys + h, xs:xs + w].any():
                     continue                                    # the source has its own defect there
-                shifted = np.roll(np.roll(img, -dy, axis=0), -dx, axis=1)   # shifted[p] = img[p + (dy, dx)]
-                cost = float(np.abs(shifted[ring] - cur[ring]).mean())
+                cost = float(np.abs(img[ys_idx, (rx + dx) % w_img] - ref).mean())
                 if cost < best_cost:
                     best, best_cost = (src, dx, dy), cost
     if best is None:
@@ -81,7 +95,8 @@ def plan_fix(frame: int, cur: np.ndarray, sources: dict[int, tuple[np.ndarray, n
     src, dx, dy = best
     img = sources[src][0]
     patch = img[y + dy:y + dy + h, x + dx:x + dx + w]
-    pr, rr = _residual(patch)[2:-2, 2:-2], _residual(cur)[ring]
+    resid = _residual(cur) if cur_residual is None else cur_residual
+    pr, rr = _residual(patch)[2:-2, 2:-2], resid[ry, rx]
     if pr.size and rr.size and rr.std() > 1e-6:
         ratio = float(pr.std() / rr.std())
         if not GRAIN_BAND[0] <= ratio <= GRAIN_BAND[1]:

@@ -153,7 +153,7 @@ def dropout_mask(prev: np.ndarray, cur: np.ndarray, nxt: np.ndarray, *, threshol
     real detail change is not a defect.
     """
     p, c, n = (a.astype(np.float32) for a in (prev, cur, nxt))
-    med = np.median(np.stack([p, c, n]), axis=0)
+    med = np.maximum(np.minimum(p, c), np.minimum(np.maximum(p, c), n))    # median of three, without a sort
     candidate = (np.abs(c - med) > threshold) & (np.abs(p - n) < static)
     k = cv2.getStructuringElement(cv2.MORPH_RECT, (min_run, 1))
     closed = cv2.morphologyEx(candidate.astype(np.uint8), cv2.MORPH_CLOSE, k)

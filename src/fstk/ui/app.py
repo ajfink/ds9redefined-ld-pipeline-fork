@@ -80,6 +80,50 @@ def code_stamp() -> tuple[int, int]:
     return count, newest
 
 
+def preflight_new_copy(timeout: float = 180.0) -> str:
+    """Start the app's code in the folder as a new copy would, without opening a window: "" when it imports, else
+    why not. A restart onto a sync still being written started a copy that died before it could log anything,
+    and the app was simply gone (Mac 2026-12-02/03: three times, each while an update was being copied in)."""
+    import subprocess
+
+    from fstk.tools.process import hidden
+
+    src = Path(__file__).resolve().parent.parent.parent
+    code = "import sys; sys.path.insert(0, sys.argv[1]); import fstk.ui.app"
+    try:
+        r = subprocess.run([sys.executable, "-c", code, str(src)], stdin=subprocess.DEVNULL, capture_output=True,
+                           text=True, errors="replace", timeout=timeout, env={**os.environ, "QT_QPA_PLATFORM":
+                                                                            "offscreen"}, **hidden())
+    except subprocess.TimeoutExpired:
+        return f"loading it took longer than {timeout:.0f} s"
+    except OSError as exc:
+        return f"could not start Python: {exc}"
+    if r.returncode == 0:
+        return ""
+    lines = [ln for ln in (r.stderr or "").strip().splitlines() if ln.strip()]
+    return (lines[-1] if lines else f"exit code {r.returncode}")[:300]
+
+
+def launch_new_copy() -> int:
+    """macOS/Linux: start this app again in a session of its own; what it prints before its own log is set up goes
+    to fstk-restart.log in the log folder (debug bundles carry it). Returns its pid."""
+    import subprocess
+    from datetime import datetime
+
+    from fstk.core.applog import log_dir
+    from fstk.tools.process import hidden
+
+    path = log_dir() / "fstk-restart.log"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "a", encoding="utf-8") as fh:
+        when = datetime.now().astimezone().isoformat(timespec="seconds")
+        fh.write(f"\n--- restart {when} from pid {os.getpid()}: {sys.executable} {sys.argv}\n")
+        fh.flush()
+        child = subprocess.Popen([sys.executable, *sys.argv], stdin=subprocess.DEVNULL, stdout=fh,
+                                 stderr=subprocess.STDOUT, start_new_session=True, close_fds=True, **hidden())
+    return child.pid
+
+
 def _report_ui_error(exc_type, exc, tb) -> None:
     """An error in a button or window: tell the person instead of nothing happening (it is also logged)."""
     if _report_ui_error.busy or QApplication.instance() is None:
@@ -1164,7 +1208,13 @@ class MainWindow(QMainWindow):
         from fstk.build import RUNNING, read_build
 
         now = read_build()
-        if code_stamp() == self._code_at_start and now.key == RUNNING.key:
+        stamp = code_stamp()
+        if stamp == self._code_at_start and now.key == RUNNING.key:
+            return False
+        # a sync may still be writing: act only once two checks in a row (two minutes apart) see the same files
+        seen, self._update_seen = getattr(self, "_update_seen", None), (stamp, now.key)
+        if seen != (stamp, now.key):
+            LOG.info("the app's files are changing (%s); waiting for them to settle", now.text())
             return False
         self.code_watch.stop()
         newer = f"A newer version ({now.text()})" if now.key != RUNNING.key else "A newer version"
@@ -1225,13 +1275,38 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "Work is running", "Restart the app after the running work ends, or use "
                                     "“Restart when idle”.")
             return
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            why = preflight_new_copy()
+        finally:
+            QApplication.restoreOverrideCursor()
+        if why:
+            LOG.warning("restart: the new copy would not start: %s", why)
+            self.append_log(f"not restarting: the version in the app's folder does not start yet ({why}); it is "
+                            "checked again in a few minutes", "warn")
+            self.set_banner(f"Not restarting yet: the version in the app's folder does not start ({why}). If it is "
+                            "still being copied in, this clears by itself; the app checks again in a few minutes.",
+                            "warn", kind="needs")
+            self._update_seen = None                     # watch again; a later, complete copy is offered anew
+            self.code_watch.start()
+            return
         LOG.info("action restart-app")
         self._restarting = True                          # closeEvent starts the new copy once this one has let go
         if not self.close():
             self._restarting = False
 
     def _start_new_copy(self) -> None:
-        """Restart, second half: this window has stopped its work and released the queue; start the fresh copy."""
+        """Restart, second half: this window has stopped its work and released the queue; start the fresh copy.
+        On macOS and Linux the new copy runs in a session of its own, and what it prints before its log is set up
+        goes to fstk-restart.log in the log folder (debug bundles carry it), so a copy that dies at once leaves a trace."""
+        if os.name != "nt":
+            try:
+                pid = launch_new_copy()
+                LOG.info("restart: started the new copy, pid %s", pid)
+            except OSError as exc:
+                LOG.warning("restart: could not start a new copy of the app: %s", exc)
+                QMessageBox.warning(self, "Could not restart", "Start FromStunToKill again yourself.")
+            return
         if not QProcess.startDetached(sys.executable, list(sys.argv)):
             LOG.warning("restart: could not start a new copy of the app")
             QMessageBox.warning(self, "Could not restart", "Start FromStunToKill again yourself.")

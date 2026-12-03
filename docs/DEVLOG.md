@@ -2559,3 +2559,48 @@ Noted, not changed:
   "CP139 (3832a9d)" and again at 08:11 for "CP139 (0d4bc11)"), because the sync lands a moment before the commit.
 
 Suite 951 passed, 1 skipped.
+
+## CP141 — video-quality's dropout search about 20× faster, same results (2026-12-03)
+
+Owner: "is there any way to speed this up? Could the GPU be leveraged?" The step took 5.5 h (Legion) to 7.9 h (Flex)
+per episode, while the encode, which reads the same chain, takes about 2 h. The difference is the Python work per
+frame. A benchmark of the measures at the master's size (760×486, five dropouts a frame; S02E14 found 285,984 in
+65,252 frames, about 4.4 a frame) put it at 234 ms a frame: `conceal.plan_fix` 49 ms per dropout,
+`dropout_mask` 17 ms.
+
+- `plan_fix` shifted the whole frame twice (`np.roll`) for each of the 98 candidate offsets of every dropout, then
+  compared only the few hundred pixels of the ring around it. It now indexes those ring pixels directly, with the
+  same wrap-around at the picture's edges that `np.roll` gave, in the same order: identical costs, choices and
+  fixes. The frame's grain residual is computed once per frame, not once per dropout.
+- `dropout_mask`'s median of three frames uses min/max instead of a sort (`np.median`); identical values.
+- Benchmark: 234 ms → 11 ms a frame (2.0 ms per dropout, 2.0 ms for the mask). The step should now be bound by
+  reading the chain, so expect it to take about as long as the encode rather than three times longer; the real
+  figure shows in the next delivery's log.
+- `tests/unit/test_conceal_speed.py` keeps the old `plan_fix` verbatim and checks the new one returns exactly the
+  same `Fix` or reason on 12 scenes: dropouts at the edges (wrap-around), a defect in the source frame, with and
+  without the current mask and the shared residual, three cost limits. It also checks the median against numpy's.
+
+On the GPU: not needed for this. The cost was wasted copying, not arithmetic. What remains per frame (reading
+frames from vspipe, the chain's own filters, the FFV1 writer when the lossless intermediate is on) is the same work
+the encode does. A GPU would only help after that point, and moving frames to and from it would cost about as much
+as the measures now do.
+
+## CP142 — no restart onto an update still being copied in; a restart that fails leaves a trace (2026-12-03)
+
+Mac: "The Mac version keeps crashing." The Mac log shows no crash. Each disappearance was an automatic restart for
+an update ("the app's folder now holds CP138 (97db2bf) (this window runs CP136 (97db2bf))", 23:49; CP139 at 08:08;
+CP140 at 12:54) after which no new session started until the app was opened by hand. In each of those the new
+checkpoint's DEVLOG was already in the folder but its commit was not: the sync was still writing files. The new
+copy started, met half-written code and died before its log was set up, and its output went nowhere. The
+restarts that did come back (23:47, 12:50) were onto files already complete.
+
+- An update is acted on only when two checks in a row, two minutes apart, see the same files (count and newest
+  change) and the same version. Before that the log says the files are changing.
+- Before closing for a restart, the app imports its code in the folder in a separate Python process, without a
+  window (`preflight_new_copy`). If that fails it does not restart: the log and banner give the error, and it
+  checks again in a few minutes.
+- On macOS and Linux the new copy starts in a session of its own (`launch_new_copy`). Anything it prints before
+  its own log is set up goes to `fstk-restart.log` in the log folder, which debug bundles include. Windows keeps
+  the QProcess restart that has worked there.
+
+Suite 968 passed, 1 skipped (`test_main_window_smoke` failed once under load and passed on rerun, as before).

@@ -668,8 +668,50 @@ def test_an_update_while_the_app_is_open_is_noticed(services, qtbot, monkeypatch
     qtbot.addWidget(w)
     assert w.check_code_updated() is False
     monkeypatch.setattr(app_mod, "code_stamp", lambda: (999, 1))
-    assert w.check_code_updated() is True
+    assert w.check_code_updated() is False              # first sight: a sync may still be writing
+    assert w.check_code_updated() is True               # the same files two checks running: settled
     assert "newer version" in w.banner.text().lower() and not w.code_watch.isActive()
+
+
+@pytest.mark.gui
+def test_an_update_still_being_copied_in_is_not_acted_on(services, qtbot, monkeypatch):
+    """Mac 2026-12-02/03: the app restarted onto files still being synced; the new copy died before logging."""
+    from fstk.ui import app as app_mod
+    from fstk.ui.app import MainWindow
+
+    w = MainWindow(services, actor="op")
+    qtbot.addWidget(w)
+    stamps = iter([(999, 1), (1000, 2), (1001, 3), (1001, 3)])
+    monkeypatch.setattr(app_mod, "code_stamp", lambda: next(stamps))
+    assert [w.check_code_updated() for _ in range(3)] == [False, False, False]
+    assert w.check_code_updated() is True
+
+
+@pytest.mark.gui
+def test_a_restart_onto_code_that_does_not_start_is_not_made(services, qtbot, monkeypatch):
+    from fstk.ui import app as app_mod
+    from fstk.ui.app import MainWindow
+
+    w = MainWindow(services, actor="op")
+    qtbot.addWidget(w)
+    monkeypatch.setattr(app_mod, "preflight_new_copy", lambda: "SyntaxError: unexpected EOF while parsing")
+    closed = []
+    monkeypatch.setattr(w, "close", lambda: closed.append(1) or True)
+    w.code_watch.stop()
+    w.restart_app()
+    assert not closed and not getattr(w, "_restarting", False) and w.code_watch.isActive()
+    assert "does not start yet" in w.log.toPlainText() and "SyntaxError" in w.banner.text()
+
+
+def test_the_preflight_imports_the_app_and_reports_why_it_would_not_start(tmp_path, monkeypatch):
+    from fstk.ui import app as app_mod
+
+    assert app_mod.preflight_new_copy() == ""
+    bad = tmp_path / "python"
+    bad.write_text("#!/bin/sh\necho 'SyntaxError: invalid syntax' >&2\nexit 1\n")
+    bad.chmod(0o755)
+    monkeypatch.setattr(app_mod.sys, "executable", str(bad))
+    assert app_mod.preflight_new_copy() == "SyntaxError: invalid syntax"
 
 
 @pytest.mark.gui
@@ -685,6 +727,7 @@ def test_a_newer_build_names_its_checkpoint_and_restarts_once_idle(services, qtb
     monkeypatch.setattr(w, "busy_here", lambda **kw: busy["v"])
     restarted = []
     monkeypatch.setattr(w, "restart_app", lambda: restarted.append(1))
+    assert w.check_code_updated() is False              # settles first
     assert w.check_code_updated() is True
     assert "CP999" in w.banner.text() and "Restart when the step running now is done" in w.banner.text()
     w.restart_when_idle()
