@@ -217,6 +217,14 @@
     "opening_dvd_frame": 46,
     "seconds": 12.012,
     "runner_up_ncc": 0.645
+   },
+   {
+    "code": "S02E15",
+    "title": "Paradise",
+    "disc": null,
+    "opening_dvd_frame": 56,
+    "seconds": 12.012,
+    "runner_up_ncc": 0.121
    }
   ]
  }
