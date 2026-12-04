@@ -2837,3 +2837,14 @@ retime as done again in seconds, the others kept, and go on at encode. `C:\Users
 scripts from the dry run) can be deleted.
 
 Suite 991 passed, 1 skipped; the lossless-segments test failed once in the full run and passes alone (as before).
+
+## CP149 — cadence review shows more than one frame
+
+Voyager S01E01 (Caretaker, Part I): every 30 s window was flagged, so the windows merged into one interval covering
+the whole episode, and the review showed one frame per interval — a single most-combed frame, no clean comparison
+(no window was clean). `choose_spots` now draws on the finer lists (unmatched runs, video-insert regions, combed runs
+of 10+ frames, short intervals) instead of a merged interval that spans many windows; it picks worst kind first,
+spread across the programme (minimum gap relaxes if there are too few), and when no clean sample exists it uses the
+two calmest windows ("calmest place, for comparison"). Unmatched runs always rank first. On the real report: 6 insert
+places from 0:06 to 32:16 plus 2 comparison frames. The hold itself (repair 7.88 % > 6 %, 17 inserts > 12) is unchanged.
+Tests: tests/unit/test_cadence_spots.py.

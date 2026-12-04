@@ -49,32 +49,79 @@ def plain_reasons(reasons) -> str:
     return ", ".join(seen)
 
 
+LONG_COMBED = 10                # frames: a combed run this long is worth a look on its own
+WHOLE_EPISODE = 2 * 899         # an interval longer than this is a merge of many flagged windows
+
+
+def _candidates(analysis: dict) -> list[dict]:
+    """The places worth showing. A merged interval that covers many windows says nothing about *where*, so the
+    finer lists (unmatched runs, video inserts, long combed runs) stand in for it; short intervals stay as they are."""
+    out: list[dict] = []
+    for key in ("unmatched_spans", "insert_regions"):
+        out.extend(analysis.get(key, []))
+    out.extend(iv for iv in analysis.get("combed_spans", []) if int(iv.get("frame_count", 0)) >= LONG_COMBED)
+    short = [iv for iv in analysis.get("review_intervals", [])
+             if int(iv["end_frame_inclusive"]) - int(iv["start_frame"]) + 1 <= WHOLE_EPISODE]
+    out.extend(short)
+    if not out:                 # nothing finer: fall back to the merged intervals themselves
+        out = list(analysis.get("review_intervals", []))
+    return out
+
+
 def choose_spots(analysis: dict, mics: list[int], limit: int = MAX_SPOTS) -> list[CadenceSpot]:
-    """The flagged intervals, worst kind first, each at its most combed frame; then two clean places."""
+    """Flagged places, worst kind first and spread over the programme, each at its most combed frame; then two
+    clean places (or, when every window is flagged, the calmest two)."""
     count = len(mics)
 
     def rank(iv) -> int:
+        if any("unmatched" in r for r in iv.get("reasons", [])):
+            return 0                # unmatched fields are the worst kind, however the list spells it
         return min((PRIORITY.index(r) for r in iv.get("reasons", []) if r in PRIORITY), default=len(PRIORITY))
 
-    flagged = sorted(analysis.get("review_intervals", []), key=lambda iv: (rank(iv), iv["start_frame"]))
-    spots: list[CadenceSpot] = []
-    used: set[int] = set()
-    for iv in flagged[: max(limit - 2, 1)]:
+    def peak(iv):
         a, b = int(iv["start_frame"]), min(int(iv["end_frame_inclusive"]), count - 2)
         if b < a:
-            continue
+            return None
         f = a + int(np.argmax(mics[a:b + 1]))
-        if f in used:
-            continue
-        used.add(f)
+        return f, int(mics[f])
+
+    cands = []
+    for iv in _candidates(analysis):
+        hit = peak(iv)
+        if hit:
+            cands.append((rank(iv), -hit[1], hit[0], iv))
+    cands.sort(key=lambda c: (c[0], c[1], c[2]))
+    want = max(limit - 2, 1)
+    chosen: list[tuple[int, dict]] = []
+    used: set[int] = set()
+    for gap in (max(count // (2 * want), 1), max(count // (8 * want), 1), 0):
+        for _, _, f, iv in cands:
+            if len(chosen) >= want:
+                break
+            if f in used or any(abs(f - g) < gap for g in used):
+                continue
+            used.add(f)
+            chosen.append((f, iv))
+        if len(chosen) >= want:
+            break
+    spots: list[CadenceSpot] = []
+    for f, iv in sorted(chosen, key=lambda c: c[0]):
         bad = any("unmatched" in r for r in iv.get("reasons", []))
         spots.append(CadenceSpot(f, f"flagged: {plain_reasons(iv.get('reasons', []))}", "bad" if bad else "warn",
                                  list(iv.get("reasons", []))))
-    spots.sort(key=lambda s: s.frame)
-    for iv in analysis.get("clean_samples", [])[:2]:
-        f = min(int(iv["start_frame"]), count - 2)
+    clean = [min(int(iv["start_frame"]), count - 2) for iv in analysis.get("clean_samples", [])[:2]]
+    label = "clean place, for comparison"
+    if not clean:
+        calm = sorted((w for w in analysis.get("windows_30s", [])
+                       if w["end_frame_exclusive"] - w["start_frame"] >= 90),
+                      key=lambda w: (w.get("combed_count", 0), w.get("mic_mean", 0.0)))
+        clean = [(w["start_frame"] + w["end_frame_exclusive"] - 1) // 2 for w in calm[:2]]
+        label = "calmest place, for comparison"
+    for f in clean:
+        f = min(f, count - 2)
         if f not in used and f >= 0:
-            spots.append(CadenceSpot(f, "clean place, for comparison", "good", ["clean"]))
+            used.add(f)
+            spots.append(CadenceSpot(f, label, "good", ["clean"]))
     return spots
 
 
