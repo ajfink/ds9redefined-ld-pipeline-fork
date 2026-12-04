@@ -103,6 +103,8 @@ def test_bundle_contents_redaction_and_no_media(fresh_logging, tmp_path):
     z = zipfile.ZipFile(res["path"])
     names = z.namelist()
     assert "README.txt" in names and "environment.json" in names and "profile.json" in names
+    threads = z.read("threads.txt").decode()                    # where each thread is (a silent stop shows where)
+    assert "--- MainThread" in threads and "build_bundle" in threads
     assert any(n.startswith("logs/fstk.log") for n in names)
     assert "episodes/DS9-S01E20/plans/j1/state.json" in names
     assert not any("master.mkv" in n for n in names)

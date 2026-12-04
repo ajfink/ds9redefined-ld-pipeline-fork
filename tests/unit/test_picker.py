@@ -77,9 +77,9 @@ def test_picker_local_folder_and_main_window_integration(services, qtbot, tmp_pa
     assert w.episode == "VOY:S01E01"
     plan_path = services.write_intake_plan("VOY:S01E01", include_stack_reference=False)
     w.start_plan(str(plan_path))                                  # through the queue (ADR 0009)
-    store = w.queue_runner.store
-    qtbot.waitUntil(lambda: not w.queue_runner.busy() and all(i.status not in ("queued", "running", "held")
-                                                              for i in store.items), timeout=15000)
+    from tests.unit.test_ui import queue_idle
+
+    qtbot.waitUntil(lambda: queue_idle(w), timeout=15000)       # also lets the window take the run's last signals
     job = services.current_job("VOY:S01E01")
     assert services.job_state("VOY:S01E01", job)["steps"]["inventory"]["status"] == "passed"
     assert "step-passed inventory" in w.log.toPlainText()

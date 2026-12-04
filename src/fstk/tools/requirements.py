@@ -14,7 +14,9 @@ Actual resolved versions are recorded per run (``record_versions``) so every out
 """
 from __future__ import annotations
 
+import os
 import re
+import threading
 from dataclasses import dataclass
 from importlib import metadata
 from pathlib import Path
@@ -196,15 +198,46 @@ def check_requirements(profile=None) -> list[dict[str, str]]:
 
 
 # ------------------------------------------------------------------------------ per-episode record
+#: one lookup at a time, and each answer kept for this process: two queue items starting together after a restart
+#: looked the versions up at the same moment, and one of them never got past it (Legion 2026-12-03, S02E15)
+_VERSIONS_LOCK = threading.Lock()
+_PACKAGES: dict[str, str | None] | None = None
+_EXE_SEEN: dict[tuple[str, tuple[str, ...]], tuple[tuple[int, int] | None, str | None]] = {}
+
+
+def _exe_stamp(path: str) -> tuple[int, int] | None:
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return st.st_mtime_ns, st.st_size
+
+
+def _cached_exe_version(path: str, args: list[str]) -> str | None:
+    """``exe_version``, run again only when the program file changed (an update) or the last answer was unknown."""
+    key = (path, tuple(args))
+    stamp = _exe_stamp(path)
+    seen = _EXE_SEEN.get(key)
+    if seen is not None and stamp is not None and seen[0] == stamp and seen[1] is not None:
+        return seen[1]
+    text = exe_version(path, args)
+    _EXE_SEEN[key] = (stamp, text)
+    return text
+
+
 def resolve_versions(profile) -> dict[str, Any]:
     """Actual versions in use right now (best effort; unknowns are recorded as null)."""
-    v: dict[str, Any] = {"packages": {r.name: package_version(r.name) for r in PACKAGES}}
-    tools: dict[str, str | None] = {}
-    for name, args in (("ffmpeg", ["-version"]), ("ffprobe", ["-version"]), ("vspipe", ["--version"])):
-        try:
-            tools[name] = exe_version(profile.tool(name), args)
-        except Exception:
-            tools[name] = None
+    global _PACKAGES
+    with _VERSIONS_LOCK:
+        if _PACKAGES is None:              # installed packages cannot change under a running app
+            _PACKAGES = {r.name: package_version(r.name) for r in PACKAGES}
+        v: dict[str, Any] = {"packages": dict(_PACKAGES)}
+        tools: dict[str, str | None] = {}
+        for name, args in (("ffmpeg", ["-version"]), ("ffprobe", ["-version"]), ("vspipe", ["--version"])):
+            try:
+                tools[name] = _cached_exe_version(str(profile.tool(name)), args)
+            except Exception:
+                tools[name] = None
     try:
         tools["orc"] = str(profile.tool("orc"))               # no --version; the path identifies the install
     except Exception:

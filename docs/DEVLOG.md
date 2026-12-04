@@ -2705,3 +2705,59 @@ audio clock and retime with the DVD running on past Part I; 2: Part II's alignme
   for every episode. Check the first second of Part II's delivered file.
 
 Suite 980 passed, 1 skipped.
+
+## CP146 — a run that never got past its start after a restart (Legion, 2026-12-03)
+
+Owner: "First investigate why the work didn't resume after the app restarted here" (bundle Legion CP145 16:18).
+
+**What the bundle shows.** At 16:07:52 S02E15's delivery stopped between steps for the restart, and S01E16 had
+stopped the same way at 15:39. The new copy started at 16:08:07 and resumed both queue items in the same
+millisecond (16:08:13.1). Both runs checked their tools: ffmpeg, ffprobe and vspipe `-version`, side by side, all
+fine. S01E16 then looked the tool versions up again for its record, logged "verifying" and "verified", and waited
+for the heavy slot at its stack render. S02E15 logged nothing more. Its queue item stayed "running" with no step, and
+its state file was never written by the new copy. S02E15 is first in the queue, so it held its claim on the heavy
+slot (HeavyGate "expected"), and S01E16 waited behind a run that would never ask. A "restart when idle" would also
+have waited for it forever.
+
+**Where it stopped.** Between the end of its tool checks and the version record's first program run. In that
+window the run does five things: takes the episode lock and the job lock (both fail at once rather than wait),
+reads its saved state (local, small), and reads the installed package versions (`importlib.metadata`). On this
+machine that last read scans the app's folder on the LenovoFlex share. Two runs were doing it at the same moment,
+and only S01E16 got through. Nothing raised; a raise would have ended the item with a message. The bundle cannot
+say more: there was no thread dump, and the crash log only dumps on a fatal error. I tried to reproduce two threads
+reading package versions at once (150 runs, Linux, Python 3.13) and got no hang. The likeliest cause is the
+simultaneous version lookup, but it is not proven.
+
+**Changes**
+- **One version lookup at a time** (`tools/requirements.resolve_versions`): a lock serialises it, package versions
+  are read once per process, and each program's `-version` is run again only when its file changes (size or
+  modified time). Two runs starting together no longer do the same lookups side by side, and a resume no longer
+  runs the three programs a second time.
+- **The engine says where its start is** (`Engine.phase`/`phase_since`): checking shared status → checking tools →
+  episode lock → job lock → reading saved state → recording tool versions → verifying → running → ended.
+- **Watchdog for stuck starts** (`QueueRunner.check_stalls`, every dispatch): `STARTUP_STALL_S` = 180 s in a start
+  phase (normally seconds; "verifying" and later never count, since hashing can take minutes). When it fires:
+  - one WARNING in fstk.log with the phase and the stuck thread's stack;
+  - the run's heavy-slot claim is released, so the next run takes the heavy steps;
+  - `busy()` stops counting it, so a waiting restart goes ahead;
+  - the item reads "stuck while starting (<phase>); close and reopen the app to start it again".
+
+  If the run gets going after all, it is taken off the stuck list and the message clears.
+- **Debug bundles carry `threads.txt`**: every thread of the app and where it is. A run that stops silently now
+  shows where it waits.
+- Tests:
+  - stuck-start detection, reported once, releases the heavy claim and the restart hold, and recovers;
+  - verifying and running are never called stuck;
+  - the report names the waiting function;
+  - the engine reports its phases;
+  - version lookups are serialised and cached, and re-run after a program update;
+  - the bundle carries `threads.txt`.
+- Test fix: the UI tests' `queue_idle` now lets the window take the run's last signals before the test looks. The
+  quicker resume made "Reviews (1)" and the log line race the check, in 1 of 2 runs of `test_main_window_smoke` and
+  the picker test.
+
+**For the owner now:** close and reopen the app on Legion. S02E15 then resumes at audio-quality and S01E16 at
+stack-render, in queue order. After this update, a repeat frees S01E16 within 3 minutes and leaves the stack in
+the log.
+
+Suite 985 passed, 1 skipped.

@@ -2,17 +2,21 @@
 
 Contents: the application logs and crash log, an environment report (``fstk doctor`` plus package versions and free
 disk space), the machine profile, the space ledger and timings, and for each chosen episode its manifest, job plans and
-states, tool-version records and every step's tool log (long logs are cut to their last part). Text files are
+states, tool-version records and every step's tool log (long logs are cut to their last part), and where each
+thread of the process that made the bundle is (``threads.txt``: a run that stopped silently shows where it waits). Text files are
 redacted: the user's home folder becomes ``~`` and the user name ``<user>``. Media files are never included.
 """
 from __future__ import annotations
 
 import getpass
 import json
+import os
 import platform
 import shutil
 import sys
+import threading
 import time
+import traceback
 import zipfile
 from pathlib import Path
 from typing import Any
@@ -107,6 +111,22 @@ def _existing(p: Path) -> Path:
     return p
 
 
+def thread_stack(ident: int | None) -> str:
+    """Where thread ``ident`` of this process is now, most recent call last ("" if it has ended)."""
+    frame = sys._current_frames().get(ident) if ident is not None else None
+    return "".join(traceback.format_stack(frame)).rstrip() if frame is not None else ""
+
+
+def thread_dump() -> str:
+    """Every thread of this process with its stack."""
+    names = {t.ident: (t.name, t.daemon) for t in threading.enumerate()}
+    parts = []
+    for ident in sorted(sys._current_frames(), key=lambda i: names.get(i, ("~",))[0]):
+        name, daemon = names.get(ident, ("(unnamed)", None))
+        parts.append(f"--- {name} (id {ident}{', daemon' if daemon else ''})\n{thread_stack(ident)}")
+    return f"threads of pid {os.getpid()} at {time.strftime('%Y-%m-%d %H:%M:%S')}\n\n" + "\n\n".join(parts) + "\n"
+
+
 def episode_dirs(profile) -> list[Path]:
     root = profile.data_root / "episodes"
     return sorted(c for s in root.iterdir() if s.is_dir() for c in s.iterdir() if c.is_dir()) if root.is_dir() else []
@@ -168,6 +188,10 @@ def build_bundle(profile, out: str | Path, *, episodes: list[str] | None = None,
         add_text("build.json", json.dumps({"running": RUNNING.to_dict(), "folder_now": read_build().to_dict()},
                                           indent=2))
         add_text("environment.json", json.dumps(_environment(profile), indent=2, default=str))
+        try:
+            add_text("threads.txt", thread_dump())
+        except Exception as exc:                      # never let the dump stop the bundle
+            skipped.append(f"threads.txt ({exc!r})")
         if profile is not None:
             add_text("profile.json", json.dumps(profile.to_dict(), indent=2, default=str))
             ledger = (profile.path.parent if profile.path else profile.data_root) / "space-ledger.json"

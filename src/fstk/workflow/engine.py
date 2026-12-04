@@ -263,6 +263,13 @@ class Engine:
         self._progress_logged: dict[str, float] = {}
         self._state_lock = threading.Lock()
         self.state: dict[str, Any] = {}
+        #: where the run is before its steps start (the queue's watchdog reads it): these phases take seconds; one
+        #: that lasts minutes is a stuck start (Legion 2026-12-03: after a restart S02E15's run stopped between
+        #: its tool checks and "verifying", silently, and its place in the heavy queue held S01E16 back)
+        self.phase, self.phase_since, self.thread_id = "created", time.monotonic(), None
+
+    def _phase(self, name: str) -> None:
+        self.phase, self.phase_since = name, time.monotonic()
 
     # ---------------------------------------------------------------- pause / resume
     def pause(self) -> None:
@@ -559,11 +566,14 @@ class Engine:
     def run(self) -> dict[str, Any]:
         from fstk.workspace.shared import frozen_reason, try_publish
 
+        self.thread_id = threading.get_ident()
+        self._phase("checking shared status")
         frozen = frozen_reason(self.profile, self.episode)
         if frozen:
             HEAVY.arrive(self.job)                       # never left expected (the queue said it was coming)
             raise WorkflowError(frozen)
         try:
+            self._phase("checking tools")
             self._preflight()
         except BaseException:
             HEAVY.arrive(self.job)
@@ -572,6 +582,7 @@ class Engine:
         try:
             return self._run_locked()
         finally:
+            self._phase("ended")
             HEAVY.arrive(self.job)
             PAUSE.resume()
             if self.profile.shared_root:
@@ -588,6 +599,7 @@ class Engine:
         from fstk.core.fsio import LockHeldError
 
         with contextlib.ExitStack() as held:
+            self._phase("taking the episode lock")
             try:
                 held.enter_context(exclusive_lock(self.episode_lock_path, purpose=f"job:{self.job}", break_stale=True))
             except LockHeldError as exc:
@@ -597,9 +609,13 @@ class Engine:
             return self._run_job_locked()
 
     def _run_job_locked(self) -> dict[str, Any]:
+        self._phase("taking the job lock")
         with exclusive_lock(self.lock_path, purpose=f"job:{self.job}", break_stale=True):
+            self._phase("reading its saved state")
             self._load_or_init()
+            self._phase("recording tool versions")
             self._record_tool_versions()
+            self._phase("verifying")
             plan_copy = self.ws.job_dir(self.job) / "plan.json"
             if not plan_copy.exists():
                 atomic_write_json(plan_copy, self.plan)
@@ -607,6 +623,7 @@ class Engine:
             self._reconcile()
             self._emit("verified")
             self._save()
+            self._phase("running")
             self._schedule()
             self._save()
         return self.state

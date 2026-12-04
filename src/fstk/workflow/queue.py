@@ -19,8 +19,10 @@ import contextlib
 import logging
 import os
 import secrets
+import sys
 import threading
 import time
+import traceback
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -31,6 +33,12 @@ from fstk.core.fsio import LockHeldError, atomic_write_json, exclusive_lock, mov
 from fstk.core.timeutil import utc_now_iso
 
 LOG = logging.getLogger("fstk.queue")
+
+
+def _stack(ident: int | None) -> str:
+    """Where thread ``ident`` is now (no imports: the watchdog must not wait on whatever the stuck thread waits on)."""
+    frame = sys._current_frames().get(ident) if ident is not None else None
+    return "".join(traceback.format_stack(frame)).rstrip() if frame is not None else "(the thread has ended)"
 SCHEMA = "fstk-queue-v1"
 KINDS = {"intake": "Intake (download → stack reference → audio)",
          "delivery": "Delivery (stack → encode → QC)",
@@ -45,6 +53,13 @@ ATTENTION = (REVIEW, BLOCKED, FAILED, STOPPED)
 
 #: the detail of a queued item whose episode's media are still coming over from another machine
 MEDIA_WAIT = "waiting for its media to come over"
+#: a run's start (tool checks, locks, saved state, tool versions) takes seconds; this long in one of those phases
+#: and it is stuck (Legion 2026-12-03: S02E15 never got past its start after a restart and, being first in the
+#: queue, held S01E16 back from the heavy steps until the app was closed)
+STARTUP_STALL_S = 180.0
+STARTUP_PHASES = ("created", "checking shared status", "checking tools", "taking the episode lock",
+                  "taking the job lock", "reading its saved state", "recording tool versions")
+STUCK_START = "stuck while starting ({phase}); close and reopen the app to start it again"
 
 
 def status_text(item: Item) -> str:
@@ -423,6 +438,8 @@ class QueueRunner:
         self.media_gate: Callable[[str], str] | None = None
         self._gate_seen: dict[str, tuple[float, str]] = {}
         self.gate_ttl = 10.0
+        self.stall_after = STARTUP_STALL_S
+        self.stuck: set[str] = set()           # item ids whose run never got past its start (see ``check_stalls``)
 
     def regate(self, episode: str | None = None) -> None:
         """Read the media check again at the next dispatch (its media came over, say)."""
@@ -619,7 +636,7 @@ class QueueRunner:
         """An item runs here. ``ignore_downloads``: not counting intakes still downloading, which a restart may stop
         (the download resumes from what is on disk after it)."""
         with self._lock:
-            alive = [i for i, (t, _e) in self.active.items() if t.is_alive()]
+            alive = [i for i, (t, _e) in self.active.items() if t.is_alive() and i not in self.stuck]
         return any(not (ignore_downloads and self.downloading(i)) for i in alive)
 
     # -- internals
@@ -642,10 +659,53 @@ class QueueRunner:
                 LOG.exception("queue dispatcher error")
             self._stop.wait(self.poll)
 
+    def check_stalls(self, now: float | None = None) -> list[str]:
+        """Find runs stuck in their start. Each is reported once, with where its thread is, and gives up its place
+        in the heavy queue (other runs may take the heavy steps) and its hold on a waiting restart. Returns the
+        item ids newly found stuck."""
+        now = time.monotonic() if now is None else now
+        with self._lock:
+            candidates = [(i, t, e) for i, (t, e) in self.active.items() if e is not None and t.is_alive()]
+        found = []
+        for item_id, _t, engine in [c for c in candidates if c[0] in self.stuck]:
+            if getattr(engine, "phase", "") not in STARTUP_PHASES:      # it got going after all
+                self.stuck.discard(item_id)
+                LOG.info("queue item %s carried on after being stuck while starting", item_id)
+                with contextlib.suppress(FstkError):
+                    it = self.store.get(item_id)
+                    if it.detail.startswith("stuck while starting"):
+                        it.detail = ""
+                        self.store.save()
+                self._changed(item_id)
+        candidates = [c for c in candidates if c[0] not in self.stuck]
+        for item_id, thread, engine in candidates:
+            phase = getattr(engine, "phase", "")
+            since = getattr(engine, "phase_since", now)
+            if phase not in STARTUP_PHASES or now - since < self.stall_after:
+                continue
+            from fstk.workflow.engine import HEAVY  # already loaded: the engine exists
+
+            self.stuck.add(item_id)
+            found.append(item_id)
+            HEAVY.arrive(getattr(engine, "job", ""))
+            LOG.warning("queue item %s is stuck while starting: %s for %.0f min (normally seconds); it no longer "
+                        "holds other runs back. Where its thread is:\n%s", item_id, phase, (now - since) / 60,
+                        _stack(getattr(engine, "thread_id", None) or getattr(thread, "ident", None)))
+            with contextlib.suppress(FstkError):
+                it = self.store.get(item_id)
+                it.detail = STUCK_START.format(phase=phase)
+                it.step = ""
+                self.store.save()
+            self._changed(item_id)
+        return found
+
     def _dispatch(self) -> None:
+        with contextlib.suppress(Exception):
+            self.check_stalls()
         with self._lock:
             for item_id in [k for k, (t, _e) in self.active.items() if not t.is_alive()]:
                 self.active.pop(item_id)
+                self.stuck.discard(item_id)
             active_eps = set()
             for item_id in self.active:
                 with contextlib.suppress(FstkError):

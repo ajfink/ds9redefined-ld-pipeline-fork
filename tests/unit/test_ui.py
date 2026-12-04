@@ -27,8 +27,14 @@ def services(tmp_path):
 
 def queue_idle(w) -> bool:
     """Every run goes through the queue (ADR 0009): a run is over when the queue has nothing running or waiting."""
-    return not w.queue_runner.busy() and not any(i.status in ("queued", "running", "held")
-                                                 for i in w.queue_runner.store.items)
+    if w.queue_runner.busy() or any(i.status in ("queued", "running", "held") for i in w.queue_runner.store.items):
+        return False
+    # the run's last signals (finished, review count, log lines) were posted before its thread ended; let the window
+    # take them before the test looks (a quicker start made "Reviews (1)" race the check)
+    from PySide6.QtWidgets import QApplication
+
+    QApplication.processEvents()
+    return True
 
 
 def review_plan(tmp_path) -> Path:

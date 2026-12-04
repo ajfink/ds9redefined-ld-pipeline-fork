@@ -521,3 +521,65 @@ def test_a_failing_media_check_never_holds_work_back(env):
 
     runner.media_gate = broken
     assert runner.gate("DS9:S01E20") == ""
+
+
+# ---- a run stuck in its start (Legion 2026-12-03: S02E15 never got past its tool checks after a restart) -------
+class _StartingEng(_Eng):
+    def __init__(self, phase, since, job="delivery-ds9-s01e20-x"):
+        super().__init__()
+        self.phase, self.phase_since, self.job, self.thread_id = phase, since, job, None
+
+
+def test_a_run_stuck_in_its_start_is_reported_once_and_stops_holding_others_back(tmp_path, caplog):
+    from fstk.workflow.engine import HEAVY
+    from fstk.workflow.queue import STARTUP_STALL_S
+
+    eng = _StartingEng("recording tool versions", 1000.0)
+    runner, store, (item_id,) = _active_runner(tmp_path, [("delivery", eng)])
+    HEAVY.expect(eng.job, 0)
+    try:
+        assert runner.check_stalls(now=1000.0 + STARTUP_STALL_S - 1) == []      # a slow start is not stuck yet
+        assert runner.busy()
+        with caplog.at_level("WARNING", logger="fstk.queue"):
+            assert runner.check_stalls(now=1000.0 + STARTUP_STALL_S + 1) == [item_id]
+        assert "stuck while starting: recording tool versions" in caplog.text
+        assert eng.job not in HEAVY._expected                                   # others may take the heavy slot
+        assert not runner.busy()                                                # a waiting restart is not held up
+        assert store.get(item_id).detail.startswith("stuck while starting (recording tool versions)")
+        assert runner.check_stalls(now=1000.0 + 10 * STARTUP_STALL_S) == []     # reported once
+        eng.phase = "verifying"                                                 # it got going after all
+        runner.check_stalls(now=1000.0 + 11 * STARTUP_STALL_S)
+        assert runner.busy() and store.get(item_id).detail == ""
+    finally:
+        HEAVY.arrive(eng.job)
+
+
+def test_verifying_and_running_are_never_called_stuck(tmp_path):
+    from fstk.workflow.queue import STARTUP_STALL_S
+
+    runner, _store, _ids = _active_runner(tmp_path, [("delivery", _StartingEng("verifying", 0.0)),
+                                                      ("intake", _StartingEng("running", 0.0, job="i"))])
+    assert runner.check_stalls(now=100 * STARTUP_STALL_S) == []
+
+
+def test_the_stuck_report_names_where_the_thread_waits(tmp_path, caplog):
+    import threading
+
+    from fstk.workflow.queue import STARTUP_STALL_S
+
+    release = threading.Event()
+
+    def stuck_somewhere_recognisable():
+        release.wait(30)
+
+    t = threading.Thread(target=stuck_somewhere_recognisable, daemon=True)
+    t.start()
+    eng = _StartingEng("taking the job lock", 0.0)
+    eng.thread_id = t.ident
+    runner, _store, _ids = _active_runner(tmp_path, [("delivery", eng)])
+    try:
+        with caplog.at_level("WARNING", logger="fstk.queue"):
+            runner.check_stalls(now=STARTUP_STALL_S + 1)
+        assert "stuck_somewhere_recognisable" in caplog.text
+    finally:
+        release.set()

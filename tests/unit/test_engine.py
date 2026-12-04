@@ -558,3 +558,17 @@ def test_a_waiting_restart_still_lets_a_download_start_but_nothing_else(env):
     state = eng.run()
     assert state["steps"]["d"]["status"] == "passed" and CALLS["download"] == 1
     assert state["steps"]["c"]["status"] == "interrupted"
+
+
+def test_the_engine_reports_its_start_phases_and_ends_ended(env, monkeypatch):
+    """The queue's watchdog reads ``phase`` to tell a stuck start (Legion 2026-12-03)."""
+    prof, ws, src, ledger = env
+    seen = []
+    orig = Engine._phase
+    monkeypatch.setattr(Engine, "_phase", lambda self, name: (seen.append(name), orig(self, name))[1])
+    engine = Engine(prof, plan("jp", step("m", "t-measure", source=str(src))), actor="tester", ledger=ledger)
+    assert engine.phase == "created"
+    engine.run()
+    assert seen[:3] == ["checking shared status", "checking tools", "taking the episode lock"]
+    assert seen[3:7] == ["taking the job lock", "reading its saved state", "recording tool versions", "verifying"]
+    assert "running" in seen and seen[-1] == "ended" and engine.phase == "ended"
