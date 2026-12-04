@@ -449,8 +449,8 @@ class StackRender(Stage):
             if not master.is_file() or master.stat().st_size == 0:
                 raise ArtifactError(f"Orc produced no stack master ({res.describe()}); if this Orc build rejects "
                                     "ffmpeg_format mkv-ffv1 the log above says so")
-            ctx.report(0.9, "decode-counting master frames")
-            actual = ff.count_frames(master)
+            ctx.report(0.9, "decoding the master to count its frames")
+            actual = self._decoded_frames(ff, ctx, master, int(d["frames"]))
             evidence = validate_render_evidence(text, labels, int(d["frames"]), actual, d["groups"])
             codec = ff.probe(master).only("video").raw.get("codec_name")
             evidence["master_codec"] = codec
@@ -490,6 +490,25 @@ class StackRender(Stage):
             if not keep.exists():
                 atomic_write_bytes(keep, render.read_bytes())
         atomic_write_bytes(render, lossless_render_project(stack_text, master).encode())
+
+    @staticmethod
+    def _decoded_frames(ff, ctx, master: Path, expected: int) -> int:
+        """Frames of the master by decoding all of it (every picture must decode; the count is of decoded pictures).
+        ffmpeg decodes on every core: ffprobe's count took 46-48 minutes per episode on one (Legion 2026-12-03),
+        ffmpeg's about 4.5 for the same 31.6 GiB. A decoder error stops the step: later steps read this master."""
+        from fstk.tools.progress_lines import LineProgress
+
+        decode = ff.null_decode(master, cancel=ctx.cancel,
+                                progress=LineProgress(ctx.report, total_frames=expected, base=0.9, span=0.09,
+                                                      label="decoding the master"))
+        ctx.check_cancel()
+        if decode.returncode != 0 or decode.frames is None:
+            raise ArtifactError(f"{master.name}: the full decode did not finish (exit {decode.returncode}): "
+                                + "; ".join(decode.errors[:3]))
+        if decode.errors:
+            raise ArtifactError(f"{master.name}: the decoder reported errors in the master the render just wrote: "
+                                + "; ".join(decode.errors[:3]))
+        return decode.frames
 
     def _drop_timecode_pads(self, ctx, ff, master: Path, index: dict, positions: list[int]) -> dict:
         """Take Orc's CLV time-code PAD frames out of a master rendered with them, without re-encoding.

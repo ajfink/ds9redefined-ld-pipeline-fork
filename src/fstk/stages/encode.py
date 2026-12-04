@@ -201,7 +201,15 @@ class EncodeFinal(Stage):
             stream = info_out.only("video")
             decode = ff.null_decode(tmp, progress=LineProgress(ctx.report, total_frames=d["frames"], base=0.9,
                                                                span=0.09, label="verifying"))
-            return check_encoded_stream(stream.raw, probe_frames=ff.count_frames(tmp), decoded_frames=decode.frames,
+            # a second, independent count without a second decode (it took 14-15 minutes): the container's packets,
+            # one per picture in this output; any other number is settled by decoding as before
+            try:
+                counted = ff.count_packets(tmp)
+            except Exception:
+                counted = None
+            if counted != d["frames"]:
+                counted = ff.count_frames(tmp)
+            return check_encoded_stream(stream.raw, probe_frames=counted, decoded_frames=decode.frames,
                                         decode_errors=decode.errors, duration_s=info_out.duration_s,
                                         expected_frames=d["frames"], expected_duration_s=d["duration"],
                                         expected_raster=(int(info.get("width", src.raw["width"])),

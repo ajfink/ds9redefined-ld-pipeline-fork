@@ -108,7 +108,12 @@ class FakeFF:
         self.codec = codec
 
     def count_frames(self, path, stream="v:0"):
-        return FRAMES
+        raise AssertionError("the master's frames are counted by the threaded full decode, not by ffprobe's count")
+
+    def null_decode(self, path, *, map_spec="0:v:0", cancel=None, progress=None):
+        from fstk.tools.ffmpeg import DecodeResult
+        self.decoded = getattr(self, "decoded", 0) + 1
+        return DecodeResult(FRAMES, list(getattr(self, "decode_errors", [])), getattr(self, "decode_rc", 0))
 
     def packet_index(self, path, cancel=None):
         return {"pts": list(range(FRAMES)), "size": [1000] * FRAMES, "key": [True] * FRAMES, "time_base": "1/1000"}
@@ -265,6 +270,24 @@ def test_render_frame_mismatch_fails_even_with_clean_exit(env):
     state = run(env, [REF, RENDER], "r2", orc=FakeOrc(render_frames=999), ffmpeg=FakeFF())
     issues = state["steps"]["render"]["issues"]
     assert state["steps"]["render"]["status"] == "failed" and any("999" in i for i in issues)
+
+
+def test_the_render_counts_the_master_by_a_full_threaded_decode(env):
+    """ffprobe's decode-count is one thread (46-48 minutes per episode on Legion, 2026-12-03); ffmpeg's decode is
+    every core, and it also reports pictures that don't decode."""
+    ff = FakeFF()
+    state = run(env, [REF, RENDER], "d1", orc=FakeOrc(), ffmpeg=ff)
+    assert state["steps"]["render"]["status"] == "passed", state["steps"]["render"].get("issues")
+    assert ff.decoded == 1
+
+
+@pytest.mark.parametrize("what", [{"decode_errors": ["[ffv1] slice CRC mismatch"]}, {"decode_rc": 1}])
+def test_a_master_that_does_not_decode_cleanly_stops_the_render(env, what):
+    ff = FakeFF()
+    for k, v in what.items():
+        setattr(ff, k, v)
+    state = run(env, [REF, RENDER], "d2", orc=FakeOrc(), ffmpeg=ff)
+    assert state["steps"]["render"]["status"] == "failed"
 
 
 def test_imported_prores_master_is_left_alone_and_a_lossless_one_rendered(env):

@@ -6,7 +6,9 @@ Rules carried from v38 (PORTING §5), enforced here rather than in prose:
   timestamp order; ``input_args(start=...)`` refuses to seek a source whose scan found
   non-monotonic video PTS. Such sources must be decoded sequentially and indexed by frame.
 * **Frame counts come from decoding,** not container metadata (``count_frames`` decodes;
-  ``null_decode`` decodes everything and also counts decoder errors).
+  ``null_decode`` decodes everything and also counts decoder errors). Prefer ``null_decode`` for a long file:
+  ffmpeg decodes on every core and ffprobe on one (a 31.6 GiB lossless master took 46 minutes to count with
+  ffprobe and 4.5 minutes to decode with ffmpeg, Legion 2026-12-03).
 * **select= expressions stay ≤ 32 terms** per call (``frame_selection_chunks``); longer chains
   fail to initialise or silently mis-select.
 """
@@ -166,6 +168,17 @@ class FFmpeg:
         if len(streams) != 1 or not str(streams[0].get("nb_read_frames", "")).isdigit():
             raise ArtifactError(f"{p.name}: ffprobe did not report a decoded frame count for {stream}")
         return int(streams[0]["nb_read_frames"])
+
+    def count_packets(self, path: str | Path, stream: str = "v:0", *, cancel=None) -> int:
+        """Count the packets of one stream by reading the container only (``nb_read_packets``): seconds, not a decode.
+        For a stream with one picture per packet this is the frame count, but it proves nothing about the pictures."""
+        p = Path(path)
+        data = self._probe_json(["-count_packets", "-select_streams", stream,
+                                 "-show_entries", "stream=nb_read_packets"], p, what="packet count", cancel=cancel)
+        streams = data.get("streams") or []
+        if len(streams) != 1 or not str(streams[0].get("nb_read_packets", "")).isdigit():
+            raise ArtifactError(f"{p.name}: ffprobe did not report a packet count for {stream}")
+        return int(streams[0]["nb_read_packets"])
 
     def scan_packets(self, path: str | Path, stream: str = "v:0") -> PacketScan:
         """Check packet PTS order in *decode order*. Non-monotonic → never seek this source.

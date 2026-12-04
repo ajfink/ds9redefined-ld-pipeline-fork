@@ -36,6 +36,7 @@ def test_probe_and_count(ff, clip):
     assert v.frame_rate.numerator == 24000 and v.frame_rate.denominator == 1001
     assert len(info.of_type("audio")) == 1
     assert ff.count_frames(clip) == 48
+    assert ff.count_packets(clip) == 48                      # one picture per packet here: a container read, no decode
 
 
 @needs_ffmpeg

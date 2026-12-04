@@ -2761,3 +2761,36 @@ stack-render, in queue order. After this update, a repeat frees S01E16 within 3 
 the log.
 
 Suite 985 passed, 1 skipped.
+
+## CP147 — the frame counts that read a whole file on one thread (Legion bundle, 2026-12-03 21:14)
+
+Owner sent the next Legion bundle. First: **S02E15 ran all 15 steps to "done"** (the first full delivery with the
+CP143–145 work), and the CP146 restart worked: after the reopen S02E15 resumed in 9 s, encoded (65,206 frames, 2 h 5 min,
+about 8.7 fps), audio-quality 10 min, remux 4 min, qc 9 min (review, approved), report 12 s. S01E16 took the heavy slot
+the moment S02E15's audio-quality ended: stack-render 80 min, cadence 15, dvd-alignment 12 (review), video-trim now.
+
+**What the log shows that is slow and unnecessary.** `ffprobe -count_frames` decodes on one thread (100 % of 1600 %):
+
+| episode | file | time |
+|---|---|---|
+| S01E16 | stack master, 31.6 GiB | 2,758 s (46 min) |
+| S02E15 | stack master | 2,901 s |
+| S02E11 | stack master | 2,799 s |
+| S02E12 | stack master | 2,820 s |
+| S02E15 / S02E12 / S02E11 / S02E10 | the encoded video's check count | 618–893 s |
+
+The cadence step read the same 31.6 GiB master with ffmpeg in 261 s at 1,410 % CPU: 10× faster for the same file. Orc's
+render itself was fine this time (34 min at 1,250 % CPU, 370 GiB read).
+
+**Changes**
+- `StackRender._decoded_frames`: the master's frames are counted by `ffmpeg … -f null` (`null_decode`: every core, and it
+  reports pictures that fail to decode). A decoder error or an unfinished decode stops the step, as it should (every
+  later picture step reads this master). Progress shows "decoding the master".
+- `FFmpeg.count_packets` (container read, seconds). The encode's stream check had two full decodes of the output (a
+  `null_decode`, then ffprobe's count). It now counts packets as the second, independent number; if the packet count is
+  not the expected frame count it falls back to the old decode count, so a failure reads as before.
+- Expected saving per episode: about 40 min on the stack render and about 12 on the encode.
+- Not changed: `lossless.py` counts a resumed segment with `count_frames`; those are short.
+
+Tests: the render counts by the full decode (the fake raises if ffprobe's count is used), and a decoder error or a
+non-zero exit fails the render; `count_packets` equals the decoded count on a real clip.
