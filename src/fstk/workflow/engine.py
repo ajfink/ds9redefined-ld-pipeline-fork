@@ -26,6 +26,7 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+import os
 import re
 import threading
 import time
@@ -527,9 +528,17 @@ class Engine:
 
     # ---------------------------------------------------------------- resume checks
     def _still_valid(self, sid: str) -> tuple[bool, str]:
+        """Is a passed step's record still true? Its outputs must be as it left them and its inputs the same files.
+        An input that is not there at all does not count as changed: what the step made from it is still what it
+        made (Legion 2026-12-04: the DVD file of S01E16 was deleted for a few minutes, the run marked every step
+        that used it out of date, and everything after dvd-alignment, 3 hours of work, went with them). If the
+        file comes back different, that is caught then; a step that needs the file again is stopped by its own
+        prerequisite check."""
         st = self.state["steps"][sid]
         for group in ("inputs", "outputs"):
             for fp in st.get(group, []):
+                if group == "inputs" and _absent(fp):
+                    continue          # see below: a file that is not there is not a file that changed
                 if not Fingerprint.from_dict(fp).matches(trust_mtime=False):
                     return False, f"{group[:-1]} changed: {fp['path']}"
         why = get_stage(self._step(sid)["stage"]).still_current(st)
@@ -630,11 +639,17 @@ class Engine:
 
     def _reconcile(self) -> None:
         """Re-verify passed steps; invalidate anything downstream of a changed step."""
+        self._revive_wrongly_stale()
         invalid: set[str] = set()
         for s in self.plan["steps"]:
             st = self.state["steps"][s["id"]]
             if st["status"] == "passed":
                 ok, why = self._still_valid(s["id"])
+                gone = _absent_inputs(st) if ok else []
+                if gone:
+                    st["inputs_not_here"] = gone
+                else:
+                    st.pop("inputs_not_here", None)
                 if not ok:
                     invalid.add(s["id"])
                     st.update(status="stale", stale_reason=why)
@@ -656,6 +671,37 @@ class Engine:
             if st["status"] in ("failed", "cancelled", "interrupted", "stale", "blocked", "awaiting-review"):
                 st["previous_status"] = st["status"]
                 st["status"] = "pending" if st["status"] != "awaiting-review" else "awaiting-review"
+
+    def _revive_wrongly_stale(self) -> None:
+        """Take back steps an earlier version marked out of date because an input file was not there (it is there
+        again, as it was): a step whose record says "input changed: X", whose inputs and outputs all match their
+        record now, and whose review still holds, passed. The steps after it were set aside with what they were made
+        from (``held``) and are kept next, by the same check as after any re-run that gives the same result."""
+        for s in self.plan["steps"]:
+            sid = s["id"]
+            st = self.state["steps"][sid]
+            if st.get("status") not in ("blocked", "pending", "stale", "failed", "cancelled", "interrupted"):
+                continue
+            if not str(st.get("stale_reason") or "").startswith(("input changed:", "output changed:")):
+                continue
+            if not st.get("outputs") and not st.get("inputs"):
+                continue
+            if not st.get("outputs") and not st.get("committed_artifacts"):
+                continue
+            try:
+                ok, _why = self._still_valid(sid)
+                if not ok or _absent_inputs(st):
+                    continue
+                if not all(Fingerprint.from_dict(fp).matches(trust_mtime=False)
+                           for fp in st.get("inputs", [])):
+                    continue
+                review_ok, _ = self._review_ok(sid)
+            except Exception:
+                continue
+            for k in ("blocked_by", "detail", "stale_reason", "not_kept"):
+                st.pop(k, None)
+            st.update(status="passed" if review_ok else "awaiting-review", issues=[], revived_utc=utc_now_iso())
+            self._emit("step-revived", step=sid, detail="its input is back as it was; the result stands")
 
     def _ready(self) -> list[str]:
         ready = []
@@ -709,6 +755,8 @@ class Engine:
             if _result_of(ust, m, self.job, up) != before:
                 return f"{up} gave a different result"
         for fp in [*held.get("inputs", []), *held.get("outputs", [])]:
+            if fp in held.get("inputs", []) and _absent(fp):
+                continue                                  # not there is not changed (see _still_valid)
             if not Fingerprint.from_dict(fp).matches(trust_mtime=False):
                 return f"changed: {fp['path']}"
         stage = get_stage(self._step(sid)["stage"])
@@ -972,6 +1020,19 @@ def _artifact_of(m, key: str) -> dict | None:
         return dict(m.artifact(key))
     except Exception:
         return None
+
+
+def _absent(fp: dict) -> bool:
+    """A recorded file that is not there to look at (deleted, moved, or its drive not reachable now), as opposed to
+    one that is there with different content."""
+    try:
+        return not os.path.exists(fp["path"])
+    except (OSError, ValueError, KeyError):
+        return True
+
+
+def _absent_inputs(st: dict) -> list[str]:
+    return [fp["path"] for fp in st.get("inputs", []) if _absent(fp)]
 
 
 def _result_of(st: dict, m, job: str, sid: str) -> dict:

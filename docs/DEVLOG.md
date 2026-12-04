@@ -2794,3 +2794,46 @@ render itself was fine this time (34 min at 1,250 % CPU, 370 GiB read).
 
 Tests: the render counts by the full decode (the fake raises if ffprobe's count is used), and a decoder error or a
 non-zero exit fails the render; `count_packets` equals the decoded count on a real clip.
+
+## CP148 — a deleted input threw away the steps made from it (Legion, S01E16, 2026-12-04)
+
+Owner: "The DVD version was deleted and ALL the work after that stage seems to be gone" (screenshot: dvd-probe blocked,
+everything after it pending).
+
+**What happened.** At 17:27 UTC the DVD file of S01E16 (`Z:\Video\DS9S1D4\…If Wishes Were Horses.mkv`) was not on
+disk. The run's start re-checks every finished step against its recorded files; a missing input counted as "input
+changed", so dvd-probe, dvd-alignment, ld-audio and retime were marked out of date and written back that way. The
+steps after dvd-alignment were set aside with what they were made from (`held`). The probe then stopped at its
+prerequisite check, and nothing ran. The file is back (size, head/tail hash and time agree with the record).
+
+**The work is on disk.** Dry run over the saved state (read-only): every recorded input and output of all 15 steps still
+matches, including video-quality's 26.5 GB lossless intermediate, the finished LD audio (flac), and the DVD file; all
+the manifest values are still those steps' own. Only the saved *status* was lost.
+
+**Why it would still have gone.** Running delivery again on the older code probes the DVD (seconds), then re-runs
+dvd-alignment, ld-audio and retime. dvd-alignment's output names carry a time stamp, so its new result is never
+"exactly the same files", and video-trim, frame-fixes, stretch-preview, video-quality (1 h 42 min) and audio-quality run
+again, after a second review.
+
+**Changes** (`workflow/engine.py`)
+- A recorded input that is not there is no longer "changed". `_still_valid` and `_keep_reason` skip an absent input;
+  its outputs must still match. A step stays passed and carries `inputs_not_here`. If the file comes back different, the
+  next check catches it; a step that has to run again with the file missing is stopped by its own prerequisite check, as
+  before. The same holds for a drive that cannot be reached for a while.
+- `_revive_wrongly_stale`, at the start of every run: a step whose record says "input changed:" or "output changed:",
+  and whose inputs and outputs and review all match their record now, passes again (event `step-revived`). The steps set
+  aside after it are then kept by the existing same-result check. This repairs state an older version wrote, as in
+  Legion's S01E16, with no editing of state files. A step the owner restarted ("restarted from here") or whose inputs
+  really differ is never revived.
+- The progress tracker treats `step-revived` like `step-kept` (shown as done).
+
+Tests (`test_resume.py`): a deleted input leaves the chain passed and nothing runs, also when it returns; a file that
+returns different is still caught; work the older logic had thrown away (emulated) is taken back with nothing re-run
+(`step-revived` for the changed step, `step-kept` for the others); a really changed input is not revived.
+
+**Owner:** until CP148 reaches Legion, do not press Run to delivery or Restart from here on S01E16 (the older code would
+start the re-runs above). With CP148, the next Run to delivery should show dvd-probe, dvd-alignment, ld-audio and
+retime as done again in seconds, the others kept, and go on at encode. `C:\Users\finke\FromStunToKill\work\dry` (two small
+scripts from the dry run) can be deleted.
+
+Suite 991 passed, 1 skipped; the lossless-segments test failed once in the full run and passes alone (as before).

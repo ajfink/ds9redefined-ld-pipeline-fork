@@ -318,7 +318,7 @@ class ProgressTracker:
             if event.get("start_fraction") is not None:
                 step.start_fraction = min(max(float(event["start_fraction"]), 0.0), 1.0)
             step.message = event.get("message", "") or step.message
-        elif kind == "step-kept":                        # an upstream re-run gave the same result: not redone
+        elif kind in ("step-kept", "step-revived"):       # not redone: an upstream re-run gave the same result / its input is back
             step.status, step.fraction = "passed", 1.0
             step.detail = str(event.get("detail", ""))
         elif kind in ("step-passed", "review-satisfied"):

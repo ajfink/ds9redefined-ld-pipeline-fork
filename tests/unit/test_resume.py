@@ -287,3 +287,75 @@ def test_a_passed_step_shows_what_it_reported(env):
     t.load_state(first)
     t.on_event({"kind": "step-passed", "step": "a", "detail": "no frame fixes chosen"})
     assert t.steps["a"].detail == "no frame fixes chosen" and t.steps["b"].detail == ""
+
+
+# ------------------------------------------------------------------ an input file that is not there (Legion 2026-12-04)
+def test_an_input_that_goes_missing_does_not_throw_away_what_was_made_from_it(env):
+    """S01E16's DVD file was deleted for a few minutes: every step that used it was marked out of date and the
+    steps after them with it, 3 hours of work. A file that is not there has not changed."""
+    setup(env)
+    run(env, chain("j"))
+    _, _, src, _ = env
+    text = src.read_text()
+    src.unlink()
+    gone = run(env, chain("j"))
+    assert {k: v["status"] for k, v in gone["steps"].items()} == {"m": "passed", "a": "passed", "b": "passed"}
+    assert gone["steps"]["m"]["inputs_not_here"] == [str(src)]
+    assert (runs("measure"), runs("a.txt"), runs("b.txt")) == (1, 1, 1)
+    src.write_text(text)                                                   # it comes back as it was
+    back = run(env, chain("j"))
+    assert "inputs_not_here" not in back["steps"]["m"]
+    assert (runs("measure"), runs("a.txt"), runs("b.txt")) == (1, 1, 1)
+
+
+def test_an_input_that_comes_back_different_is_still_caught(env):
+    setup(env)
+    run(env, chain("j"))
+    _, _, src, _ = env
+    src.unlink()
+    run(env, chain("j"))
+    src.write_text("one two")                                              # a different file in its place
+    again = run(env, chain("j"))
+    assert (runs("measure"), runs("a.txt"), runs("b.txt")) == (2, 2, 2)
+    assert Path(again["steps"]["b"]["outputs"][0]["path"]).read_text() == "FRAMES=2\n"
+
+
+def test_work_an_earlier_version_threw_away_over_a_missing_input_is_taken_back(env, monkeypatch):
+    """The state Legion's S01E16 was left in: the step that used the file out of date and blocked, the steps after
+    it set aside with what they were made from. The file is back, identical: nothing runs again."""
+    import fstk.workflow.engine as eng
+
+    setup(env)
+    run(env, chain("j"))
+    _, _, src, _ = env
+    text = src.read_text()
+    src.unlink()
+    monkeypatch.setattr(eng, "_absent", lambda fp: False)                  # how the older version saw a missing file
+    hurt = run(env, chain("j"))
+    assert hurt["steps"]["m"]["status"] in ("blocked", "failed")           # (a real stage is blocked by its prerequisites)
+    assert hurt["steps"]["m"]["stale_reason"].startswith("input changed")
+    assert hurt["steps"]["a"]["status"] == "blocked" and "held" in hurt["steps"]["a"]
+    monkeypatch.undo()
+    src.write_text(text)
+    events = []
+    back = run(env, chain("j"), events=events.append)
+    assert {k: v["status"] for k, v in back["steps"].items()} == {"m": "passed", "a": "passed", "b": "passed"}
+    assert (runs("measure"), runs("a.txt"), runs("b.txt")) == (1, 1, 1)
+    assert [e["step"] for e in events if e["kind"] == "step-revived"] == ["m"]
+    assert [e["step"] for e in events if e["kind"] == "step-kept"] == ["a", "b"]
+
+
+def test_a_step_that_really_changed_is_not_taken_back(env, monkeypatch):
+    import fstk.workflow.engine as eng
+
+    setup(env)
+    run(env, chain("j"))
+    _, _, src, _ = env
+    src.unlink()
+    monkeypatch.setattr(eng, "_absent", lambda fp: False)
+    run(env, chain("j"))
+    monkeypatch.undo()
+    src.write_text("one two")                                              # not the file it was
+    back = run(env, chain("j"))
+    assert (runs("measure"), runs("a.txt"), runs("b.txt")) == (2, 2, 2)
+    assert back["steps"]["b"]["status"] == "passed"
