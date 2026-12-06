@@ -803,7 +803,9 @@ class Services:
 
     def job_state(self, episode: str | EpisodeId, job: str) -> dict[str, Any]:
         path = self.workspace(episode).job_dir(job) / "state.json"
-        return json.loads(path.read_text(encoding="utf-8"))
+        # A run replaces this file atomically while the GUI polls it; a brief sharing violation is not an error
+        # (CP150: a queue event read it mid-replace and took the window down).
+        return read_json(path, attempts=20, delay=0.05)
 
     # ---------------------------------------------------------------- reviews
     def pending_reviews(self, episode: str | EpisodeId) -> list[PendingReview]:
@@ -827,11 +829,23 @@ class Services:
         has no evidence of its own and must not hide an older job's review."""
         out = []
         for job in self.jobs(episode):
-            state = self.job_state(episode, job)
-            for sid, st in state["steps"].items():
+            try:
+                state = self.job_state(episode, job)
+                steps = state.get("steps") or {}
+            except (OSError, ValueError, FstkError) as exc:
+                # A state file being replaced as this tick scans it must not take the window down; the next queue
+                # event rebuilds the list (CP150).
+                LOG_SETTINGS.warning("review scan skipped %s job %s: %s", episode, job, exc)
+                continue
+            for sid, st in steps.items():
                 if st.get("status") not in ("awaiting-review", "passed"):
                     continue
-                stage_id = st.get("stage") or self._stage_of(episode, job, sid)
+                stage_id = st.get("stage")
+                if not stage_id:
+                    try:
+                        stage_id = self._stage_of(episode, job, sid)
+                    except (OSError, ValueError, FstkError, KeyError):
+                        continue             # its plan could not be read this tick; the next one may
                 try:
                     stage = get_stage(stage_id)
                 except FstkError:

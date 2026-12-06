@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import socket
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -34,6 +35,41 @@ def test_bad_json_is_a_value_error_and_a_fstk_error(tmp_path):
         read_json(tmp_path / "missing.json")
     with pytest.raises(FstkError):
         read_json(tmp_path / "missing.json")
+
+
+def test_read_json_retries_a_transient_sharing_violation(tmp_path, monkeypatch):
+    """CP150: the engine replaces state.json while the GUI reads it; Windows says EACCES for that instant."""
+    p = tmp_path / "state.json"
+    p.write_text('{"steps": {"a": {"status": "passed"}}}', encoding="utf-8")
+    real, calls = Path.read_bytes, {"n": 0}
+
+    def flaky(self):
+        if self == p and calls["n"] < 2:
+            calls["n"] += 1
+            raise PermissionError(13, "sharing violation", str(self))
+        return real(self)
+
+    monkeypatch.setattr(Path, "read_bytes", flaky)
+    assert read_json(p, attempts=3, delay=0) == {"steps": {"a": {"status": "passed"}}}
+    assert calls["n"] == 2
+
+
+def test_read_json_gives_up_after_its_attempts_and_never_hides_a_missing_file(tmp_path, monkeypatch):
+    p = tmp_path / "state.json"
+    p.write_text("{}", encoding="utf-8")
+    calls = {"n": 0}
+
+    def always(self):
+        calls["n"] += 1
+        raise PermissionError(13, "sharing violation", str(self))
+
+    monkeypatch.setattr(Path, "read_bytes", always)
+    with pytest.raises(PermissionError):
+        read_json(p, attempts=3, delay=0)
+    assert calls["n"] == 3
+    monkeypatch.undo()
+    with pytest.raises(FileNotFoundError):
+        read_json(tmp_path / "missing.json", attempts=3, delay=0)
 
 
 def test_damaged_queue_starts_empty_and_is_kept_aside(tmp_path):

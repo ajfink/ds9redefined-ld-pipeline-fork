@@ -582,6 +582,21 @@ def test_a_newer_job_that_passed_a_review_settles_the_older_job_s(services, tmp_
     assert services.pending_reviews("S01E20") == []
 
 
+def test_a_state_file_being_replaced_does_not_break_the_review_scan(services, monkeypatch):
+    """CP149: a queue event scanned reviews while the engine replaced state.json; the PermissionError took the
+    window down. A tick that cannot read a job's state skips it, and the next event rebuilds the list."""
+    from fstk.core.fsio import atomic_write_json
+
+    ws = services.workspace("S01E20")
+    atomic_write_json(ws.job_dir("busy") / "state.json", {"steps": {}})
+
+    def busy(episode, job):
+        raise PermissionError(13, "sharing violation", "state.json")
+
+    monkeypatch.setattr(services, "job_state", busy)
+    assert services.pending_reviews("S01E20") == []           # no raise: the window survives
+
+
 def test_restart_from_an_older_app_s_plan_is_refused_before_anything_changes(services):
     """A job whose plan names a stage this version no longer has cannot run: say so instead of dying mid-start."""
     from fstk.core.errors import FstkError

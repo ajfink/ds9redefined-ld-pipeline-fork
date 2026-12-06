@@ -3031,7 +3031,10 @@ class MainWindow(QMainWindow):
                     "held": " · waiting in the queue"}.get(queued_item.status, " · in the queue")
             runs = [(j, label + (mark if j == queued_item.job else "")) for j, label in runs]
         self.progress_panel.set_runs(runs, job)
-        state = self.services.job_state(episode, job)
+        try:
+            state = self.services.job_state(episode, job)
+        except (OSError, ValueError, FstkError):
+            state = {}                       # being replaced as it was read; the next tick shows it (CP150)
         queued = self.services.queue_item(episode)
         in_queue = queued is not None and queued.status == RUNNING and queued.job == job
         live_queue = self.queue_runner.trackers.get(queued.id) if in_queue else None

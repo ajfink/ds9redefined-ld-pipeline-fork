@@ -147,12 +147,26 @@ def atomic_write_json(path: str | os.PathLike, data: Any, *, backup: bool = Fals
     return payload
 
 
-def read_json(path: str | os.PathLike) -> Any:
+def read_json(path: str | os.PathLike, *, attempts: int = 1, delay: float = 0.05) -> Any:
+    """Read JSON, optionally retrying a transient Windows sharing violation.
+
+    The engine replaces ``state.json`` atomically (``replace_with_retry``); a reader that opens it in that instant
+    gets ``ERROR_ACCESS_DENIED`` even though the file is intact. ``attempts`` > 1 retries only that error (never a
+    missing file or damaged JSON): the GUI polls these files while a run writes them (CP150).
+    """
     p = Path(path)
-    try:
-        raw = p.read_bytes()
-    except FileNotFoundError:
-        raise MissingFileError(f"file not found: {p}") from None
+    raw: bytes | None = None
+    for n in range(max(attempts, 1)):
+        try:
+            raw = p.read_bytes()
+            break
+        except FileNotFoundError:
+            raise MissingFileError(f"file not found: {p}") from None
+        except PermissionError:
+            if n + 1 >= max(attempts, 1):
+                raise
+            time.sleep(delay)
+    assert raw is not None
     try:
         return json.loads(decode_text(raw))
     except json.JSONDecodeError as exc:

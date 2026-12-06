@@ -2848,3 +2848,21 @@ spread across the programme (minimum gap relaxes if there are too few), and when
 two calmest windows ("calmest place, for comparison"). Unmatched runs always rank first. On the real report: 6 insert
 places from 0:06 to 32:16 plus 2 comparison frames. The hold itself (repair 7.88 % > 6 %, 17 inserts > 12) is unchanged.
 Tests: tests/unit/test_cadence_spots.py.
+
+## CP150 - a state file being replaced no longer takes the window down (Legion, S01E16, 2026-12-05)
+
+The CP149 bundle's crash log: at 19:27:46 the window died with `PermissionError: [Errno 13]` reading
+`...\delivery-ds9-s01e16-20261203t230127\state.json`. The queue run had just started `qc` and the engine replaced
+that file atomically (`os.replace`); Windows refuses a reader during that instant. The file itself was intact.
+
+`Services.job_state` read it with a plain `Path.read_text` and `_review_steps` did not catch the error, so any queue
+event that refreshed the Reviews list could crash the window. The writer already retried (`replace_with_retry`).
+
+**Changes**
+- `core/fsio.read_json` takes `attempts`/`delay` and retries only `PermissionError` (never a missing file or damaged
+  JSON). `Services.job_state` asks for 20 tries at 50 ms.
+- `_review_steps` skips a job whose state still cannot be read, logs a warning, and the next queue event rebuilds
+  the list. `_show_saved_progress` guards its own read the same way.
+
+Tests: a transient sharing violation is retried and a persistent one raises after its attempts; a missing file is
+never retried; `pending_reviews` returns [] while a job's state is busy.
