@@ -5,8 +5,8 @@ checks the drive space for the work folders, writes this machine's profile and e
 Everything the owner types is optional: Enter skips, and every answer can be changed later in Settings.
 
 Re-running never discards a choice: tools already configured and still present are kept, folders of an existing
-profile are left alone, and a profile that cannot be read is replaced only after asking (the old one is kept as
-``.bak``).
+profile are left alone, and a profile that cannot be read is restored from ``.bak`` when that still parses, else
+replaced only after asking (the damaged file is kept as ``<name>.bad-<stamp>``).
 """
 from __future__ import annotations
 
@@ -19,7 +19,8 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from fstk.config.profile import KNOWN_TOOLS, SCHEMA, Profile, current_os, default_profile_path
+from fstk.config.profile import (KNOWN_TOOLS, SCHEMA, Profile, backup_path, current_os, default_profile_path,
+                                 restore_backup)
 from fstk.core.errors import ConfigError
 from fstk.core.timeutil import utc_now_iso
 from fstk.install import kit as kit_mod
@@ -73,6 +74,7 @@ class SetupResult:
     changes: list[str] = field(default_factory=list)
     problems: list[str] = field(default_factory=list)
     ok: bool = False
+    restored_from: Path | None = None          # a damaged profile that was put back from its .bak (CP152)
 
 
 def _run(cmd: list[str]) -> int:
@@ -102,7 +104,8 @@ def run_setup(console: Console, *, profile_path: str | os.PathLike | None = None
               env: Mapping[str, str] | None = None, home: Path | None = None,
               run: Callable[[list[str]], int] = _run, run_text: Callable[[list[str]], str] = _run_text,
               install: bool = True, check_only: bool = False, venv_bin: Path | None = None,
-              volumes=None, doctor: Callable | None = None, orc_installer: Callable | None = None) -> SetupResult:
+              volumes=None, doctor: Callable | None = None, orc_installer: Callable | None = None,
+              reset_profile: bool = False) -> SetupResult:
     system = system or current_os()
     env = os.environ if env is None else env
     home = Path.home() if home is None else home
@@ -113,7 +116,8 @@ def run_setup(console: Console, *, profile_path: str | os.PathLike | None = None
     say = console.say
     say(f"FromStunToKill setup — {platform.system()} {platform.machine()}, Python {platform.python_version()}")
 
-    profile = _load_or_create(console, path, system, result, check_only=check_only, volumes=volumes)
+    profile = _load_or_create(console, path, system, result, check_only=check_only, volumes=volumes,
+                              reset_profile=reset_profile)
     if profile is None:
         return result
     _tools(console, profile, system=system, env=env, home=home, run=run, run_text=run_text,
@@ -147,7 +151,7 @@ def run_setup(console: Console, *, profile_path: str | os.PathLike | None = None
 
 
 def _load_or_create(console: Console, path: Path, system: str, result: SetupResult, *, check_only: bool,
-                    volumes) -> Profile | None:
+                    volumes, reset_profile: bool = False) -> Profile | None:
     if path.exists():
         try:
             profile = Profile.load(path)
@@ -155,10 +159,17 @@ def _load_or_create(console: Console, path: Path, system: str, result: SetupResu
             return profile
         except ConfigError as exc:
             console.say(f"The profile at {path} cannot be used: {exc}")
-            if check_only or not console.confirm("Replace it with a fresh one? (the old file is kept as .bak)",
-                                                 default=False):
+            if check_only:
                 result.problems.append(f"profile unusable: {exc}")
                 return None
+            if not reset_profile:
+                restored = _offer_restore(console, path, result)
+                if restored is not None:
+                    return restored
+                if not console.confirm("Replace it with a fresh one? (the damaged file is kept)",
+                                       default=False):
+                    result.problems.append(f"profile unusable: {exc}")
+                    return None
     if check_only:
         result.problems.append(f"no profile at {path}")
         console.say(f"No profile at {path} yet: run setup (without --check) to create one.")
@@ -172,6 +183,29 @@ def _load_or_create(console: Console, path: Path, system: str, result: SetupResu
     console.say(f"\nNew profile for {profile.machine}. Work will be kept in:\n  {profile.data_root}\n  "
                 f"{profile.media_root}")
     _check_space(console, profile, volumes)
+    return profile
+
+
+def _offer_restore(console: Console, path: Path, result: SetupResult) -> Profile | None:
+    """A damaged profile whose ``.bak`` still parses: put the backup back instead of starting from defaults.
+
+    Owner 2026-12-05: a machine.json truncated to ``{`` was replaced by ``fstk setup`` with defaults, so the
+    working folder moved from ``Z:`` to the system drive and every planned path stopped resolving (CP152).
+    """
+    bak = backup_path(path)
+    if not bak.is_file():
+        return None
+    try:
+        Profile.load(bak)
+    except ConfigError as exc:
+        console.say(f"The previous version {bak} cannot be used either: {exc}")
+        return None
+    if not console.confirm(f"Restore the previous profile from {bak.name}? (the damaged file is kept)", default=True):
+        return None
+    profile, kept = restore_backup(path)
+    console.say(f"Restored {profile.machine}'s settings from {bak.name}"
+                + (f"; the damaged file is kept as {kept.name}" if kept else ""))
+    result.restored_from = bak
     return profile
 
 

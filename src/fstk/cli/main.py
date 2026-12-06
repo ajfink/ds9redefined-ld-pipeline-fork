@@ -94,6 +94,20 @@ def cmd_profile_init(args) -> int:
     return 0
 
 
+def cmd_profile_restore(args) -> int:
+    """Put the last readable profile back after the live one was damaged (the damaged file is kept)."""
+    from fstk.config.profile import backup_path, default_profile_path, restore_backup
+
+    live = Path(args.profile) if args.profile else default_profile_path()
+    bak = backup_path(live)
+    profile, kept = restore_backup(live)
+    _print(args, {"restored": str(live), "from": str(bak), "machine": profile.machine,
+                  "damaged_kept": str(kept) if kept else None},
+           f"restored {live} from {bak.name} ({profile.machine})"
+           + (f"\nthe damaged file is kept as {kept}" if kept else ""))
+    return 0
+
+
 def cmd_profile_folders(args) -> int:
     """Show or change where fstk keeps its state (data root) and working media (media root, per-kind overrides)."""
     from fstk.config.profile import change_folders
@@ -323,7 +337,8 @@ def cmd_setup(args) -> int:
     console = Console(interactive=not args.no_prompt and sys.stdin.isatty(), assume_yes=args.yes)
     for problem in check_environment():
         print(f"problem: {problem}")
-    result = run_setup(console, profile_path=args.profile, install=not args.no_install, check_only=args.check)
+    result = run_setup(console, profile_path=args.profile, install=not args.no_install, check_only=args.check,
+                       reset_profile=args.reset_profile)
     for problem in result.problems:
         print(f"problem: {problem}")
     return 0 if result.ok and not result.problems else 1
@@ -636,6 +651,8 @@ def build_parser() -> argparse.ArgumentParser:
     pn.add_argument("--out")
     pn.add_argument("--force", action="store_true")
     pn.set_defaults(func=cmd_profile_init)
+    pr = prof.add_parser("restore", help="put the previous profile (.bak) back after the live one was damaged")
+    pr.set_defaults(func=cmd_profile_restore)
     prof.add_parser("show").set_defaults(func=cmd_profile_show)
     pf = prof.add_parser("folders", help="show or change the data/working folders (no options: show)")
     pf.add_argument("--data-root", help="where manifests, plans, reports and logs go")
@@ -778,6 +795,9 @@ def build_parser() -> argparse.ArgumentParser:
     st.add_argument("--no-prompt", action="store_true", help="never ask anything (CI / scripts)")
     st.add_argument("--no-install", action="store_true", help="find and report only; install nothing")
     st.add_argument("--check", action="store_true", help="change nothing: report what setup would do")
+    st.add_argument("--reset-profile", action="store_true",
+                    help="if the profile cannot be read, replace it with a fresh one without asking "
+                         "(a damaged file is kept as <name>.bad-<stamp>)")
     st.set_defaults(func=cmd_setup)
     d = sub.add_parser("doctor", help="read-only readiness report")
     d.add_argument("--no-profile", action="store_true", help="check the Python environment only")

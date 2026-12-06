@@ -398,8 +398,12 @@ def outcome(state: dict[str, Any], cancelled: bool) -> tuple[str, str]:
     for status, label in (("awaiting-review", REVIEW), ("failed", FAILED), ("blocked", BLOCKED)):
         hit = [s for s, v in by.items() if v == status]
         if hit:
-            issues = "; ".join(steps[hit[0]].get("issues") or [])[:300]
-            return label, f"{hit[0]}" + (f": {issues}" if issues else "")
+            # the steps a blocked step waits for are usually blocked too; name the one that actually stopped
+            # (CP152: "blocked audio-quality" when the stack render was what could not start)
+            roots = [s for s in hit if not (steps[s].get("blocked_by") or [])]
+            step = (roots or hit)[0]
+            issues = "; ".join(steps[step].get("issues") or [])[:300]
+            return label, f"{step}" + (f": {issues}" if issues else "")
     nxt = [s for s, v in by.items() if v == "interrupted"]
     if nxt:                                                # wound down between steps for a restart
         return QUEUED, f"resumes at {nxt[0]} (stopped between steps for a restart)"

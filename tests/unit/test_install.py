@@ -269,6 +269,42 @@ def test_setup_takes_a_tool_from_the_shared_folder_when_the_machine_has_none(tmp
     assert Path(Profile.load(path).tool("sevenzip")) == shared / "tools" / "7zz"
 
 
+def test_setup_restores_a_damaged_profile_from_its_backup(tmp_path):
+    """CP152: the prompt promised a .bak and wrote defaults; a readable backup is now put back instead."""
+    env, _ = _fake_machine(tmp_path)
+    path = tmp_path / "p" / "machine.json"
+    kw = {"profile_path": path, "system": "linux", "env": env, "home": tmp_path, "run_text": lambda c: " libx265",
+          "install": False, "doctor": _doctor_ok, "venv_bin": tmp_path / "x"}
+    wiz.run_setup(wiz.Console(interactive=False, out=lambda t: None), **kw)
+    prof = Profile.load(path)
+    prof.media_root = tmp_path / "media-on-the-big-disk"
+    prof.save()                                         # .bak: the first profile
+    prof.save()                                         # .bak: the profile with the chosen media root
+    wanted = Profile.load(path).media_root
+    path.write_text("{", encoding="utf-8")              # machine.json truncated to a single brace
+    lines: list[str] = []
+    result = wiz.run_setup(wiz.Console(ask_fn=lambda q: "y", out=lines.append), **kw)
+    assert result.restored_from == path.with_name(path.name + ".bak")
+    assert Profile.load(path).media_root == wanted      # the settings survived, they are not defaults
+    assert list(path.parent.glob(path.name + ".bad-*"))  # the damaged file is still there to look at
+    assert any("Restored" in line for line in lines)
+
+
+def test_setup_will_not_replace_a_damaged_profile_without_a_readable_backup(tmp_path):
+    """Non-interactive setup refuses (it used to write defaults over the operator's settings)."""
+    env, _ = _fake_machine(tmp_path)
+    path = tmp_path / "p" / "machine.json"
+    kw = {"profile_path": path, "system": "linux", "env": env, "home": tmp_path, "run_text": lambda c: " libx265",
+          "install": False, "doctor": _doctor_ok, "venv_bin": tmp_path / "x"}
+    wiz.run_setup(wiz.Console(interactive=False, out=lambda t: None), **kw)
+    path.write_text("{", encoding="utf-8")
+    path.with_name(path.name + ".bak").write_text("{", encoding="utf-8")
+    refused = wiz.run_setup(wiz.Console(interactive=False, out=lambda t: None), **kw)
+    assert refused.problems and path.read_text(encoding="utf-8") == "{"
+    fresh = wiz.run_setup(wiz.Console(interactive=False, out=lambda t: None), reset_profile=True, **kw)
+    assert fresh.created and Profile.load(path)          # --reset-profile is the deliberate way out
+
+
 def test_user_path_for_a_mac_app_bundle_becomes_its_cli(tmp_path):
     cli = _exe(tmp_path / "orc-gui.app" / "Contents" / "MacOS" / "orc-cli")
     assert wiz._resolve_user_path("orc", f'"{tmp_path / "orc-gui.app"}"') == str(cli)

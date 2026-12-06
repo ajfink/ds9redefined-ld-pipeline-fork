@@ -132,6 +132,48 @@ def move_aside(path: str | os.PathLike) -> Path | None:
     return target
 
 
+def copy_aside(path: str | os.PathLike) -> Path | None:
+    """Copy a damaged file to ``<name>.bad-<stamp>``.
+
+    The original stays in place, so the caller can still replace it atomically: the copy is there to be read
+    after the fact, not to make room.
+    """
+    import shutil
+
+    from .timeutil import utc_stamp
+
+    p = Path(path)
+    if not p.is_file():
+        return None
+    target = p.with_name(f"{p.name}.bad-{utc_stamp()}")
+    try:
+        shutil.copy2(p, target)
+    except OSError:
+        return None
+    return target
+
+
+def keep_readable_backup(path: Path) -> Path | None:
+    """Keep the previous version, but never copy a damaged file over the last backup that still parses.
+
+    ``<name>.bak`` is what an operator falls back to when the live file will not load, so it has to stay the
+    last version that parsed. A damaged live file is copied aside as ``<name>.bad-<stamp>`` instead and the
+    backup is left alone (CP152: a machine.json truncated to ``{`` was copied over its own good backup by the
+    next save, and the advice to restore from ``.bak`` then pointed at the same broken file).
+    """
+    if not path.is_file() or path.is_symlink():
+        return None
+    try:
+        json.loads(path.read_bytes().decode("utf-8-sig"))
+    except (OSError, ValueError):
+        kept = copy_aside(path)
+        logging.getLogger("fstk.fsio").warning(
+            "%s is damaged: kept it as %s and left %s untouched", path, kept or "(could not copy)",
+            path.name + ".bak")
+        return kept
+    return keep_backup(path)
+
+
 def canonical_json(data: Any) -> bytes:
     """Deterministic JSON bytes (sorted keys, 2-space indent, LF, trailing newline)."""
     return (json.dumps(data, indent=2, sort_keys=True, ensure_ascii=False, allow_nan=False)
@@ -139,10 +181,13 @@ def canonical_json(data: Any) -> bytes:
 
 
 def atomic_write_json(path: str | os.PathLike, data: Any, *, backup: bool = False, **kw) -> bytes:
-    """Write canonical JSON atomically. ``backup=True`` first keeps the previous file as ``<name>.bak``."""
+    """Write canonical JSON atomically. ``backup=True`` first keeps the previous file as ``<name>.bak``.
+
+    The backup is only replaced by a file that still parses (``keep_readable_backup``).
+    """
     payload = canonical_json(data)
     if backup:
-        keep_backup(path)
+        keep_readable_backup(Path(path))
     atomic_write_bytes(path, payload, **kw)
     return payload
 

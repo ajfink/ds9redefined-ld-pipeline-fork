@@ -207,6 +207,55 @@ def test_damaged_profile_points_at_the_backup(tmp_path):
         Profile.load(prof.path)
 
 
+def test_a_damaged_file_never_overwrites_a_readable_backup(tmp_path):
+    """CP152: machine.json was truncated to "{" and the next save copied it over the good .bak."""
+    prof, *_ = build(tmp_path)
+    prof.save()
+    bak = prof.path.with_name(prof.path.name + ".bak")
+    prof.limits.min_free_gb = 5.0                                   # a newer version the backup must not become
+    prof.save()
+    good = bak.read_text(encoding="utf-8")
+    prof.path.write_text("{", encoding="utf-8")
+    prof.save()
+    assert bak.read_text(encoding="utf-8") == good                  # the last version that parsed is still there
+    assert read_json(bak)["limits"]["min_free_gb"] == 0.001
+    kept = sorted(prof.path.parent.glob(prof.path.name + ".bad-*"))
+    assert kept and kept[-1].read_text(encoding="utf-8") == "{"     # the damaged file is kept to look at
+    assert read_json(prof.path)["schema"]                           # and the live file is whole again
+
+
+def test_a_damaged_backup_is_not_offered_as_a_way_back(tmp_path):
+    from fstk.config.profile import Profile
+    from fstk.core.errors import ConfigError
+
+    prof, *_ = build(tmp_path)
+    prof.save()
+    prof.save()
+    prof.path.write_text("{", encoding="utf-8")
+    prof.path.with_name(prof.path.name + ".bak").write_text("{", encoding="utf-8")
+    with pytest.raises(ConfigError, match="damaged too"):
+        Profile.load(prof.path)
+
+
+def test_restore_puts_the_backup_back_and_keeps_the_damaged_file(tmp_path):
+    from fstk.config.profile import Profile, restore_backup
+
+    prof, *_ = build(tmp_path)
+    prof.save()
+    bak = prof.path.with_name(prof.path.name + ".bak")
+    prof.limits.min_free_gb = 5.0                                   # only this newer version loses the race
+    prof.save()
+    good = bak.read_text(encoding="utf-8")
+    prof.path.write_text("{", encoding="utf-8")
+    restored, kept = restore_backup(prof.path)
+    assert kept is not None and kept.read_text(encoding="utf-8") == "{"
+    assert bak.read_text(encoding="utf-8") == good                  # .bak stays as it was: it is the only good copy
+    on_disk = Profile.load(prof.path)
+    assert on_disk.media_root == restored.media_root == prof.media_root
+    assert on_disk.limits.min_free_gb == 0.001                      # the backup's content, not the damaged file's
+    assert any(n.startswith("[restore]") for n in on_disk.notes)
+
+
 def test_move_aside_names_the_damaged_file(tmp_path):
     f = tmp_path / "a.json"
     f.write_text("x")

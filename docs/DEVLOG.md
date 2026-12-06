@@ -2889,3 +2889,45 @@ one verbatim.
 Tests: the helper changes only source paths (and is idempotent); a project missing a capture fails closed;
 stack-render renders with the current paths when the saved project is stale, blocks before Orc when a capture is
 gone, and reuses the master on the next run.
+
+## CP152 - the machine profile is never silently reset (Legion, S02E18, 2026-12-05/06)
+
+The CP151 bundle showed the window was fine (the crash in it was CP149's `PermissionError`, in a process started the
+day before), but the queue then blocked at `stack-render` with
+`artifact:stack_project (missing: C:\Users\...\work\ds9-s02e18\stack\stack-full-ds9-s02e18.orcprj)` — the working
+folder had moved from `Z:\FSTK Working Folder` to the system drive, and the profile's `sources`, `output` and `ui`
+blocks were gone.
+
+**What happened** (times local, 2026-12-05): `machine.json` was truncated to a single `{` at 19:53:15, at a moment
+with no `fstk` session in the log. The truncation came from the test suite: `Profile.save()` on a profile built in
+memory falls back to the per-user profile, and `test_damaged_profile_points_at_the_backup` then wrote `{` into it.
+The suite had in fact been overwriting the operator's real settings all along. At 21:06:39 `fstk profile show` failed
+and promised "the previous version is kept at machine.json.bak" — but the next save had already copied the damaged
+file over that backup (`keep_backup` copies whatever is on disk). `fstk setup` was then told to replace the profile
+and wrote defaults, which is how `media_root` became `C:\Users\<user>\FromStunToKill\work`. Nothing was written to
+`C:`: the missing prerequisite stopped the render first. ~80 GiB of masters would otherwise have gone to the system
+drive.
+
+**Changes**
+- `fsio.atomic_write_json(backup=True)` now keeps a backup only from a file that still parses
+  (`keep_readable_backup`); a damaged file is copied to `<name>.bad-<stamp>` and the last readable `.bak` is left
+  alone. New `fsio.copy_aside` (copy, not move: the caller still replaces the original atomically).
+- `Profile.load` only offers `.bak` when it parses; otherwise it says so and names the recovery. New
+  `fstk profile restore` and `fstk profile restore_backup()` put the backup back (damaged file kept, `.bak`
+  untouched); `Profile.save(backup=False)` writes the restored file without re-backing-up.
+- `fstk setup`: a profile that cannot be read is now restored from a readable `.bak` (offered, default yes)
+  instead of being replaced with defaults, and the prompt no longer claims a `.bak` when there is none. New
+  `--reset-profile` is the deliberate non-interactive way to start fresh.
+- `tests/conftest.py`: an autouse `FSTK_PROFILE` under `tmp_path`, so no test can ever write the operator's profile.
+- `workflow.queue.outcome`: a blocked item names the step that actually stopped (a blocked step with no
+  `blocked_by`) instead of the alphabetically first cascaded one — "stack-render", not "audio-quality".
+
+**Repair**: `machine.json` was rebuilt from the CP149 debug bundle's `profile.json` (media root
+`Z:\FSTK Working Folder`, shared root `W:\FSTK Shared`, `sources.dvd_root = Z:/Video`, `min_free_gb 10`, the x265
+`output` block and `ui.lossless_intermediate`), the reset file kept as `machine.json.bad-20261206T084912162125Z`,
+and `.bak` set to the restored content. The S02E18 plan's paths resolve under `Z:` again.
+
+Tests: a damaged file never replaces a readable backup (and is kept aside); a damaged backup is not offered as a
+way back; restore puts the backup back, keeps the damaged file and leaves `.bak` alone; non-interactive setup
+refuses a damaged profile with no readable backup and `--reset-profile` replaces it; the queue names the root
+blocked step.

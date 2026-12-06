@@ -12,7 +12,7 @@ from fstk.core.errors import FstkError
 from fstk.core.identity import EpisodeId
 from fstk.manifest.model import Manifest
 from fstk.workflow.engine import PLAN_SCHEMA, Engine, EpisodeWorkspace
-from fstk.workflow.queue import DONE, HELD, QUEUED, REVIEW, QueueRunner, QueueStore
+from fstk.workflow.queue import BLOCKED, DONE, HELD, QUEUED, REVIEW, QueueRunner, QueueStore, outcome
 
 EPS = ("DS9:S01E20", "DS9:S01E21")
 
@@ -55,6 +55,18 @@ def wait_for(cond, timeout=20):
             return True
         time.sleep(0.05)
     return False
+
+
+def test_a_blocked_item_names_the_step_that_actually_stopped():
+    """CP152: the queue said "blocked audio-quality" when the stack render was what could not start."""
+    state = {"steps": {
+        "audio-quality": {"status": "blocked", "blocked_by": ["retime"]},
+        "remux": {"status": "blocked", "blocked_by": ["encode"]},
+        "stack-render": {"status": "blocked",
+                         "issues": ["stack-render: prerequisites not met: artifact:stack_project"]},
+    }}
+    status, detail = outcome(state, cancelled=False)
+    assert status == BLOCKED and detail.startswith("stack-render:")
 
 
 def test_store_edits_persist_and_running_items_resume_after_restart(tmp_path):

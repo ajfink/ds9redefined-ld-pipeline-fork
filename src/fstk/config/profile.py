@@ -359,14 +359,13 @@ class Profile:
         try:
             doc = read_json(p)
         except ValueError as exc:
-            bak = p.with_name(p.name + ".bak")
-            hint = f" The previous version is kept at {bak}; copy it over {p.name} to go back." if bak.is_file() else ""
-            raise ConfigError(f"{exc}.{hint}") from None
+            raise ConfigError(f"{exc}.{_fallback_hint(p)}") from None
         return cls.from_dict(doc, path=p)
 
-    def save(self, path: str | os.PathLike | None = None) -> Path:
+    def save(self, path: str | os.PathLike | None = None, *, backup: bool = True) -> Path:
+        """Write the profile atomically; ``backup`` keeps the previous (readable) version as ``<name>.bak``."""
         p = Path(path or self.path or default_profile_path())
-        atomic_write_json(p, self.to_dict(), backup=True)      # the previous version stays as <name>.bak
+        atomic_write_json(p, self.to_dict(), backup=backup)
         self.path = p
         return p
 
@@ -482,6 +481,46 @@ def _is_absolute(path: Path | str, os_name: str) -> bool:
         return (len(raw) >= 3 and raw[1] == ":" and raw[2] in "\\/") or raw.startswith("\\\\") or (
             len(raw) == 2 and raw[1] == ":")
     return raw.startswith("/") or (sys.platform == "win32" and Path(raw).is_absolute())
+
+
+# ---------------------------------------------------------------------- recovering a damaged profile
+def backup_path(path: str | os.PathLike) -> Path:
+    """Where the previous version of a profile is kept (``<name>.bak``)."""
+    p = Path(path)
+    return p.with_name(p.name + ".bak")
+
+
+def _fallback_hint(p: Path) -> str:
+    """What the operator can do about a profile that will not parse (never promises a backup that is broken)."""
+    bak = backup_path(p)
+    if bak.is_file():
+        try:
+            read_json(bak)
+        except (OSError, ValueError):
+            return (f" {bak} is damaged too, so there is no previous version to go back to: run `fstk setup` "
+                    f"to create a fresh profile (the damaged file is kept).")
+        return f" The previous version is kept at {bak}: run `fstk profile restore` to put it back."
+    return (f" There is no previous version at {bak}: run `fstk setup` to create a fresh profile "
+            f"(the damaged file is kept).")
+
+
+def restore_backup(path: str | os.PathLike) -> tuple[Profile, Path | None]:
+    """Make the last readable profile the live one again; the damaged file is kept as ``<name>.bad-<stamp>``.
+
+    ``.bak`` is left in place: if anything goes wrong it is still the only copy that works (CP152).
+    """
+    from fstk.core.fsio import copy_aside
+
+    p = Path(path)
+    bak = backup_path(p)
+    if not bak.is_file():
+        raise ConfigError(f"no previous version at {bak}: nothing to restore")
+    profile = Profile.load(bak)                    # the backup has to parse before anything is touched
+    kept = copy_aside(p) if p.is_file() else None
+    profile.notes.append(f"[restore] recovered from {bak.name} (the damaged file is kept as "
+                         f"{kept.name if kept else '(could not copy)'})")
+    profile.save(p, backup=False)
+    return profile, kept
 
 
 # ---------------------------------------------------------------------- v38 conversion
