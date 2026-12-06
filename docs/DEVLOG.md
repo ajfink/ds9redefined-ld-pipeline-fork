@@ -2866,3 +2866,26 @@ event that refreshed the Reviews list could crash the window. The writer already
 
 Tests: a transient sharing violation is retried and a persistent one raises after its attempts; a missing file is
 never retried; `pending_reviews` returns [] while a job's state is busy.
+
+## CP151 - a stack project whose captures moved is rebound before the render (Legion, S02E18, 2026-12-05)
+
+The same bundle's queue item failed at `stack-render`: Orc reported `TBC file not found:
+'D:\DS9-S02E18-LaserDisc-Copies\...'` and then "produced no stack master". The saved project
+(`stack-full-ds9-s02e18.orcprj`, and its `-lossless.partial.orcprj`) still held the intake-time `D:\...` paths;
+the captures had been brought over and now live in `Z:\DS9-S02E18-LaserDisc-Copies` (all four, sizes matching the
+manifest). `stack-reference` builds a project from the current capture folder; `stack-render` reused the recorded
+one verbatim.
+
+**Changes**
+- `orc_project.set_source_paths` rewrites only each `tbc_source`'s `input_path`, keeping the measured frame maps,
+  alignment and sink; it fails closed if the project and the manifest do not cover the same captures.
+- `StackRender.plan` resolves the current capture folder when it will render (a reused master needs none) and
+  checks each file's size against the manifest, so a moved, missing or wrong capture stops the step with a clear
+  `GateError` naming the label instead of Orc's "no stack master".
+- `StackRender.run` hands the rebound project to Orc, records the old-to-new paths in `stack-render.json`, and
+  writes the rebound project back (as its own input rewrite, like the time-code PAD upgrade) so a later run reuses
+  the master instead of refusing it as "not current".
+
+Tests: the helper changes only source paths (and is idempotent); a project missing a capture fails closed;
+stack-render renders with the current paths when the saved project is stale, blocks before Orc when a capture is
+gone, and reuses the master on the next run.

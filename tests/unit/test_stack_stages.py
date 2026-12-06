@@ -634,6 +634,42 @@ def test_an_unfinished_master_from_a_stopped_render_is_moved_aside_and_rendered_
     assert ws.store.load().artifact("stack_master")["name"] == master.name
 
 
+def test_a_saved_project_whose_captures_moved_is_rebound_before_the_render(env):
+    """CP151: S02E18's saved project still named ``D:\\...`` after its captures moved to ``Z:``."""
+    import re as _re
+
+    prof, _ws, _ledger = env
+    run(env, [REF], "mv0", orc=FakeOrc())
+    project = prof.root("stack", EP) / "stack-full-ds9-s01e20.orcprj"
+    stale = r"D:\moved-away\DS9-S01E20-In the Hands of the Prophets-L1.tbc"
+    text = _re.sub(r"(?m)^(\s+value: ).*DS9-S01E20-In the Hands of the Prophets-L1\.tbc\s*$",
+                   lambda m: m.group(1) + stale, project.read_text(encoding="utf-8"))
+    project.write_text(text, encoding="utf-8")
+    state = run(env, [{**RENDER, "after": []}], "mv1", orc=FakeOrc(), ffmpeg=FakeFF())
+    assert state["steps"]["render"]["status"] == "passed", state["steps"]["render"].get("issues")
+    live = prof.episode_downloads(EP, {}) / "DS9-S01E20-In the Hands of the Prophets-L1.tbc"
+    saved = (prof.root("stack", EP) / "stack-full-ds9-s01e20-lossless.orcprj").read_text(encoding="utf-8")
+    assert f"value: {live}" in saved and stale not in saved
+    report = json.loads((prof.root("reports", EP) / "stack-render.json").read_text(encoding="utf-8"))
+    assert report["path_rewrites"] == {stale: str(live)}
+    # the saved project was rebound too, so a later run reuses the master instead of refusing it as "not current"
+    assert stale not in project.read_text(encoding="utf-8")
+    again = run(env, [{**RENDER, "after": []}], "mv2", orc=FakeOrc(), ffmpeg=FakeFF())
+    assert again["steps"]["render"]["status"] == "passed", again["steps"]["render"].get("issues")
+
+
+def test_a_missing_capture_stops_the_render_before_orc_runs(env):
+    prof, _ws, _ledger = env
+    run(env, [REF], "miss0", orc=FakeOrc())
+    folder = prof.episode_downloads(EP, {})
+    (folder / "DS9-S01E20-In the Hands of the Prophets-P6.tbc").unlink()
+    state = run(env, [{**RENDER, "after": []}], "miss1", orc=FakeOrc(), ffmpeg=FakeFF())
+    step = state["steps"]["render"]
+    assert step["status"] == "blocked", step
+    assert any("P6" in issue for issue in step.get("issues") or []), step
+    assert not (prof.root("prores", EP) / "S01E20-stack-master.mkv").exists()
+
+
 def test_orc_refresh_progress_lines_are_read():
     from fstk.tools.orc import parse_refresh_progress
 

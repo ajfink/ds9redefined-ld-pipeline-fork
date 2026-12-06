@@ -34,6 +34,7 @@ from fstk.tools.orc_project import (
     find_capture_file,
     frame_map_ranges,
     lossless_render_project,
+    set_source_paths,
     strip_timecode_pads,
 )
 
@@ -62,6 +63,30 @@ def _capture_paths(ctx, manifest) -> dict[str, Path]:
     if not folder.is_dir():
         raise GateError(f"capture folder missing: {folder}")
     return {label: find_capture_file(folder, label) for label in manifest.capture_labels}
+
+
+def _render_capture_paths(ctx, manifest) -> dict[str, Path]:
+    """The captures stack-render will read now, checked against the sizes the manifest recorded.
+
+    A saved stack project embeds the absolute paths of the machine that measured it; the captures may have moved
+    since (CP151: S02E18's project still named ``D:\\…`` while the files were on ``Z:``). Resolving them here both
+    rebinds the render and fails early, naming the label, instead of letting Orc report "no stack master"."""
+    try:
+        paths = _capture_paths(ctx, manifest)
+    except GateError:
+        raise
+    except Exception as exc:
+        raise GateError(f"stack-render cannot read the captures: {exc}") from exc
+    for label, path in paths.items():
+        try:
+            want = ((manifest.capture(label).get("files") or {}).get("tbc") or {}).get("bytes")
+        except Exception:                                  # an older import without capture files
+            continue
+        got = path.stat().st_size
+        if isinstance(want, int) and want and got != want:
+            raise GateError(f"capture {label} at {path} is {got:,} bytes; the manifest records {want:,}. This is a "
+                            "different file with the same name: move it aside or correct the manifest")
+    return paths
 
 
 def _downloads_present(ctx, manifest):
@@ -329,6 +354,11 @@ class StackRender(Stage):
                 reuse = False
         if master.exists() and params.get("replace_existing_master"):
             raise GateError(f"{master} exists; move it aside before re-rendering (fstk never overwrites a master)")
+        paths: dict[str, Path] = {}
+        if not reuse:
+            # Rendering reads the captures: find them now so a moved/missing capture stops the step with a clear
+            # message instead of Orc's "produced no stack master" (CP151). A reused master needs none of them.
+            paths = _render_capture_paths(ctx, m)
         render_project = ctx.root("stack") / f"{project.stem}-lossless.orcprj"
         report = ctx.root("reports") / "stack-render.json"
         # A project made before ADR 0004 still carries Orc's CLV time-code PADs: they are taken out here, and a
@@ -366,6 +396,7 @@ class StackRender(Stage):
                               "report": str(report), "frames": frames, "recorded_frames": recorded,
                               "pad_positions": list(pads.master_positions),
                               "groups": m.get("stack.pressing_groups"), "reuse": reuse,
+                              "paths": {label: str(p) for label, p in paths.items()},
                               "set_aside": str(set_aside) if set_aside else ""})
 
     def run(self, ctx, plan):
@@ -375,6 +406,7 @@ class StackRender(Stage):
         labels = project_source_labels(project)
         original = project.read_text(encoding="utf-8")
         stripped = strip_timecode_pads(original)
+        rebound = False
         if stripped.count:                       # the project itself goes without them from now on
             kept = project.with_name(project.stem + "-with-timecode-pads.orcprj")
             if not kept.exists():
@@ -436,7 +468,19 @@ class StackRender(Stage):
             master = master.with_name(master.stem + ".partial" + master.suffix)
             master.unlink(missing_ok=True)                    # a stopped earlier render's: never part of anything
             tmp_render = render.with_name(render.stem + ".partial.orcprj")
-            atomic_write_bytes(tmp_render, lossless_render_project(stripped.text, master).encode())
+            render_text = stripped.text
+            paths = {label: Path(p) for label, p in (d.get("paths") or {}).items()}
+            if paths:
+                # The saved project may name the captures where they were when it was measured; point the render
+                # at them where they are now, keeping the measured frame maps and alignment untouched (CP151).
+                render_text, rewrites = set_source_paths(render_text, paths)
+                if rewrites:
+                    d["path_rewrites"] = rewrites
+                    atomic_write_bytes(project, render_text.encode("utf-8"))
+                    rebound = True           # its own rebinding, not an outside change (recorded below)
+                    ctx.report(None, f"rebound {len(rewrites)} capture path(s) in the stack project to where the "
+                                     "captures are now")
+            atomic_write_bytes(tmp_render, lossless_render_project(render_text, master).encode())
             render_target = tmp_render
             master.parent.mkdir(parents=True, exist_ok=True)
             ctx.report(None, f"Orc render of {len(labels)} captures (lossless FFV1)")
@@ -462,18 +506,19 @@ class StackRender(Stage):
             res_desc, exit_code = res.describe(), res.returncode
             if evidence["ok"]:
                 os.replace(master, final_master)
-                atomic_write_bytes(render, lossless_render_project(stripped.text, final_master).encode())
+                atomic_write_bytes(render, lossless_render_project(render_text, final_master).encode())
                 tmp_render.unlink(missing_ok=True)
             master = final_master
         atomic_write_json(d["report"], {
             "schema": "fstk-stack-render-v1", "created_utc": utc_now_iso(), "episode": str(ctx.episode),
             "orc_exit_code": exit_code, "orc": res_desc, "project": str(project), "master": str(master),
             "expected_frames": d["frames"], "evidence": evidence,
+            "path_rewrites": d.get("path_rewrites") or {},
             "status": "PASS" if evidence["ok"] else "REVIEW_REQUIRED",
             "note": "artifact checks only; picture quality is judged in the delivery A/V check"})
         out = StepOutput(report=Path(d["report"]))
         out.data["evidence"] = evidence
-        if stripped.count:
+        if stripped.count or rebound:
             out.rewrote_inputs.append(project)   # its own upgrade, not an outside change
         if evidence["ok"]:
             out.artifacts["stack_master"] = {"root": "prores",

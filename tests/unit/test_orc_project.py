@@ -53,6 +53,43 @@ def test_build_rejects_duplicates_and_single_capture(tmp_path):
         build_stack_project(bundled_template(), ["A", "A"], paths, tmp_path / "m.mov", "x")
 
 
+# ------------------------------------------------------------------------------ moved captures (CP151)
+def test_set_source_paths_rebinds_only_the_tbc_sources(tmp_path):
+    """A saved project keeps the absolute paths of the machine that measured it; moving the captures must not
+    disturb the measured frame maps, the alignment or the sink."""
+    from fstk.tools.orc_project import build_stack_project, bundled_template, set_source_paths
+
+    labels = ["P6", "L1", "M1"]
+    (tmp_path / "old").mkdir()
+    (tmp_path / "new").mkdir()
+    old = _captures(tmp_path / "old", labels)
+    new = _captures(tmp_path / "new", labels)
+    text = build_stack_project(bundled_template(), labels, old, tmp_path / "m.mov", "S01E20 stack")
+    out, rewrites = set_source_paths(text, new)
+    for label in labels:
+        assert f"value: {new[label]}" in out
+        assert f"value: {old[label]}" not in out
+        assert rewrites[str(old[label])] == str(new[label])
+    assert out.count("stage: tbc_source") == len(labels)
+    assert set(rewrites) == {str(p) for p in old.values()}
+    # every line other than a source path is byte-for-byte what it was
+    def other_lines(t):
+        return [ln for ln in t.splitlines() if not (ln.strip().startswith("value: ") and ".tbc" in ln)]
+    assert other_lines(out) == other_lines(text)
+    assert set_source_paths(out, new) == (out, {})          # already pointing there: unchanged
+
+
+def test_set_source_paths_fails_closed_when_a_capture_is_not_in_the_project(tmp_path):
+    from fstk.tools.orc_project import build_stack_project, bundled_template, set_source_paths
+
+    paths = _captures(tmp_path, ["A", "B"])
+    text = build_stack_project(bundled_template(), ["A", "B"], paths, tmp_path / "m.mov", "x")
+    (tmp_path / "extra").mkdir()
+    extra = _captures(tmp_path / "extra", ["C"])
+    with pytest.raises(ArtifactError, match="no tbc_source"):
+        set_source_paths(text, {**paths, **extra})
+
+
 # ------------------------------------------------------------------------------ CLV time-code pads (ADR 0004)
 S01E20 = Path(__file__).parents[1] / "fixtures" / "orc" / "s01e20-stack-with-timecode-pads.orcprj"
 

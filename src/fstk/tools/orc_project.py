@@ -177,6 +177,49 @@ def find_capture_file(folder: Path, label: str) -> Path:
         raise PipelineError(f"paired TBC JSON missing: {sidecar}")
     return path
 
+
+def set_source_paths(text: str, capture_paths: dict[str, Path]) -> tuple[str, dict[str, str]]:
+    """Point every ``tbc_source`` node at the capture file for its label.
+
+    A saved stack project records absolute paths from the machine that measured it (v38's, or an earlier fstk
+    run's). When the captures move (another drive, a release and re-download) the measured frame maps and alignment
+    are still valid; only the sources need rebinding, and nothing else in the project changes. Returns the new text
+    and the old→new paths that differ, for the step report. A project that does not cover exactly the given
+    captures fails closed rather than rendering with a stale or wrong source.
+    """
+    head, blocks, tail = split_nodes(text)
+    rewrites: dict[str, str] = {}
+    seen: set[str] = set()
+    for i in sorted(blocks):
+        block = blocks[i]
+        joined = "\n".join(block)
+        if not re.search(r"(?m)^      stage: tbc_source\s*$", joined):
+            continue
+        label_m = re.search(r"(?m)^      user_label: TBC Source (.+?)\s*$", joined)
+        if not label_m:
+            raise PipelineError(f"tbc_source node {i} has no capture label")
+        label = label_m.group(1)
+        if label not in capture_paths:
+            raise PipelineError(f"stack project reads capture {label!r}, which the manifest does not list")
+        old_m = re.search(r"(?m)^\s+value: (.+\.tbc)\s*$", joined, re.IGNORECASE)
+        old = old_m.group(1) if old_m else ""
+        set_input_path(block, str(capture_paths[label]))
+        blocks[i] = block
+        seen.add(label)
+        new = str(capture_paths[label])
+        if old != new:
+            rewrites[old] = new
+    missing = set(capture_paths) - seen
+    if missing:
+        raise PipelineError(f"stack project has no tbc_source for capture(s) {sorted(missing)}")
+    lines = [*head, "  nodes:"]
+    for i in blocks:
+        lines.extend(blocks[i])
+    lines.append("  edges:")
+    lines.extend(tail)
+    return "\n".join(lines) + "\n", rewrites
+
+
 def build_stack_project(template_text: str, ordered: list[str], capture_paths: dict[str, Path],
                         master_out: Path, name: str, *, frame_maps: dict[str, str] | None = None) -> str:
     """Generate an Orc weighted-stack project (v38 ``build_stack_project.main`` body, made pure).
