@@ -2995,3 +2995,26 @@ and the queue's own engine in the same process holds it.
 the shown job; the running engine re-checks and launches the step at once when it fits.
 
 Tests: the Progress tab's re-check uses the queue run's engine, and not an engine running another job.
+
+## CP156 - a first act that starts after a fade is read back to the DVD's opening (Flex, VOY S01E02, 2026-12-07)
+
+Caretaker Part II's DVD alignment - the first real run of the pair search (`dvd_start` 76923, where Part I ends on
+the combined feature DVD) - lined up correctly: opening found at LD 0.7 s with offset 76903 (ncc 0.913, runner-up
+0.153), first four acts at +1 ppm common slope, consistency 0.998, reverse agreement 0.982. It went to review for
+three reasons; the owner approved it.
+
+One of them was a false alarm: "the DVD's opening is at LD 0.7s, but the first act does not start there with the
+same offset". The first act starts at frame 75 with offset 76903.3, the same line; the samples between frame 20 and
+75 are a fade (flat), and `decide` only read the act's line at the opening when the act started within one sample
+step of it. It now reads it back up to 10 s when no matched picture lies between; a different line, or matched
+pictures between, are still caught.
+
+The other two reasons are real and stay: the last 77 s of the LD (47:51-49:08, the closing credits) match no DVD
+picture nearby (the feature's credits are not the episode's), so those two acts' lines are wrong and QC leaves that
+stretch out. Watch the retime and QC of Part II at the end of the programme.
+
+Also seen in these bundles: CP155's space re-check unblocked Part II's stack-render in the queue's run; CP147's
+multi-core frame check took 14 min (749% CPU) on a 88,495-frame master with no single-threaded count left.
+
+Tests: a first act after a flat start is read back to the opening; matched pictures between, or a different
+offset, still send it to review.

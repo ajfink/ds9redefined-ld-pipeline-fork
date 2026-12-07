@@ -650,6 +650,9 @@ def reverse_agreement(forward: AlignmentResult, reverse: AlignmentResult) -> flo
     return agree / total if total else None
 
 
+OPENING_REACH_S = 10.0     # how far after the opening's frame the first act may start and still be read back to it
+
+
 def decide(res: AlignmentResult) -> None:
     """Set ``res.decision`` to AUTO-ACCEPTED or NEEDS-REVIEW, listing every failed check."""
     p, reasons = res.params, []
@@ -662,6 +665,13 @@ def decide(res: AlignmentResult) -> None:
     elif acts:
         first = acts[0]
         line = first.offset(float(op["master_frame"])) if first.start_frame <= op["master_frame"] + p["step"] else None
+        if line is None and first.start_frame <= op["master_frame"] + OPENING_REACH_S * FPS:
+            # the first act may start a few samples after the opening's frame when the pictures between are flat or
+            # unmatched (a fade from black): nothing there says otherwise, so its line is read back to the opening
+            # (VOY S01E02, 2026-12-07: opening at 0.7 s, first act at 2.5 s, offsets 76903 vs 76903.3, still flagged)
+            between = (res.idxs >= op["master_frame"]) & (res.idxs < first.start_frame) & res.evidenced
+            if not between.any():
+                line = first.offset(float(op["master_frame"]))
         if line is None or abs(line - op["offset"]) > 2.0:
             reasons.append(f"the DVD's opening is at LD {op['master_frame'] / FPS:.1f}s, but the first act does not "
                            "start there with the same offset")

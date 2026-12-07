@@ -233,3 +233,34 @@ def test_an_act_line_that_drifts_faster_than_discs_can_differ_is_impossible():
     assert impossible_line(9000e-6, 0.0, 15.0) is None              # under 20 s: too few samples to judge
     assert impossible_line(400e-6, 64e-6, 300.0) is None            # an ordinary act
     assert impossible_line(9000e-6, None, 60.0) is None             # no common slope yet
+
+
+def _flat_start_result(*, between_evidenced: bool, act_start: int = 75, act_offset: float = 76903.3):
+    """VOY S01E02 (2026-12-07): the DVD's opening found at LD frame 20 (offset 76903); the samples up to frame 60 are
+    flat (a fade from black), so the first act starts at frame 75 with offset 76903.3."""
+    idxs = np.arange(0, 3000, 15)
+    n = len(idxs)
+    flat = idxs < act_start
+    if between_evidenced:
+        flat = idxs < 30                                         # frames 30..60 are real pictures, matched elsewhere
+    res = al.AlignmentResult(idxs=idxs, offsets=np.full(n, 76903), sub=np.zeros(n), matched=np.ones(n, bool),
+                             ncc=np.full(n, 0.9), margin=np.full(n, 0.2), flat=flat,
+                             params={**al.DEFAULTS, "min_offset": -9000, "max_offset": 80000, "step": 15})
+    res.acts = [al.Act(act_start, 2985, [float(act_start), 2985.0], [act_offset, act_offset], n, 0.1)]
+    res.opening = {"found": True, "master_frame": 20, "offset": 76903, "dvd_frame": 76923}
+    return res
+
+
+def test_a_first_act_that_starts_after_a_fade_is_read_back_to_the_opening():
+    res = _flat_start_result(between_evidenced=False)
+    al.decide(res)
+    assert not any("opening is at LD" in r for r in res.reasons), res.reasons
+
+
+def test_the_opening_check_still_holds_when_matched_pictures_lie_between():
+    res = _flat_start_result(between_evidenced=True)
+    al.decide(res)
+    assert any("opening is at LD" in r for r in res.reasons)
+    res = _flat_start_result(between_evidenced=False, act_offset=76920.0)      # a different line: still caught
+    al.decide(res)
+    assert any("opening is at LD" in r for r in res.reasons)
