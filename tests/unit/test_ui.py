@@ -1577,3 +1577,41 @@ def test_the_progress_tab_space_recheck_uses_the_queue_run_engine(services, qtbo
     monkeypatch.setattr(services, "recheck_space", lambda ep, job, **kw: seen.append(kw.get("engine")) or {})
     w.recheck_space()
     assert seen == [None]                    # an engine running another job is not used
+
+
+@pytest.mark.gui
+def test_an_interrupted_step_the_queue_carries_on_is_not_on_the_banner(services, qtbot, monkeypatch):
+    """CP157 (Legion 2026-12-07, S02E22): after a restart-when-idle the window showed the episode just before the
+    queue resumed, said "Film cadence was interrupted." and kept saying it while cadence ran."""
+    from fstk.ui.app import MainWindow
+    from fstk.workflow.progress import ProgressTracker
+    from fstk.workflow.queue import QUEUED, STOPPED
+
+    w = MainWindow(services, actor="op")
+    qtbot.addWidget(w)
+    w.show()
+    w.banner.setVisible(False)
+    monkeypatch.setattr(type(w), "episode", property(lambda self: "DS9:S01E20"))
+    plan = {"job": "jx", "episode": "DS9:S01E20",
+            "steps": [{"id": "stack-render", "stage": "stack-render", "after": []},
+                      {"id": "cadence", "stage": "cadence-evidence", "after": ["stack-render"]}]}
+    t = ProgressTracker(plan)
+    w.tracker = t
+    w.progress_panel.set_tracker(t)
+    t.on_event({"kind": "step-start", "step": "stack-render"})
+    t.on_event({"kind": "step-passed", "step": "stack-render"})
+    t.on_event({"kind": "step-interrupted", "step": "cadence", "reason": "the app restarts"})
+    store = services.queue_store()
+    it = store.add("DS9:S01E20", "delivery")
+    it.job, it.status = "jx", QUEUED
+    store.save()
+    w._needs_you("DS9:S01E20")
+    assert w.banner.isHidden()                                   # the queue will carry on: nothing to do
+    it.status = STOPPED                                         # stopped for good: the person has to act
+    store.save()
+    w._needs_you("DS9:S01E20")
+    assert not w.banner.isHidden() and "was interrupted" in w.banner.text()
+    it.status = QUEUED
+    store.save()
+    w._queue_event(it.id, {"kind": "step-start", "step": "cadence", "job": "jx"})     # the run takes it up
+    qtbot.waitUntil(w.banner.isHidden, timeout=2000)

@@ -3018,3 +3018,20 @@ multi-core frame check took 14 min (749% CPU) on a 88,495-frame master with no s
 
 Tests: a first act after a flat start is read back to the opening; matched pictures between, or a different
 offset, still send it to review.
+
+## CP157 - "<step> was interrupted." no longer stays on the banner while the queue carries on (Legion, S02E22, 2026-12-07)
+
+After CP156 arrived, restart-when-idle waited for S02E22's stack-render, wound the queue down with cadence left
+"interrupted" ("resumes at cadence"), and restarted. The new window resumed the queue and showed the episode before
+the queue's dispatcher had marked the item running, so `_needs_you` named the interrupted step: "Film cadence was
+interrupted." with Run again. Cadence then ran (84% in the owner's screenshot) and the banner stayed: the standing
+message was only looked at again when the episode was shown.
+
+**Changes**
+- `_banner_problems` leaves out an "interrupted" step while the episode's queue item is queued, running or held
+  (`_queue_carries_on`): the queue takes it up by itself. A stopped item still gets the banner.
+- A queue `step-start` for the shown episode looks at a standing ("needs") banner again, so one that no longer
+  applies goes as soon as the run takes the step up.
+
+Tests: an interrupted step the queue carries on is not on the banner; a stopped item still shows it; a step-start
+event clears it.

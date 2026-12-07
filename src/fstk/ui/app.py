@@ -1335,7 +1335,7 @@ class MainWindow(QMainWindow):
             msg, tn = (f"{step_name(stage)} was approved, but its run has not carried on yet (the approval is "
                        "on record).", "warn")
             actions = [("Continue", lambda j=job: self.continue_job(j, what="Approved"))]
-        elif snap is not None and (problems := self._banner_problems(snap)) and self.thread is None:
+        elif snap is not None and (problems := self._banner_problems(snap, episode)) and self.thread is None:
             worst = problems[0]
             label = self.progress_panel.step_label(worst)
             issue = (worst.detail or "").splitlines()[0].split("; see ")[0][:160] if worst.detail else ""
@@ -1359,13 +1359,29 @@ class MainWindow(QMainWindow):
         item = self.services.queue_item(episode)
         return item is not None and item.status == "running"
 
-    def _banner_problems(self, snap) -> list:
+    def _banner_problems(self, snap, episode: str | None = None) -> list:
         """The steps the banner may name: not a step blocked only because a step before it has not run yet (the table
-        still shows it as blocked; the banner names the step that holds it up, or nothing while that one runs)."""
+        still shows it as blocked; the banner names the step that holds it up, or nothing while that one runs).
+
+        Nor a step left "interrupted" while the episode's queue item is waiting or running: the queue carries on
+        from it by itself (CP157, Legion 2026-12-07: after a restart-when-idle the window showed the episode just
+        before the queue resumed, and "Film cadence was interrupted." stayed up while cadence ran)."""
         after = {s["id"]: s.get("after") or [] for s in (self.tracker.plan.get("steps") or [])}
         status = {s.id: s.status for s in snap.steps}
+        carries_on = bool(episode) and self._queue_carries_on(episode)
         return [s for s in snap.failed
-                if not (s.status == "blocked" and any(status.get(d) != "passed" for d in after.get(s.id, [])))]
+                if not (s.status == "blocked" and any(status.get(d) != "passed" for d in after.get(s.id, [])))
+                and not (s.status == "interrupted" and carries_on)]
+
+    def _queue_carries_on(self, episode: str) -> bool:
+        """The episode's queue item is running or waiting its turn (it will carry on without the person)."""
+        from fstk.workflow.queue import HELD, QUEUED, RUNNING
+
+        try:
+            item = self.services.queue_item(episode)
+        except (FstkError, OSError, ValueError):
+            return False
+        return item is not None and item.status in (QUEUED, RUNNING, HELD)
 
     def open_first_review(self) -> None:
         """"Review now": the Reviews tab on the first waiting review (the A/V check opens its own window)."""
@@ -3171,6 +3187,10 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(0, lambda e=ep, d=done: self.offer_release_captures(e, d))
         if kind == "step-passed" and ep:
             self.confirm_handoff(ep, str(event.get("step") or ""))
+        if kind == "step-start" and ep and ep == self.episode and self.banner.kind == "needs" and not self.banner.isHidden():
+            # a standing message from before the run took this step up (an "interrupted" step it now runs) is
+            # looked at again, so it does not outlive what it was about (CP157)
+            QTimer.singleShot(0, lambda e=ep: self._needs_you(e) if self.episode == e else None)
         name = self._name_of(event.get("step"))
         short = ep.split(":")[-1]
         if kind == "step-awaiting-review":
