@@ -1546,3 +1546,34 @@ def test_the_capture_prompt_is_asked_after_the_stack_and_the_lossless_intermedia
         w._queue_event(it.id, {"kind": "step-passed", "step": step, "job": "delivery-j"})
     qtbot.waitUntil(lambda: len(asked) == 2, timeout=2000)
     assert asked == [("S01E20", ("delivery-j", "stack-render")), ("S01E20", ("delivery-j", "video-quality"))]
+
+
+@pytest.mark.gui
+def test_the_progress_tab_space_recheck_uses_the_queue_run_engine(services, qtbot, monkeypatch):
+    """CP155 (Flex 2026-12-07, VOY S01E02): the Refresh icon on a step blocked by space while the queue ran the job
+    said "running in another FromStunToKill window or process" with this window's own pid. The queue's engine holds
+    the job lock, so it does the re-check."""
+    from types import SimpleNamespace
+
+    from fstk.ui.app import MainWindow
+    from fstk.workflow.progress import ProgressTracker
+
+    w = MainWindow(services, actor="op")
+    qtbot.addWidget(w)
+    monkeypatch.setattr(type(w), "episode", property(lambda self: "DS9:S01E20"))
+    monkeypatch.setattr(w, "show_episode", lambda ep: None)
+    w.tracker = ProgressTracker({"job": "jx", "episode": "DS9:S01E20",
+                                 "steps": [{"id": "stack-render", "stage": "stack-render"}]})
+    rechecked = []
+    queue_engine = SimpleNamespace(job="jx", recheck_space=lambda: rechecked.append(1) or {
+        "stack-render": SimpleNamespace(ok=True, describe=lambda: "SPACE PASS")})
+    monkeypatch.setattr(w, "_shown_engine", lambda: queue_engine)
+    monkeypatch.setattr(services, "localize_adopted", lambda ep: None)
+    w.recheck_space()
+    assert rechecked and "enough space now" in w.log.toPlainText()
+    other = SimpleNamespace(job="another-job", recheck_space=lambda: rechecked.append(2) or {})
+    monkeypatch.setattr(w, "_shown_engine", lambda: other)
+    seen = []
+    monkeypatch.setattr(services, "recheck_space", lambda ep, job, **kw: seen.append(kw.get("engine")) or {})
+    w.recheck_space()
+    assert seen == [None]                    # an engine running another job is not used

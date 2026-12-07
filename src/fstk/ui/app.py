@@ -2906,7 +2906,12 @@ class MainWindow(QMainWindow):
         if self.tracker is None or not self.episode:
             return
         job = self.tracker.plan["job"]
-        engine = self.worker.engine if (self.thread is not None and self.worker) else None
+        # the run may be this window's own or the queue's: either way its engine holds the job lock, so it does the
+        # re-check (Flex 2026-12-07: the queue's run was missed and the window was told "running in another
+        # FromStunToKill window or process" naming its own pid) (CP155)
+        engine = self._shown_engine()
+        if engine is not None and getattr(engine, "job", job) != job:
+            engine = None
         try:
             results = self.services.recheck_space(self.episode, job, events=self.on_event, engine=engine)
         except FstkError as exc:

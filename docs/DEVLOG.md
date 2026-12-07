@@ -2980,3 +2980,18 @@ the points it used. Caretaker Part I: 100, 500, 900, 1400, 1900, 2400, 2506. A f
 
 Tests: the Caretaker numbers give those points; a full episode keeps the defaults; nothing is placed before the
 alignment starts; a 900 s programme with the DVD running on past it measures and passes with the default points.
+
+## CP155 - the Progress tab's space Refresh works on a queue run (Flex, VOY S01E02, 2026-12-07)
+
+Caretaker Part II's `stack-render` was blocked by space (C: work folder: free 27.5 GiB, planned 41.2 GiB, reserve
+5 GiB) while the queue went on with the DVD probe. Its Refresh icon answered "This job is running in another
+FromStunToKill window or process (pid 25404)" - the window's own pid.
+
+**Cause.** `MainWindow.recheck_space` only used an engine the window ran itself (`self.worker`), a leftover from
+before every run went through the queue (ADR 0009). With none, it re-checked "offline", which takes the job lock,
+and the queue's own engine in the same process holds it.
+
+**Change.** It uses `_shown_engine()` (the window's run, else the queue's run of this episode) when that engine runs
+the shown job; the running engine re-checks and launches the step at once when it fits.
+
+Tests: the Progress tab's re-check uses the queue run's engine, and not an engine running another job.
