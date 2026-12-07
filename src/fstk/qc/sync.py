@@ -360,9 +360,32 @@ class OffsetModel:
         return best[2] * m + best[3]
 
 
+def av_points(duration_s: float, sampled: tuple[float, float], delta_s: float,
+              defaults=DEFAULT_POINTS, window_s: float = AV_WIN) -> list[float]:
+    """The output times to measure A/V at, fitted to this deliverable.
+
+    The defaults assume a full-length episode. A shorter programme (VOY S01E01, Caretaker Part I: 2569.8 s, the
+    first half of a feature-length DVD, 2026-12-05) put the 2600 s window past the end of the file and past the
+    measured DVD alignment, and the whole gate errored. A default whose window does not fit between the start of
+    the alignment and the end of the file (or of the alignment, whichever is first) is left out, and one window is
+    put against that end instead, so the last stretch of the programme is still measured."""
+    lo = max(0.0, float(sampled[0]) - delta_s)
+    hi = min(float(duration_s), float(sampled[1]) - delta_s)
+    kept = [float(p) for p in defaults if p >= lo and p + window_s <= hi]
+    if len(kept) < len(defaults):
+        last = math.floor(hi - window_s - 1.0)
+        if last >= lo and (not kept or last - kept[-1] >= window_s / 2):
+            kept.append(float(last))
+    return kept
+
+
 def absolute_av(*, ld_audio: np.ndarray, dvd_audio: np.ndarray, delta_s: float, offset: OffsetModel,
-                blacks_out: list[tuple[float, float]], points=DEFAULT_POINTS) -> dict:
-    """Measure A/V at each point (split around blacks); fit constant/slope/rms (ms)."""
+                blacks_out: list[tuple[float, float]], points=None) -> dict:
+    """Measure A/V at each point (split around blacks); fit constant/slope/rms (ms).
+
+    ``points``: output times; by default fitted to the deliverable's length and the alignment (``av_points``)."""
+    if points is None:
+        points = av_points(len(ld_audio) / AV_SR, offset.sampled, delta_s)
     rows, uncovered, dropped_all, unchecked = [], [], [], []
     for t in points:
         subs, dropped = split_at_cuts(t, blacks_out)
@@ -407,4 +430,5 @@ def absolute_av(*, ld_audio: np.ndarray, dvd_audio: np.ndarray, delta_s: float, 
     return {"rows": rows, "constant_ms": fit.constant, "slope_ppm": fit.slope_ppm, "rms_ms": fit.rms,
             "gates": gates, "pass": all(gates.values()), "dropped_subwindows": dropped_all,
             "slope_stderr_ppm": fit.slope_stderr_ppm, "unchecked": unchecked,
-            "slope": slope_verdict(fit.slope_ppm, fit.slope_stderr_ppm, AV_GATE_SLOPE_PPM)}
+            "slope": slope_verdict(fit.slope_ppm, fit.slope_stderr_ppm, AV_GATE_SLOPE_PPM),
+            "points": [float(p) for p in points]}

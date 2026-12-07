@@ -11,6 +11,7 @@ from fstk.qc.sync import (
 )
 from fstk.qc.sync import (
     AV_SR,
+    AV_WIN,
     FPS,
     MIN_SUB_S,
     SYNC_HOP,
@@ -182,3 +183,31 @@ def test_a_plausible_model_leaves_nothing_out():
     model = OffsetModel(np.stack([master, 12.0 + master * 60e-6], axis=1),     # +60 ppm, like real discs
                         fit_windows([(600.0, 602.0)], 1390.0)[0])
     assert model.wrong == {}
+
+
+def test_av_points_fit_a_short_programme():
+    """VOY S01E01 (Caretaker, Part I), 2026-12-05: a 2569.8 s deliverable, the first half of a feature-length DVD.
+    The fixed 2600 s point fell past the file and the alignment, and the whole gate errored."""
+    from fstk.qc.sync import DEFAULT_POINTS, av_points
+
+    delta = 50.9509
+    pts = av_points(2569.755, (51.552, 2618.616), delta)
+    assert pts[:-1] == [100.0, 500.0, 900.0, 1400.0, 1900.0, 2400.0]
+    assert pts[-1] >= 2400 + AV_WIN / 2 and pts[-1] + AV_WIN <= 2618.616 - delta     # the last stretch, inside
+    assert av_points(2800.0, (40.0, 2900.0), 30.0) == list(DEFAULT_POINTS)          # a full episode: unchanged
+    assert av_points(2800.0, (150.0, 2900.0), 30.0)[0] == 500.0                     # nothing before the alignment
+
+
+def test_absolute_av_on_a_short_programme_uses_points_that_fit():
+    rng = np.random.default_rng(7)
+    duration, delta, off_frames, av_true = 900.0, 5.0, 12.0, 0.030
+    ld = _bursty(rng, duration, AV_SR)
+    k = delta + off_frames / FPS + av_true
+    dvd = np.concatenate((rng.normal(size=round(k * AV_SR)).astype(np.float32) * 10, ld,
+                          rng.normal(size=200 * AV_SR).astype(np.float32) * 10))   # the DVD goes on (Part II)
+    master = np.arange(0, (duration + delta) * FPS, 15)
+    model = OffsetModel(np.stack([master, np.full_like(master, off_frames)], axis=1),
+                        fit_windows([(400.0, 401.0)], duration + delta)[0])
+    result = absolute_av(ld_audio=ld, dvd_audio=dvd, delta_s=delta, offset=model, blacks_out=[(395.0, 396.0)])
+    assert result["pass"], result
+    assert result["points"][-1] + AV_WIN <= duration and result["constant_ms"] == pytest.approx(30, abs=12)

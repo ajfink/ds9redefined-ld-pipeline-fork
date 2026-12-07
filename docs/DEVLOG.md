@@ -2954,3 +2954,29 @@ needs-you banners up that chance rarely came. Nothing was logged, so the miss le
 
 Tests: a step announced as passed is not busy (only that job's step); a declined offer says why in the log; the
 queue event asks at stack-render and video-quality with the job and step.
+
+## CP154 - QC's absolute A/V points fit a short programme (Flex, VOY S01E01 Caretaker Part I, 2026-12-05)
+
+The delivery failed QC on one gate: `absolute A/V: ERROR requested master time 2650.951s is outside the sampled
+alignment range 51.552..2618.616s`. Every other gate passed (frame count 61612, between-track sync +5.0 ms rms
+0.2 ms, all hashes, retime gaps).
+
+**Cause.** The gate measures at fixed output times `DEFAULT_POINTS = (100, 500, 900, 1400, 1900, 2400, 2600)`, each a
+60 s window. Part I's deliverable is 2569.8 s (a full-length episode is longer): the 2600 s window starts after the
+file ends, and its master time (delta 50.95 + 2600) is past the last alignment sample. One unfit point stopped the
+whole gate. It is a QC sampling fault, not a sync fault, and not specific to the pair as such: any programme shorter
+than ~2660 s would hit it, and two-part halves are the first that are.
+
+**The two-part checks behind it (all as ADR 0008 expects).** The DVD is the combined feature (5516.5 s). Part I's
+alignment covers the whole programme in 5 acts (consistency 0.998, reverse agreement 0.991, auto-accepted); the
+retime map's last DVD piece ends at DVD 2568.73 s, one frame from the deliverable's end, so the DVD carrying on
+into Part II did not leak into Part I's retime or audio (ADR 0008's "not yet checked"); the retime audio
+verification holds a steady ~-5 ms.
+
+**Changes.** `qc.sync.av_points(duration, sampled, delta)` keeps the defaults whose window fits between the start
+of the alignment and the end of the file (or alignment, whichever is first) and, when it drops any, adds one window
+against that end so the last stretch is still measured. `absolute_av` uses it unless points are given, and records
+the points it used. Caretaker Part I: 100, 500, 900, 1400, 1900, 2400, 2506. A full-length episode is unchanged.
+
+Tests: the Caretaker numbers give those points; a full episode keeps the defaults; nothing is placed before the
+alignment starts; a 900 s programme with the DVD running on past it measures and passes with the default points.
