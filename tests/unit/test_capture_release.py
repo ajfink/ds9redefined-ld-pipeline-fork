@@ -110,6 +110,36 @@ def test_services_record_the_deletion_and_remember_dont_delete_yet(tmp_path):
     assert svc.redownload_gib(EP) == pytest.approx(done.bytes / 2**30)   # a hand-run intake asks first
 
 
+def test_a_step_just_announced_as_passed_is_not_busy(tmp_path, monkeypatch):
+    """CP153: the engine announces "step passed" before it saves the state file, so the file still says "running";
+    the prompt asked in that gap, was told "stack-render is reading them right now" and never appeared."""
+    import json
+
+    import fstk.workspace.removal as removal
+
+    prof, ws, _folder = _episode(tmp_path)
+    svc = Services(prof)
+    job_dir = ws.job_dir("delivery-x")
+    job_dir.mkdir(parents=True, exist_ok=True)
+    (job_dir / "plan.json").write_text(json.dumps({"steps": [{"id": "stack-render", "stage": "stack-render"},
+                                                              {"id": "cadence", "stage": "cadence"}]}))
+    monkeypatch.setattr(removal, "running_jobs", lambda *_: ["delivery-x (pid 1)"])
+    monkeypatch.setattr(Services, "job_state", lambda self, ep, job: {"steps": {
+        "stack-render": {"status": "running"}, "cadence": {"status": "pending"}}})
+    assert svc.capture_release(EP).why_not.endswith("stack-render is reading them right now")
+    assert svc.capture_release_offer(EP) is None
+    assert svc.capture_release(EP, ("delivery-x", "stack-render")).ready          # the event named it
+    assert svc.capture_release_offer(EP, ("delivery-x", "stack-render")) is not None
+    assert svc.capture_release(EP, ("another-job", "stack-render")).why_not      # only that job's step
+
+
+def test_a_declined_offer_says_why_in_the_log(tmp_path, caplog):
+    prof, ws, _folder = _episode(tmp_path, stacked=False)
+    with caplog.at_level("INFO", logger="fstk.ui"):
+        assert Services(prof).capture_release_offer(EP) is None
+    assert "capture release not offered" in caplog.text and "stack master is not rendered" in caplog.text
+
+
 @pytest.mark.gui
 def test_the_prompt_offers_delete_and_dont_delete_yet(tmp_path, qtbot):
     from PySide6.QtWidgets import QPushButton

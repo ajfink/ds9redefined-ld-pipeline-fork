@@ -1529,3 +1529,20 @@ def test_an_approval_whose_run_never_carried_on_offers_continue(services, tmp_pa
     assert len(started) == 1
     services.run_plan(review_plan(tmp_path), actor="op")      # the run applies the approval
     assert services.approved_not_continued("S01E20") == []
+
+
+@pytest.mark.gui
+def test_the_capture_prompt_is_asked_after_the_stack_and_the_lossless_intermediate(services, qtbot, monkeypatch):
+    """CP153: a step's "passed" event names the step, so the offer need not read the state file the engine has not
+    saved yet; it is asked when the stack master and when the lossless intermediate (video-quality) pass."""
+    from fstk.ui.app import MainWindow
+
+    w = MainWindow(services, actor="op")
+    qtbot.addWidget(w)
+    asked = []
+    monkeypatch.setattr(w, "offer_release_captures", lambda ep, passed=None: asked.append((ep, passed)))
+    it = w.queue_runner.store.add("S01E20", "delivery")
+    for step in ("stack-render", "cadence", "video-quality"):
+        w._queue_event(it.id, {"kind": "step-passed", "step": step, "job": "delivery-j"})
+    qtbot.waitUntil(lambda: len(asked) == 2, timeout=2000)
+    assert asked == [("S01E20", ("delivery-j", "stack-render")), ("S01E20", ("delivery-j", "video-quality"))]

@@ -1784,7 +1784,7 @@ class MainWindow(QMainWindow):
         self._log_cleanup(self.services.clean_leftovers(episode, actor=self.actor))
 
     # ---------------------------------------------------------------- captures after the stack
-    def offer_release_captures(self, episode: str) -> bool:
+    def offer_release_captures(self, episode: str, passed: tuple[str, str] | None = None) -> bool:
         """The one-click prompt once the stack is done: "Delete" / "Don't delete yet". Asked once per episode
         (until the person answers); Episode › Delete the captures… does it later. True when the prompt is shown."""
         offered = getattr(self, "_release_offered", None)
@@ -1793,7 +1793,7 @@ class MainWindow(QMainWindow):
         if episode in offered:
             return False
         try:
-            plan = self.services.capture_release_offer(episode)
+            plan = self.services.capture_release_offer(episode, passed)
         except (FstkError, OSError) as exc:
             LOG.info("capture release not offered episode=%s: %s", episode, exc)
             return False
@@ -3159,8 +3159,11 @@ class MainWindow(QMainWindow):
             return                                       # the Progress tab shows these; the log keeps the steps
         if kind == "step-passed" and ep == self.episode and self.progress_panel.tracker is self.tracker:
             self.progress_panel.update_final_file()
-        if kind == "step-passed" and event.get("step") == "stack-render" and ep:
-            QTimer.singleShot(0, lambda e=ep: self.offer_release_captures(e))
+        if kind == "step-passed" and event.get("step") in ("stack-render", "video-quality") and ep:
+            # the engine saves the step's state only after announcing it: say which step just passed, so the offer
+            # does not read it as still running (CP153). video-quality: the lossless intermediate is made.
+            done = (str(event.get("job") or ""), str(event.get("step") or ""))
+            QTimer.singleShot(0, lambda e=ep, d=done: self.offer_release_captures(e, d))
         if kind == "step-passed" and ep:
             self.confirm_handoff(ep, str(event.get("step") or ""))
         name = self._name_of(event.get("step"))

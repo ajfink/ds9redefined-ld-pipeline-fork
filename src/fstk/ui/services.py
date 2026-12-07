@@ -985,8 +985,12 @@ class Services:
         return doc
 
     # ---------------------------------------------------------------- captures after the stack
-    def _busy_stages(self, episode: EpisodeId) -> set[str]:
-        """Stages of this episode running right now (jobs whose lock a live process holds)."""
+    def _busy_stages(self, episode: EpisodeId, passed: tuple[str, str] | None = None) -> set[str]:
+        """Stages of this episode running right now (jobs whose lock a live process holds).
+
+        ``passed``: (job, step id) of a step whose "passed" event has just been announced. The engine announces it
+        before it saves the state file, so the file still says "running" for a few milliseconds; that step is not
+        busy (CP153: the delete prompt asked in that gap and was told "stack-render is reading them right now")."""
         from fstk.workspace.removal import running_jobs
 
         busy: set[str] = set()
@@ -997,11 +1001,13 @@ class Services:
                 plan = json.loads((self.workspace(episode).job_dir(job) / "plan.json").read_text(encoding="utf-8"))
                 stage_of = {s["id"]: s["stage"] for s in plan.get("steps", [])}
                 busy |= {stage_of.get(sid, sid) for sid, st in state.get("steps", {}).items()
-                         if st.get("status") == "running"}
+                         if st.get("status") == "running" and (job, sid) != passed}
         return busy
 
-    def capture_release(self, episode: str | EpisodeId):
-        """Whether the episode's captures can be deleted now (``workspace.capture_release.ReleasePlan``)."""
+    def capture_release(self, episode: str | EpisodeId, passed: tuple[str, str] | None = None):
+        """Whether the episode's captures can be deleted now (``workspace.capture_release.ReleasePlan``).
+
+        ``passed``: the (job, step id) a queue event has just announced as passed (see ``_busy_stages``)."""
         from fstk.workflow.queue import QUEUED, RUNNING
         from fstk.workspace.capture_release import plan_release
 
@@ -1011,16 +1017,21 @@ class Services:
             self.queue_store().sync()
         intake_waiting = any(i.episode == ep.canonical and i.kind == "intake" and i.status in (QUEUED, RUNNING)
                              for i in self.queue_store().items)
-        return plan_release(self.profile, ep, ws.store.load(), busy_stages=self._busy_stages(ep),
+        return plan_release(self.profile, ep, ws.store.load(), busy_stages=self._busy_stages(ep, passed),
                             intake_queued=intake_waiting)
 
-    def capture_release_offer(self, episode: str | EpisodeId):
+    def capture_release_offer(self, episode: str | EpisodeId, passed: tuple[str, str] | None = None):
         """The release plan when the "Delete / Don't delete yet" prompt should appear: ready, and the person has not
-        said "Don't delete yet" for this episode. Else None."""
+        said "Don't delete yet" for this episode. Else None (the reason is logged: a prompt that never came used
+        to leave nothing to find)."""
         from fstk.workspace.capture_release import decision
 
-        plan = self.capture_release(episode)
-        if not plan.ready or decision(self.workspace(episode).state_dir):
+        plan = self.capture_release(episode, passed)
+        if not plan.ready:
+            LOG_SETTINGS.info("capture release not offered episode=%s: %s", episode, plan.why_not or "nothing to delete")
+            return None
+        if decision(self.workspace(episode).state_dir):
+            LOG_SETTINGS.info("capture release not offered episode=%s: the person chose \"Don't delete yet\"", episode)
             return None
         return plan
 

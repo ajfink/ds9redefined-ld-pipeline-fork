@@ -2931,3 +2931,26 @@ Tests: a damaged file never replaces a readable backup (and is kept aside); a da
 way back; restore puts the backup back, keeps the damaged file and leaves `.bak` alone; non-interactive setup
 refuses a damaged profile with no readable backup and `--reset-profile` replaces it; the queue names the root
 blocked step.
+
+## CP153 - the "delete the captures" prompt no longer loses a race with the engine's save (Legion, S02E18/S02E20, 2026-12-06/07)
+
+Owner: the prompt to delete the LaserDisc downloads did not appear once the stack/lossless intermediate was made.
+The Legion bundle (CP152) shows `stack-render` passing for S02E18 (13:03:13.432) and S02E20 (14:50:11) with no
+`release-captures` action and no prompt, while the same prompt worked on S02E15 (12-03).
+
+**Cause.** The prompt is asked from the queue's `step-passed` event for `stack-render`. The engine sets the step's
+status to `passed` in memory, emits the event, and saves `state.json` only afterwards (the next step started 73 ms
+later in the log). The offer runs on the next Qt tick, reads the saved state, still finds `stack-render` "running",
+and `plan_release` answers "stack-render is reading them right now": no banner. `offered` is only recorded when the
+banner is shown, so a later chance existed (opening the episode with no other banner showing), but with Reviews and
+needs-you banners up that chance rarely came. Nothing was logged, so the miss left no trace.
+
+**Changes**
+- `Services._busy_stages`/`capture_release`/`capture_release_offer` take `passed=(job, step id)`; the event names the
+  step that just passed and that step is not counted as busy.
+- `_queue_event` asks again when `video-quality` passes (the lossless intermediate is made), as well as at
+  `stack-render`; the once-per-episode rule and "Don't delete yet" still apply.
+- A declined offer logs why (`capture release not offered episode=...: <reason>`), including "Don't delete yet".
+
+Tests: a step announced as passed is not busy (only that job's step); a declined offer says why in the log; the
+queue event asks at stack-render and video-quality with the job and step.
