@@ -3162,3 +3162,22 @@ parameter sets are identical. Hashing the whole header refused a join that is sa
 Tests: real x265 parts whose option text differs (frame-threads) have different headers and the same parameter
 sets, and are joined and decode; parts with a different PPS (no-wpp) are refused naming the PPS; a second press
 gives the same join plan.
+
+## CP163 - parts whose SPS differ only in a near-identical pixel aspect ratio are joined (Flex, VOY S01E02, 2026-12-08)
+
+After CP162 the Caretaker join was blocked again: "the video's SPS differs". Every encode setting matched (x265 10-bit
+4:2:2, CRF 14, slow, grain); the encode reports differ only in `aspect`: Part I 3131:2410, Part II 682:525 (each
+episode's own measurement, 0.02 % apart). x265 writes that ratio into the SPS's VUI, so the SPS bytes differ.
+
+The pixel aspect ratio is display information only: Part II's pictures decode identically under Part I's SPS.
+`PairJoin._only_aspect_differs` copies one second of each part with the same ratio written in (`hevc_metadata`
+bitstream filter, no decode) and compares the VPS/SPS/PPS again; if they are now identical and the two ratios are
+within `SAR_TOLERANCE` (0.5 %), the parts are joined and the report says which ratios were used ("the joined file
+shows both with Part I's"). A larger gap is refused ("Part II would look stretched"); any other SPS difference
+is refused as before. The one-second excerpts are deleted.
+
+Follow-up worth considering: give both parts of a pair one aspect ratio when they are encoded, so the join never
+has to choose.
+
+Tests (real x265): ratios 3131:2410 and 682:525 are joined, decoded and reported, the excerpts removed; 3131:2410
+and 4:3 are refused as stretched.

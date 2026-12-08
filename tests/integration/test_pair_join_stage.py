@@ -22,7 +22,7 @@ def ff(*args):
     subprocess.run(["ffmpeg", "-v", "error", *args], check=True)
 
 
-def make_part(prof, ep, frames, *, title, part, width=160, approved=True, tone=440, x265="log-level=error"):
+def make_part(prof, ep, frames, *, title, part, width=160, approved=True, tone=440, x265="log-level=error", sar=None):
     out = prof.root("out", ep)
     out.mkdir(parents=True, exist_ok=True)
     work = out / "src"
@@ -33,7 +33,7 @@ def make_part(prof, ep, frames, *, title, part, width=160, approved=True, tone=4
     ff("-f", "lavfi", "-i", f"testsrc2=size={width}x120:rate=24000/1001", "-f", "lavfi",
        "-i", f"sine=frequency={tone}:sample_rate=48000", "-f", "lavfi", "-i", "sine=frequency=220:sample_rate=48000",
        "-i", str(work / "s.srt"), "-map", "0:v", "-map", "1:a", "-map", "2:a", "-map", "3:s",
-       "-frames:v", str(frames), "-t", f"{dur:.6f}", "-c:v", "libx265", "-x265-params", x265,
+       *(["-vf", f"setsar=sar={sar}:max=65535"] if sar else []), "-frames:v", str(frames), "-t", f"{dur:.6f}", "-c:v", "libx265", "-x265-params", x265,
        "-pix_fmt", "yuv420p", "-c:a", "flac", "-metadata:s:a:0", "title=LD 2.0", "-disposition:a:0", "default",
        "-disposition:a:1", "0", "-disposition:s:0", "0", "-ac:a:0", "2", "-ac:a:1", "6", "-c:s", "srt", str(out / name))
     m = Manifest.new(ep, title=title)
@@ -120,3 +120,22 @@ def test_parts_with_different_parameter_sets_are_refused(prof):
     make_part(prof, P2, 24, title="Caretaker, Part II", part=2, x265="log-level=error:no-wpp=1")
     st = run(prof)["steps"]["pair-join"]
     assert st["status"] == "blocked" and "PPS differs" in st["issues"][0], st.get("issues")
+
+
+def test_parts_whose_aspect_ratios_differ_slightly_are_joined_and_it_is_reported(prof):
+    """Flex 2026-12-08, Caretaker: "the video's SPS differs" - each part's measured pixel aspect ratio (3131:2410 and
+    682:525, 0.02 % apart) is written into its SPS. The joined file shows both with Part I's."""
+    make_part(prof, P1, 24, title="Caretaker, Part I", part=1, sar="3131/2410")
+    make_part(prof, P2, 24, title="Caretaker, Part II", part=2, sar="682/525")
+    st = run(prof)["steps"]["pair-join"]
+    assert st["status"] == "passed", st.get("issues")
+    report = json.loads((prof.root("reports", P2) / "pair-join.json").read_text())
+    assert "3131:2410 (Part I) and 682:525 (Part II)" in report["aspect"]
+    assert not list((prof.root("reports", P2) / "pair-join").glob("*aspect-probe*"))     # the excerpts are gone
+
+
+def test_parts_whose_aspect_ratios_differ_visibly_are_refused(prof):
+    make_part(prof, P1, 24, title="Caretaker, Part I", part=1, sar="3131/2410")
+    make_part(prof, P2, 24, title="Caretaker, Part II", part=2, sar="4/3")
+    st = run(prof)["steps"]["pair-join"]
+    assert st["status"] == "blocked" and "would look stretched" in st["issues"][0], st.get("issues")

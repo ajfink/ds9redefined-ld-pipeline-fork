@@ -9,7 +9,8 @@ carries straight on from Part I, so the joined file plays like the DVD's feature
 Nothing is re-encoded, so the join can only be made of files whose streams match: the same streams in the same
 order with the same codecs and formats, and the same video parameter sets (VPS/SPS/PPS: x265 writes them once, in the
 file header, so a Part II with different ones would not decode after the join; the header's x265 option text may
-differ and does not matter). A mismatch stops the step with what
+differ and does not matter, and so may a pixel aspect ratio a fraction of a percent apart, see
+``SAR_TOLERANCE``). A mismatch stops the step with what
 differs. The result is checked: the same stream layout as Part I, a video packet count equal to the two parts'
 frames, a duration equal to theirs, a full decode without errors, and every subtitle cue of both parts.
 """
@@ -33,6 +34,10 @@ MATCH_FIELDS = {"video": ("codec_name", "profile", "width", "height", "pix_fmt",
                 "audio": ("codec_name", "sample_rate", "channels", "channel_layout", "sample_fmt", "bits_per_raw_sample"),
                 "subtitle": ("codec_name",)}
 DURATION_TOLERANCE_S = 0.25
+#: two parts whose SPS differ only in the pixel aspect ratio (each episode's own measurement, e.g. Caretaker Part I
+#: 3131:2410 and Part II 682:525, 0.02 % apart) are joined if the ratios are this close: the joined file shows
+#: Part II with Part I's ratio, a difference nobody can see. Further apart, the picture would look stretched.
+SAR_TOLERANCE = 0.005
 
 
 def joined_stem(first: EpisodeId, second: EpisodeId, title: str | None) -> str:
@@ -219,6 +224,14 @@ class PairJoin(Stage):
                                                     what="video header").get("streams") or [{}])[0])
                                    .get("extradata") or "") for p in (p1, p2)]
             issues = parameter_set_differences(*heads)
+            if issues == ["the video's SPS differs"]:
+                same, note = self._only_aspect_differs(ctx, ff, (p1, p2), probes)
+                if same:
+                    issues = []
+                    d["aspect_note"] = note
+                    ctx.report(None, note)
+                elif note:
+                    issues = [f"the video's SPS differs: {note}"]
         if issues:
             raise GateError("the two parts cannot be joined without re-encoding: " + "; ".join(issues[:6]))
         work = ctx.root("reports") / "pair-join"
@@ -243,6 +256,7 @@ class PairJoin(Stage):
         problems = [c["detail"] for c in checks if not c["ok"]]
         atomic_write_json(d["report"], {"schema": "fstk-pair-join-v1", "created_utc": utc_now_iso(),
                                         "episode": str(ctx.episode), "parts": d["parts"],
+                                        "aspect": d.get("aspect_note") or "the same in both parts",
                                         "inputs": [str(p1), str(p2)], "output": str(out), "checks": checks,
                                         "status": "PASS" if not problems else "FAIL"})
         if not problems:
@@ -253,6 +267,48 @@ class PairJoin(Stage):
             result.artifacts["pair_joined"] = {"root": "out", "name": out.name}
             result.notes.append(f"{out.name}: Part I + Part II, {sum(durs) / 60:.1f} min, chapters at each part")
         return result
+
+    def _only_aspect_differs(self, ctx, ff, parts, probes) -> tuple[bool, str]:
+        """Whether two HEVC headers differ only in the pixel aspect ratio of the SPS's VUI.
+
+        One second of each part is copied with the same ratio written into its SPS (``hevc_metadata``, no decode);
+        if the VPS/SPS/PPS are then identical, the ratio was the only difference. Returns (joinable, what to say)."""
+        def sar(probe) -> str:
+            v = next((x for x in probe.get("streams") or [] if x.get("codec_type") == "video"), {})
+            return str(v.get("sample_aspect_ratio") or "")
+
+        work = ctx.root("reports") / "pair-join"
+        work.mkdir(parents=True, exist_ok=True)
+        sets = []
+        for n, path in enumerate(parts, start=1):
+            probe_out = work / f"part{n}-aspect-probe.mkv"
+            probe_out.unlink(missing_ok=True)
+            res = ff.run(["-y", "-loglevel", "error", "-i", str(path), "-map", "0:v:0", "-t", "1", "-c", "copy",
+                          "-bsf:v", "hevc_metadata=sample_aspect_ratio=1/1", str(probe_out)],
+                         name=f"pair-join-aspect-{n}", cancel=ctx.cancel)
+            if not probe_out.is_file():
+                return False, f"could not check whether only the aspect ratio differs ({res.describe()})"
+            head = hexdump_bytes(((ff._probe_json(["-select_streams", "v:0", "-show_streams", "-show_data"],
+                                                  probe_out, what="video header").get("streams") or [{}])[0])
+                                 .get("extradata") or "")
+            probe_out.unlink(missing_ok=True)
+            try:
+                sets.append([(k, u) for k, u in hvcc_nal_units(head) if k in HEVC_PARAMETER_SETS])
+            except ValueError as exc:
+                return False, f"could not read the checked header ({exc})"
+        if sets[0] != sets[1]:
+            return False, "more than the pixel aspect ratio"
+        a, b = sar(probes[0]), sar(probes[1])
+        try:
+            ra, rb = (int(x) / int(y) for x, y in (r.split(":") for r in (a, b)))
+        except (ValueError, ZeroDivisionError):
+            return True, "the two parts' SPS differ only in the pixel aspect ratio; the joined file uses Part I's"
+        gap = abs(ra - rb) / ra
+        if gap > SAR_TOLERANCE:
+            return False, (f"the pixel aspect ratio is {a} in Part I and {b} in Part II ({gap:.2%} apart): Part II "
+                           "would look stretched in the joined file")
+        return True, (f"pixel aspect ratio {a} (Part I) and {b} (Part II), {gap:.3%} apart: the joined file shows "
+                      "both with Part I's")
 
     def _check(self, ctx, ff, d, joined: Path, probes, durs) -> list[dict]:
         checks = []
