@@ -3144,3 +3144,21 @@ Tests: an intermediate deleted after its reader passed is not remade (resume) an
 last output, or one still to be read, is remade; a deleted delivered file is always remade; a reviewed step that
 needed no review is taken over; a half-run job carried from a fuller finished job is not resumed; the join-only
 plan is Part II's alone.
+
+## CP162 - the join compares the parts' parameter sets, not x265's option text (Flex, VOY S01E02, 2026-12-08)
+
+Episode › Join the two parts on Caretaker Part II was blocked: "stream 0 (video) extradata_hash: Part I 'MD5:d0b2…',
+Part II 'MD5:071e…'". Every other stream property matched. An HEVC file's header (`hvcC`) holds the VPS/SPS/PPS a
+decoder needs and also x265's "info" SEI: its build and full option text, which differs between two encodes whose
+parameter sets are identical. Hashing the whole header refused a join that is safe.
+
+**Changes**
+- `pair-join` reads both headers (`ffprobe -show_data`), parses the `hvcC` NAL arrays and compares only the VPS, SPS
+  and PPS, naming the one that differs. A non-HEVC header is still compared whole. Part I's header (with its SEI)
+  is the joined file's.
+- Join the two parts pressed again reuses the join already waiting, running or stopped instead of queueing a
+  second one (the bundle has a duplicate held behind the blocked one).
+
+Tests: real x265 parts whose option text differs (frame-threads) have different headers and the same parameter
+sets, and are joined and decode; parts with a different PPS (no-wpp) are refused naming the PPS; a second press
+gives the same join plan.

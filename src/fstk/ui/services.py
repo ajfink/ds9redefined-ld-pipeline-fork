@@ -1646,6 +1646,12 @@ class Services:
         ws = self.workspace(episode)
         if not _pair_join_step(ws.store.load()):
             raise FstkError("only Part II of a linked two-part story is joined; choose Part II")
+        from fstk.workflow.queue import ATTENTION, HELD, QUEUED, RUNNING
+
+        for it in reversed(self.queue_store().items):     # a join already waiting, running or stopped: that one again
+            if (it.episode == ws.episode.canonical and it.job.startswith("join-") and it.plan
+                    and it.status in (QUEUED, RUNNING, HELD, *ATTENTION) and Path(it.plan).is_file()):
+                return Path(it.plan)
         job = f"join-{ws.episode.slug}-{utc_stamp()[:15].lower()}"
         plan = {"schema": PLAN_SCHEMA, "episode": ws.episode.canonical, "job": job,
                 "steps": [{"id": "pair-join", "stage": "pair-join", "after": [], "params": {}}]}

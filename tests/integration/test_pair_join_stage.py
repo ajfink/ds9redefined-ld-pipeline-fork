@@ -22,7 +22,7 @@ def ff(*args):
     subprocess.run(["ffmpeg", "-v", "error", *args], check=True)
 
 
-def make_part(prof, ep, frames, *, title, part, width=160, approved=True, tone=440):
+def make_part(prof, ep, frames, *, title, part, width=160, approved=True, tone=440, x265="log-level=error"):
     out = prof.root("out", ep)
     out.mkdir(parents=True, exist_ok=True)
     work = out / "src"
@@ -33,7 +33,7 @@ def make_part(prof, ep, frames, *, title, part, width=160, approved=True, tone=4
     ff("-f", "lavfi", "-i", f"testsrc2=size={width}x120:rate=24000/1001", "-f", "lavfi",
        "-i", f"sine=frequency={tone}:sample_rate=48000", "-f", "lavfi", "-i", "sine=frequency=220:sample_rate=48000",
        "-i", str(work / "s.srt"), "-map", "0:v", "-map", "1:a", "-map", "2:a", "-map", "3:s",
-       "-frames:v", str(frames), "-t", f"{dur:.6f}", "-c:v", "libx265", "-x265-params", "log-level=error",
+       "-frames:v", str(frames), "-t", f"{dur:.6f}", "-c:v", "libx265", "-x265-params", x265,
        "-pix_fmt", "yuv420p", "-c:a", "flac", "-metadata:s:a:0", "title=LD 2.0", "-disposition:a:0", "default",
        "-disposition:a:1", "0", "-disposition:s:0", "0", "-ac:a:0", "2", "-ac:a:1", "6", "-c:s", "srt", str(out / name))
     m = Manifest.new(ep, title=title)
@@ -96,3 +96,27 @@ def test_parts_that_differ_are_not_joined_by_stream_copy(prof):
     st = run(prof)["steps"]["pair-join"]
     assert st["status"] == "blocked" and "width: Part I 160, Part II 176" in st["issues"][0]
     assert not list(prof.root("out", P2).glob("*S01E01-E02*"))
+
+
+def test_parts_whose_x265_option_text_differs_are_still_joined(prof):
+    """Flex 2026-12-08, Caretaker: the parts' video headers hashed differently only because x265 writes its option
+    text into the header; the parameter sets a decoder uses were the same, and the join was refused."""
+    from fstk.stages.pairjoin import hexdump_bytes, hvcc_nal_units
+
+    a = make_part(prof, P1, 24, title="Caretaker, Part I", part=1, x265="log-level=error:frame-threads=1")
+    b = make_part(prof, P2, 24, title="Caretaker, Part II", part=2, x265="log-level=error:frame-threads=2")
+    f = FFmpeg("ffmpeg", "ffprobe")
+    heads = [hexdump_bytes(f._probe_json(["-select_streams", "v:0", "-show_streams", "-show_data"], p,
+                                         what="t")["streams"][0]["extradata"]) for p in (a, b)]
+    assert heads[0] != heads[1]                                            # the option text differs...
+    sets = [[u for k, u in hvcc_nal_units(h) if k in (32, 33, 34)] for h in heads]
+    assert sets[0] == sets[1]                                              # ...the parameter sets do not
+    st = run(prof)["steps"]["pair-join"]
+    assert st["status"] == "passed", st.get("issues")
+
+
+def test_parts_with_different_parameter_sets_are_refused(prof):
+    make_part(prof, P1, 24, title="Caretaker, Part I", part=1)
+    make_part(prof, P2, 24, title="Caretaker, Part II", part=2, x265="log-level=error:no-wpp=1")
+    st = run(prof)["steps"]["pair-join"]
+    assert st["status"] == "blocked" and "PPS differs" in st["issues"][0], st.get("issues")

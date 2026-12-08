@@ -168,7 +168,10 @@ def test_the_join_can_be_run_on_its_own_for_part_two_only(profile, index):
     create_pair(profile, index.find("DS9", 1, 1), index.find("DS9", 1, 2), actor="op")
     svc = Services(profile)
     assert svc.is_second_part(P2) and not svc.is_second_part(P1)
-    plan = load_plan(svc.write_join_plan(P2))
+    path = svc.write_join_plan(P2)
+    plan = load_plan(path)
     assert [s["stage"] for s in plan["steps"]] == ["pair-join"] and plan["job"].startswith("join-")
+    svc.enqueue_plan(path)
+    assert svc.write_join_plan(P2) == path                     # pressed again: the same join, not a second one
     with pytest.raises(FstkError, match="only Part II"):
         svc.write_join_plan(P1)

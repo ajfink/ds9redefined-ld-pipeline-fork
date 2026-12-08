@@ -7,8 +7,9 @@ the start of each part. Part II's LD-only front (recap, its own main title) was 
 carries straight on from Part I, so the joined file plays like the DVD's feature.
 
 Nothing is re-encoded, so the join can only be made of files whose streams match: the same streams in the same
-order with the same codecs and formats, and the same video parameter sets (x265 writes them once, in the file
-header; a Part II whose header differed would not decode after the join). A mismatch stops the step with what
+order with the same codecs and formats, and the same video parameter sets (VPS/SPS/PPS: x265 writes them once, in the
+file header, so a Part II with different ones would not decode after the join; the header's x265 option text may
+differ and does not matter). A mismatch stops the step with what
 differs. The result is checked: the same stream layout as Part I, a video packet count equal to the two parts'
 frames, a duration equal to theirs, a full decode without errors, and every subtitle cue of both parts.
 """
@@ -28,7 +29,7 @@ from .remux import _UNSAFE, SERIES_FILE_NAMES
 #: stream fields that must agree for a stream-copy join (anything else, e.g. bit rate or a FLAC header's sample
 #: count, may differ between the parts)
 MATCH_FIELDS = {"video": ("codec_name", "profile", "width", "height", "pix_fmt", "r_frame_rate", "field_order",
-                          "color_range", "color_space", "color_transfer", "color_primaries", "extradata_hash"),
+                          "color_range", "color_space", "color_transfer", "color_primaries"),
                 "audio": ("codec_name", "sample_rate", "channels", "channel_layout", "sample_fmt", "bits_per_raw_sample"),
                 "subtitle": ("codec_name",)}
 DURATION_TOLERANCE_S = 0.25
@@ -41,6 +42,53 @@ def joined_stem(first: EpisodeId, second: EpisodeId, title: str | None) -> str:
         f"{first.code}-{second.code}"
     clean = " ".join(str(title or "").translate(_UNSAFE).split()).strip(" .")
     return " - ".join(p for p in (series, code, clean, "LD") if p)
+
+
+#: HEVC NAL unit types a decoder needs from the header: VPS, SPS, PPS. The header also carries x265's own
+#: "info" SEI (type 39): its build and full option text, which differs between two encodes with identical
+#: parameter sets (Flex 2026-12-08, Caretaker: the whole-header hashes differed and the join was refused)
+HEVC_PARAMETER_SETS = {32: "VPS", 33: "SPS", 34: "PPS"}
+
+
+def hexdump_bytes(text: str) -> bytes:
+    """The bytes of ffprobe's ``-show_data`` hex dump (``00000000: 0101 6000 …  ascii``)."""
+    out = bytearray()
+    for line in (text or "").splitlines():
+        if len(line) > 10 and line[8:10] == ": ":
+            out += bytes.fromhex(line[10:49].replace(" ", ""))
+    return bytes(out)
+
+
+def hvcc_nal_units(extradata: bytes) -> list[tuple[int, bytes]]:
+    """(NAL unit type, NAL unit) of every unit in an ``hvcC`` record (ISO/IEC 14496-15), in order."""
+    if len(extradata) < 23 or extradata[0] != 1:
+        raise ValueError("not an hvcC record")
+    units, pos = [], 23
+    for _ in range(extradata[22]):
+        kind = extradata[pos] & 0x3F
+        count = int.from_bytes(extradata[pos + 1:pos + 3], "big")
+        pos += 3
+        for _ in range(count):
+            size = int.from_bytes(extradata[pos:pos + 2], "big")
+            units.append((kind, extradata[pos + 2:pos + 2 + size]))
+            pos += 2 + size
+    if pos > len(extradata):
+        raise ValueError("hvcC record is cut short")
+    return units
+
+
+def parameter_set_differences(a: bytes, b: bytes) -> list[str]:
+    """What a decoder of the joined file would get wrong: the VPS/SPS/PPS of two HEVC headers that differ.
+    A header that is not ``hvcC`` (another codec) is compared whole."""
+    try:
+        ua, ub = hvcc_nal_units(a), hvcc_nal_units(b)
+    except ValueError:
+        return [] if a == b else ["the video headers differ"]
+    issues = []
+    for kind, name in HEVC_PARAMETER_SETS.items():
+        if [u for k, u in ua if k == kind] != [u for k, u in ub if k == kind]:
+            issues.append(f"the video's {name} differs")
+    return issues
 
 
 def stream_signature(streams: list[dict]) -> list[dict]:
@@ -163,10 +211,14 @@ class PairJoin(Stage):
         ff = ctx.tool("ffmpeg")
         p1, p2, out, tmp = Path(d["first"]), Path(d["second"]), Path(d["out"]), Path(d["tmp"])
         ctx.report(0.02, "comparing the two parts' streams")
-        probes = [ff._probe_json(["-show_streams", "-show_format", "-show_data_hash", "MD5"], p, what="streams")
-                  for p in (p1, p2)]
+        probes = [ff._probe_json(["-show_streams", "-show_format"], p, what="streams") for p in (p1, p2)]
         sig = [stream_signature(pr.get("streams") or []) for pr in probes]
         issues = signature_mismatches(*sig)
+        if not issues:
+            heads = [hexdump_bytes(((ff._probe_json(["-select_streams", "v:0", "-show_streams", "-show_data"], p,
+                                                    what="video header").get("streams") or [{}])[0])
+                                   .get("extradata") or "") for p in (p1, p2)]
+            issues = parameter_set_differences(*heads)
         if issues:
             raise GateError("the two parts cannot be joined without re-encoding: " + "; ".join(issues[:6]))
         work = ctx.root("reports") / "pair-join"
@@ -207,7 +259,7 @@ class PairJoin(Stage):
         info = ff._probe_json(["-show_streams", "-show_format", "-show_chapters"], joined, what="joined file")
         def layout(streams):
             # the formats, and what a player shows: each track's title, language and default flag
-            return [{**{k: v for k, v in sig.items() if k != "extradata_hash"},
+            return [{**sig,
                      "title": (s.get("tags") or {}).get("title"), "language": (s.get("tags") or {}).get("language"),
                      "default": (s.get("disposition") or {}).get("default")}
                     for sig, s in zip(stream_signature(streams), streams, strict=True)]
