@@ -28,6 +28,7 @@ SYNC_SR = 48000
 SYNC_HOP = 0.005
 SYNC_WIN = 60.0
 SYNC_MAX_WINDOWS = 7
+SYNC_MIN_WINDOWS = 3         # fewer midpoints than this (no rms or slope error below 3): more windows are spread out
 SYNC_GATE_RMS_MS, SYNC_GATE_SLOPE_PPM = 40.0, 30.0
 
 # ---------------------------------------------------------------- absolute A/V constants
@@ -133,7 +134,13 @@ def sync_sample_points(gaps: list[tuple[float, float]], duration_s: float) -> li
     if len(pts) > SYNC_MAX_WINDOWS:
         step = len(pts) / SYNC_MAX_WINDOWS
         pts = [pts[int(i * step)] for i in range(SYNC_MAX_WINDOWS)]
-    return sorted(p for p in pts if 0 <= p <= duration_s - SYNC_WIN)
+    pts = sorted(p for p in pts if 0 <= p <= duration_s - SYNC_WIN)
+    if len(pts) < SYNC_MIN_WINDOWS:
+        # one midpoint per clear segment assumes act breaks cut the programme into several; a retime with no
+        # switches (the DVD covers the whole episode: VOY S01E03 Parallax, 2026-12-08) is one segment, one window,
+        # and the drift fit cannot be made. More windows are spread through the segments instead (CP159).
+        pts = sorted([*pts, *more_sync_points(gaps, duration_s, pts, want=SYNC_MAX_WINDOWS - len(pts))])
+    return pts
 
 
 @dataclass(frozen=True)

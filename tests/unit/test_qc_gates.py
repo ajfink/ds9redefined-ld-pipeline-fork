@@ -261,3 +261,21 @@ def test_a_black_frame_in_the_last_seconds_is_the_end_of_the_programme():
     found = {b["frame"]: b["at_end"] for b in single_black_frames(events, end_s=end)}
     assert found == {65291: True, 65212: False, 240: False}
     assert all("at_end" not in b for b in single_black_frames(events))      # no length given: as before
+
+
+def test_a_retime_with_no_switches_still_gives_enough_sync_windows():
+    """CP159 (Legion 2026-12-08, VOY S01E03 Parallax): the DVD covered the whole episode, so the retime map had no
+    switches and one LD fill piece at the very end. One clear segment gave one midpoint, one window, and the gate
+    errored: "only 1 sync window(s); at least 2 are needed for a drift fit"."""
+    import itertools
+
+    from fstk.qc.sync import SYNC_MAX_WINDOWS, SYNC_WIN, retime_switch_gaps, sync_sample_points
+
+    rmap = {"schema": "fstk-retime-map-v1", "switches": [],
+            "pieces": [{"source": "dvd", "out_start_s": 0.0, "out_end_s": 2754.208},
+                       {"source": "ld", "out_start_s": 2754.208, "out_end_s": 2754.877}]}
+    pts = sync_sample_points(retime_switch_gaps(rmap), 2754.898)
+    assert len(pts) == SYNC_MAX_WINDOWS
+    assert pts[-1] - pts[0] > 2000                                        # spread over the programme
+    assert all(b - a >= SYNC_WIN for a, b in itertools.pairwise(pts))  # no two windows overlap
+    assert all(p >= 0 and p + SYNC_WIN <= 2754.208 for p in pts)           # clear of the LD tail

@@ -3055,3 +3055,21 @@ at the next step (it is a "needs" banner and `_needs_you` had no message of its 
 
 Tests: the prompt stands across a step start, gives way to a review and comes back after it, and is not asked
 again after "Don't delete yet".
+
+## CP159 - between-track sync gets enough windows when the retime has no switches (Legion, VOY S01E03, 2026-12-08)
+
+Parallax (intake on the Flex, handed to Legion) failed QC on one gate: `between-track sync: ERROR only 1 sync
+window(s); at least 2 are needed for a drift fit`. Everything else passed - absolute A/V +0.7 ms over 7 windows,
+all hashes, frame count 66051; the retime audio verification was PASS (median -5.0 ms, 99% within 20 ms).
+
+**Cause.** The DVD covers the whole episode, so the retime map is one DVD piece and a 0.7 s LD fill at the very end,
+with no switches. The gate's windows come from v38's `sync_sample_points`: one midpoint per clear segment between act
+breaks/switches. With no breaks there is one segment, so one window, and the fit cannot be made. The cleaner the
+retime, the less there was to measure. DS9 episodes so far all had switches (LD fill where the DVD differs).
+
+**Change.** `sync_sample_points` keeps v38's midpoints when there are at least 3 (`SYNC_MIN_WINDOWS`; below 3 there
+is no rms or slope error) and otherwise adds windows spread through the clear segments (`more_sync_points`) up to
+`SYNC_MAX_WINDOWS` (7). Parallax: 35, 455, 875, 1295, 1377, 1855, 2275 s.
+
+Tests: a retime with no switches gives 7 non-overlapping windows spread over the programme and clear of the LD tail;
+v38's three-midpoint characterisation is unchanged.
