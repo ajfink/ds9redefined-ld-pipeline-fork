@@ -17,7 +17,7 @@ GROUPS: list[tuple[str, frozenset[str]]] = [
     ("Audio", frozenset({"efm-decode", "efm-select", "ld-audio", "retime", "audio-quality"})),
     ("Video", frozenset({"stretch-preview", "frame-fixes", "video-quality"})),
     ("Encode", frozenset({"encode"})),
-    ("QC", frozenset({"remux", "qc", "episode-report"})),
+    ("QC", frozenset({"remux", "qc", "episode-report", "pair-join"})),
 ]
 GROUP_NAMES = [g for g, _ in GROUPS] + ["Delivered"]
 

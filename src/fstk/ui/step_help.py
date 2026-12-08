@@ -15,7 +15,7 @@ STEP_NAMES: dict[str, str] = {
     "dvd-retime": "Retime 5.1", "stretch-preview": "Stretch previews", "frame-fixes": "Frame fixes",
     "fix-preview": "Fix preview", "video-quality": "Video quality", "encode-final": "Encode",
     "audio-quality": "Audio quality", "remux": "Remux", "qc-report": "QC", "av-correction": "A/V correction",
-    "episode-report": "Episode report",
+    "episode-report": "Episode report", "pair-join": "Join the two parts",
 }
 
 
@@ -148,6 +148,11 @@ STEP_HELP: dict[str, tuple[str, str, str]] = {
         "of the worst moments.",
         "The episode report and contact sheet.",
         ""),
+    "pair-join": (
+        "Puts the approved Part I and Part II of a two-part story end to end in one file, without re-encoding, with "
+        "a chapter at the start of each part, and checks it decodes and holds every frame and subtitle of both.",
+        "The joined file next to Part II's (e.g. \"Voyager - S01E01-E02 - Caretaker - LD.mkv\"); the two parts stay.",
+        "Waits until both parts' deliveries are approved and their files are on this machine."),
 }
 
 STATUS_HELP = {

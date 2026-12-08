@@ -3073,3 +3073,35 @@ is no rms or slope error) and otherwise adds windows spread through the clear se
 
 Tests: a retime with no switches gives 7 non-overlapping windows spread over the programme and clear of the LD tail;
 v38's three-midpoint characterisation is unchanged.
+
+## CP160 - a two-part story is also delivered as one joined file (Flex, VOY S01E01+E02 Caretaker, 2026-12-08)
+
+Owner: "The individual episode outputs of episodes I and II are fine; but they weren't combined into one video clip,
+which is the goal for dual-episodes." ADR 0008 had left the joined file (option C) as "a later stage on top"; this is
+that stage, and the ADR is amended.
+
+**`pair-join`** (`stages/pairjoin.py`), the last step of Part II's delivery plan (after `episode-report`, so after
+Part II's delivery review). It needs Part I's delivery approved too (`qc.video_md5` committed, file size equal to its
+`qc.delivered_bytes`) and both files on this machine; otherwise it is blocked and says which.
+- Joins by stream copy (ffmpeg concat demuxer), never re-encoding. It first compares the parts' streams: order,
+  codecs, picture size, pixel format, frame rate, colour, the video's parameter sets (`extradata_hash`: x265 writes
+  them once in the header, so a Part II with different ones would not decode after the join), and the audio formats.
+  A mismatch stops the step naming each difference.
+- Chapters "Part I" and "Part II", the story's title in the file. Name: `<Series> - S01E01-E02 - <pair title> - LD.mkv`
+  in Part II's output folder; a rerun makes `-r2`, nothing is overwritten. The two part files stay.
+- Checked (`reports/pair-join.json`): the same tracks as Part I (formats, titles, languages, default flags); video
+  packets = Part I frames + Part II frames; duration = the two within 0.25 s; two chapters, Part II's at Part I's
+  length; subtitle cues = both parts'; a full decode of the video and every audio track without errors.
+- Redeliveries of Part II (re-encode, frame fixes, stretch treatments) end with the join again.
+- Part II's recap and title card are already trimmed (the DVD carries on from Part I), so the joined file plays like
+  the DVD's feature; Caretaker's two outputs match (HEVC 744x480 23.976, 3 FLAC/audio tracks, SRT).
+
+**For Caretaker now:** its Part II job was made before this step existed. After Part II's delivery is approved, Run to
+delivery once: the new plan carries every finished step over and runs only `pair-join`.
+
+Not yet: a Part I redelivered after the join leaves the joined file stale until Part II's delivery is run again
+(its input fingerprint then differs and the join is redone).
+
+Tests: integration with real x265/FLAC/SRT parts - joined with a chapter each, track layout and defaults kept, frame
+and cue counts; blocked before Part I is approved; refused for parts of different picture size. Unit: only Part II's
+delivery plan ends with `pair-join`.

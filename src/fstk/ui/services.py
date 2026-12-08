@@ -62,6 +62,12 @@ class PendingReview:
     detail: str
 
 
+def _pair_join_step(manifest) -> list[tuple[str, str]]:
+    """Part II of a two-part story: a redelivery ends by joining the parts again (ADR 0008 option C)."""
+    link = (manifest.doc.get("sources") or {}).get("pair")
+    return [("pair-join", "pair-join")] if isinstance(link, dict) and int(link.get("part") or 0) == 2 else []
+
+
 class Services:
     def __init__(self, profile: Profile):
         self.profile = profile
@@ -1242,7 +1248,7 @@ class Services:
         job = f"stretches-{utc_stamp()[:15].lower()}"
         chain = [("video-trim", "video-trim"),
                  ("frame-fixes", "frame-fixes"), ("video-quality", "video-quality"), ("encode", "encode-final"), ("remux", "remux"),
-                 ("qc", "qc-report"), ("episode-report", "episode-report")]
+                 ("qc", "qc-report"), ("episode-report", "episode-report"), *_pair_join_step(ws.store.load())]
         steps, prev = [], None
         for sid, stage in chain:
             params: dict[str, Any] = {}
@@ -1602,7 +1608,7 @@ class Services:
         frames = int(m.get("video.frames") or 0)
         job = f"reencode-{utc_stamp()[:15].lower()}"
         chain = [("encode", "encode-final"), ("remux", "remux"), ("qc", "qc-report"),
-                 ("episode-report", "episode-report")]
+                 ("episode-report", "episode-report"), *_pair_join_step(ws.store.load())]
         steps, prev = [], None
         for sid, stage in chain:
             params: dict[str, Any] = {}
@@ -1638,7 +1644,7 @@ class Services:
         frames = int(m.get("video.frames") or 0)
         job = f"frame-fixes-{utc_stamp()[:15].lower()}"
         chain = [("frame-fixes", "frame-fixes"), ("video-quality", "video-quality"), ("encode", "encode-final"),
-                 ("remux", "remux"), ("qc", "qc-report"), ("episode-report", "episode-report")]
+                 ("remux", "remux"), ("qc", "qc-report"), ("episode-report", "episode-report"), *_pair_join_step(ws.store.load())]
         steps, prev = [], None
         for sid, stage in chain:
             params: dict[str, Any] = {}

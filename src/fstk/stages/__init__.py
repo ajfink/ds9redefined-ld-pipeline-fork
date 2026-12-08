@@ -13,6 +13,7 @@ from . import (  # noqa: F401
     epreport,
     framefix,
     intake,
+    pairjoin,
     qc,
     quality,
     remux,

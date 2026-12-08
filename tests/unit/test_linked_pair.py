@@ -141,3 +141,21 @@ def test_a_stopped_item_holds_only_what_was_queued_behind_it(tmp_path):
     later.status = "done"
     carried, new = store.add_plan("DS9:S02E07", tmp_path / "d.json", "delivery-ds9-s02e07-20261130t043815")
     assert new and carried is first and first.status == QUEUED and first.plan == str(tmp_path / "d.json")
+
+
+def test_part_two_delivery_ends_by_joining_the_parts(profile, index):
+    """Owner 2026-12-08: a two-part story is delivered as one joined file too (ADR 0008 option C)."""
+    from fstk.workflow.plans import delivery_plan
+
+    create_pair(profile, index.find("DS9", 1, 1), index.find("DS9", 1, 2), actor="op")
+    plans = {}
+    for ep in (P1, P2):
+        store = store_for(profile, ep)
+        with store.transaction(by="t", reason="setup") as m:
+            m.set("mode.dvd_reference_available", True, by="t")
+            m.set("stack.frames", 90000, by="t")
+        plans[ep] = delivery_plan(store.load())
+    ids = {ep: [s["id"] for s in p["steps"]] for ep, p in plans.items()}
+    assert "pair-join" not in ids[P1]
+    assert ids[P2][-1] == "pair-join" and ids[P2][:-1] == ids[P1]
+    assert next(s for s in plans[P2]["steps"] if s["id"] == "pair-join")["after"] == ["episode-report"]

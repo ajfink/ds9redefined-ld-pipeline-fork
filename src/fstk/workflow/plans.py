@@ -107,6 +107,11 @@ def delivery_plan(manifest, *, job: str | None = None) -> dict[str, Any]:
     add("remux", "remux", ["encode", "audio-quality"])
     add("qc", "qc-report", ["remux"])
     add("episode-report", "episode-report", ["qc", "stretch-preview"])
+    link = (manifest.doc.get("sources") or {}).get("pair")
+    if isinstance(link, dict) and int(link.get("part") or 0) == 2 and len(link.get("parts") or []) == 2:
+        # a two-part story: Part II's delivery ends by joining the two approved parts into one file (ADR 0008
+        # option C, owner 2026-12-08)
+        add("pair-join", "pair-join", ["episode-report"])
     plan = {"schema": PLAN_SCHEMA, "episode": ep.canonical,
             "job": job or f"delivery-{ep.slug}-{utc_stamp()[:15].lower()}", "steps": steps}
     validate_plan(plan)

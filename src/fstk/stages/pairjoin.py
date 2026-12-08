@@ -1,0 +1,254 @@
+"""``pair-join``: a two-part story's approved Part I and Part II joined into one delivered file (ADR 0008 option C).
+
+The owner, 2026-12-08: "The individual episode outputs of episodes I and II are fine; but they weren't combined into
+one video clip, which is the goal for dual-episodes." Each part is still made, checked and approved on its own; this
+step runs last in Part II's delivery and puts the two approved files end to end, stream copy only, with a chapter at
+the start of each part. Part II's LD-only front (recap, its own main title) was already trimmed because the DVD
+carries straight on from Part I, so the joined file plays like the DVD's feature.
+
+Nothing is re-encoded, so the join can only be made of files whose streams match: the same streams in the same
+order with the same codecs and formats, and the same video parameter sets (x265 writes them once, in the file
+header; a Part II whose header differed would not decode after the join). A mismatch stops the step with what
+differs. The result is checked: the same stream layout as Part I, a video packet count equal to the two parts'
+frames, a duration equal to theirs, a full decode without errors, and every subtitle cue of both parts.
+"""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+from fstk.core.errors import ArtifactError, FstkError, GateError
+from fstk.core.fsio import atomic_write_bytes, atomic_write_json
+from fstk.core.identity import EpisodeId
+from fstk.core.timeutil import utc_now_iso
+
+from .base import Stage, StepOutput, StepPlan, register
+from .remux import _UNSAFE, SERIES_FILE_NAMES
+
+#: stream fields that must agree for a stream-copy join (anything else, e.g. bit rate or a FLAC header's sample
+#: count, may differ between the parts)
+MATCH_FIELDS = {"video": ("codec_name", "profile", "width", "height", "pix_fmt", "r_frame_rate", "field_order",
+                          "color_range", "color_space", "color_transfer", "color_primaries", "extradata_hash"),
+                "audio": ("codec_name", "sample_rate", "channels", "channel_layout", "sample_fmt", "bits_per_raw_sample"),
+                "subtitle": ("codec_name",)}
+DURATION_TOLERANCE_S = 0.25
+
+
+def joined_stem(first: EpisodeId, second: EpisodeId, title: str | None) -> str:
+    """"Voyager - S01E01-E02 - Caretaker - LD": both parts' codes and the story's title (``sources.pair.title``)."""
+    series = SERIES_FILE_NAMES.get(first.series, first.series)
+    code = f"{first.code}-E{second.code.split('E')[-1]}" if first.season == second.season else \
+        f"{first.code}-{second.code}"
+    clean = " ".join(str(title or "").translate(_UNSAFE).split()).strip(" .")
+    return " - ".join(p for p in (series, code, clean, "LD") if p)
+
+
+def stream_signature(streams: list[dict]) -> list[dict]:
+    """What has to match per stream, in order."""
+    out = []
+    for s in streams:
+        kind = s.get("codec_type")
+        out.append({"type": kind, **{f: s.get(f) for f in MATCH_FIELDS.get(kind, ("codec_name",))}})
+    return out
+
+
+def signature_mismatches(a: list[dict], b: list[dict]) -> list[str]:
+    if len(a) != len(b):
+        return [f"Part I has {len(a)} streams, Part II {len(b)}"]
+    issues = []
+    for n, (x, y) in enumerate(zip(a, b, strict=True)):
+        for key in x:
+            if x[key] != y[key]:
+                issues.append(f"stream {n} ({x['type']}) {key}: Part I {x[key]!r}, Part II {y[key]!r}")
+    return issues
+
+
+def chapters_metadata(title: str, parts: list[tuple[str, float]]) -> str:
+    """An FFMETADATA1 document: the story's title and a chapter at the start of each part (ms timebase)."""
+    def esc(text: str) -> str:
+        return "".join("\\" + c if c in "=;#\\\n" else c for c in text)
+
+    lines = [";FFMETADATA1", f"title={esc(title)}"]
+    start = 0.0
+    for name, dur in parts:
+        lines += ["[CHAPTER]", "TIMEBASE=1/1000", f"START={round(start * 1000)}",
+                  f"END={round((start + dur) * 1000)}", f"title={esc(name)}"]
+        start += dur
+    return "\n".join(lines) + "\n"
+
+
+def concat_list(paths: list[Path]) -> str:
+    """The concat demuxer's list (single quotes escaped as the demuxer expects)."""
+    return "ffconcat version 1.0\n" + "".join("file '" + str(p).replace("'", "'\\''") + "'\n" for p in paths)
+
+
+def count_srt_cues(ff, path: Path) -> int | None:
+    """Subtitle packets of the first subtitle stream (None: there is none)."""
+    try:
+        return ff.count_packets(path, "s:0")
+    except FstkError:
+        return None
+
+
+@register
+class PairJoin(Stage):
+    id = "pair-join"
+    title = "Join the two parts"
+    description = ("Put the approved Part I and Part II of a two-part story end to end in one file (stream copy, a "
+                   "chapter per part), and check it.")
+    writes_artifacts = ("pair_joined",)
+    resource = "prep"
+
+    def _parts(self, ctx) -> tuple[EpisodeId, EpisodeId, str, object]:
+        from fstk.workflow.engine import EpisodeWorkspace
+        from fstk.workspace.episodes import pair_of
+
+        m = ctx.manifest
+        link = pair_of(m)
+        if not link or int(link.get("part", 0)) != 2:
+            raise GateError("only Part II of a linked two-part story is joined")
+        first, second = (EpisodeId.parse(p) for p in link["parts"])
+        try:
+            m1 = EpisodeWorkspace(ctx.profile, first).store.load()
+        except FstkError as exc:
+            raise GateError(f"Part I ({first}) cannot be read here: {exc}") from None
+        return first, second, str(link.get("title") or m.title or ""), m1
+
+    def plan(self, ctx, params):
+        m = ctx.manifest
+        first, second, title, m1 = self._parts(ctx)
+        from .qc import _deliverable_key
+
+        def approved_file(man, ep) -> tuple[Path, int]:
+            if not man.is_set("qc.video_md5"):
+                raise GateError(f"{ep}'s delivery is not approved yet (the A/V check after its QC); the parts are "
+                                "joined once both are approved")
+            spec = man.artifact(_deliverable_key(man))
+            if not spec:
+                raise GateError(f"{ep} has no delivered file recorded")
+            path = Path(spec["path"]) if "path" in spec else ctx.profile.root(spec["root"], ep) / spec["name"]
+            if not path.is_file():
+                raise GateError(f"{ep}'s delivered file is not on this machine: {path}")
+            size = path.stat().st_size
+            want = man.get("qc.delivered_bytes")
+            if isinstance(want, int) and want and size != want:
+                raise GateError(f"{path.name} is {size:,} bytes; its approved QC recorded {want:,}. Is it the "
+                                "approved file?")
+            return path, size
+
+        p1, s1 = approved_file(m1, first)
+        p2, s2 = approved_file(m, second)
+        stem = joined_stem(first, second, title)
+        out_dir = ctx.root("out")
+        out, version = out_dir / f"{stem}.mkv", 1
+        while out.exists() or out.with_name(out.stem + ".tmp.mkv").exists():
+            version += 1
+            out = out_dir / f"{stem}-r{version}.mkv"
+        report = ctx.root("reports") / ("pair-join.json" if version == 1 else f"pair-join-r{version}.json")
+        from .base import SpaceNeed
+
+        return StepPlan(self.id, params, inputs=[p1, p2], outputs=[out, report],
+                        space=SpaceNeed("out", (s1 + s2) / 2**30, "the two approved parts, stream copied"),
+                        summary=f"{p1.name} + {p2.name} → {out.name}",
+                        data={"first": str(p1), "second": str(p2), "out": str(out), "report": str(report),
+                              "tmp": str(out.with_name(out.stem + ".tmp.mkv")), "title": title,
+                              "frames": [int(m1.require("video.frames")), int(m.require("video.frames"))],
+                              "durations": [float(m1.require("video.duration_s")),
+                                            float(m.require("video.duration_s"))],
+                              "parts": [str(first), str(second)]})
+
+    def run(self, ctx, plan):
+        d = plan.data
+        ff = ctx.tool("ffmpeg")
+        p1, p2, out, tmp = Path(d["first"]), Path(d["second"]), Path(d["out"]), Path(d["tmp"])
+        ctx.report(0.02, "comparing the two parts' streams")
+        probes = [ff._probe_json(["-show_streams", "-show_format", "-show_data_hash", "MD5"], p, what="streams")
+                  for p in (p1, p2)]
+        sig = [stream_signature(pr.get("streams") or []) for pr in probes]
+        issues = signature_mismatches(*sig)
+        if issues:
+            raise GateError("the two parts cannot be joined without re-encoding: " + "; ".join(issues[:6]))
+        work = ctx.root("reports") / "pair-join"
+        work.mkdir(parents=True, exist_ok=True)
+        listing, meta = work / "parts.ffconcat", work / "chapters.txt"
+        atomic_write_bytes(listing, concat_list([p1, p2]).encode("utf-8"))
+        durs = [float((pr.get("format") or {}).get("duration") or 0) for pr in probes]
+        atomic_write_bytes(meta, chapters_metadata(d["title"], [("Part I", durs[0]), ("Part II", durs[1])])
+                           .encode("utf-8"))
+        tmp.parent.mkdir(parents=True, exist_ok=True)
+        tmp.unlink(missing_ok=True)
+        ctx.check_cancel()
+        ctx.report(0.05, "joining (stream copy)")
+        res = ff.run(["-y", "-loglevel", "warning", "-f", "concat", "-safe", "0", "-i", str(listing),
+                      "-i", str(meta), "-map", "0", "-map_metadata", "1", "-map_chapters", "1", "-c", "copy",
+                      "-max_interleave_delta", "0", str(tmp)], name="pair-join", cancel=ctx.cancel)
+        if not tmp.is_file() or tmp.stat().st_size == 0:
+            raise ArtifactError(f"the join produced no file ({res.describe()})")
+        ctx.check_cancel()
+        ctx.report(0.15, "checking the joined file")
+        checks = self._check(ctx, ff, d, tmp, probes, durs)
+        problems = [c["detail"] for c in checks if not c["ok"]]
+        atomic_write_json(d["report"], {"schema": "fstk-pair-join-v1", "created_utc": utc_now_iso(),
+                                        "episode": str(ctx.episode), "parts": d["parts"],
+                                        "inputs": [str(p1), str(p2)], "output": str(out), "checks": checks,
+                                        "status": "PASS" if not problems else "FAIL"})
+        if not problems:
+            os.replace(tmp, out)
+        result = StepOutput(report=Path(d["report"]))
+        result.data["issues"] = problems
+        if not problems:
+            result.artifacts["pair_joined"] = {"root": "out", "name": out.name}
+            result.notes.append(f"{out.name}: Part I + Part II, {sum(durs) / 60:.1f} min, chapters at each part")
+        return result
+
+    def _check(self, ctx, ff, d, joined: Path, probes, durs) -> list[dict]:
+        checks = []
+        info = ff._probe_json(["-show_streams", "-show_format", "-show_chapters"], joined, what="joined file")
+        def layout(streams):
+            # the formats, and what a player shows: each track's title, language and default flag
+            return [{**{k: v for k, v in sig.items() if k != "extradata_hash"},
+                     "title": (s.get("tags") or {}).get("title"), "language": (s.get("tags") or {}).get("language"),
+                     "default": (s.get("disposition") or {}).get("default")}
+                    for sig, s in zip(stream_signature(streams), streams, strict=True)]
+
+        got, want = layout(info.get("streams") or []), layout(probes[0]["streams"])
+        checks.append({"name": "stream layout", "ok": got == want,
+                       "detail": "same streams as Part I" if got == want else f"streams differ from Part I: {got}"})
+        frames = ff.count_packets(joined, "v:0", cancel=ctx.cancel)
+        want_frames = sum(d["frames"])
+        checks.append({"name": "video frames", "ok": frames == want_frames,
+                       "detail": f"{frames} video packets == {d['frames'][0]} + {d['frames'][1]}" if frames == want_frames
+                       else f"{frames} video packets; the parts have {d['frames'][0]} + {d['frames'][1]} = {want_frames}"})
+        total = float((info.get("format") or {}).get("duration") or 0)
+        ok = abs(total - sum(durs)) <= DURATION_TOLERANCE_S
+        checks.append({"name": "duration", "ok": ok,
+                       "detail": f"{total:.3f} s; the parts {durs[0]:.3f} + {durs[1]:.3f} s"})
+        chapters = info.get("chapters") or []
+        ok = len(chapters) == 2 and abs(float(chapters[1].get("start_time", -1)) - durs[0]) < 0.01
+        checks.append({"name": "chapters", "ok": ok,
+                       "detail": f"{len(chapters)} chapter(s): " + ", ".join(
+                           f"{(c.get('tags') or {}).get('title', '?')} at {float(c.get('start_time', 0)):.3f} s"
+                           for c in chapters)})
+        parts_cues = [count_srt_cues(ff, Path(p)) for p in (d["first"], d["second"])]
+        if parts_cues[0] is not None:
+            cues = count_srt_cues(ff, joined)
+            ok = cues == sum(c or 0 for c in parts_cues)
+            checks.append({"name": "subtitles", "ok": ok,
+                           "detail": f"{cues} cues; the parts {parts_cues[0]} + {parts_cues[1]}"})
+        from fstk.tools.progress_lines import LineProgress
+
+        ctx.report(0.25, "decoding the joined file")
+        dec = ff.null_decode(joined, map_spec="0:V", cancel=ctx.cancel,
+                             progress=LineProgress(ctx.report, total_frames=want_frames, base=0.25, span=0.7,
+                                                   label="decoding"))
+        audio = ff.null_decode(joined, map_spec="0:a", cancel=ctx.cancel)
+        errors = [*dec.errors, *audio.errors]
+        ok = dec.returncode == 0 and audio.returncode == 0 and not errors and dec.frames == want_frames
+        checks.append({"name": "full decode", "ok": ok,
+                       "detail": f"{dec.frames} pictures and every audio track decode without an error" if ok else
+                       f"video exit {dec.returncode} ({dec.frames} pictures of {want_frames}), audio exit {audio.returncode}; "
+                       f"{len(errors)} error line(s): {errors[:3]}"})
+        return checks
+
+    def verify(self, ctx, plan, output):
+        return list(output.data["issues"])

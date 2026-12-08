@@ -27,6 +27,11 @@ projects, (B) a linked pair, (C) a linked pair joined into one delivered file.
 
 ## Consequences
 * Two delivered files, "Part I" and "Part II". A single joined file (option C) would be a later stage on top.
+  **Amended 2026-12-08 (owner: "they weren't combined into one video clip, which is the goal for dual-episodes"):**
+  Part II's delivery plan ends with `pair-join`, which puts the two approved files end to end by stream copy
+  (`<Series> - S01E01-E02 - <title> - LD.mkv`, next to Part II's file, a chapter per part) once both parts'
+  deliveries are approved. The two part files stay. Re-encoding is never done here: parts whose streams differ are
+  refused with what differs.
 * Part II's LD-only front (recap, its own main title) is trimmed like any episode's LD-only front matter, because
   the DVD continues straight on from Part I.
 * Tested on synthetic descriptors only: Part II lines up from where Part I ends, and Part I's alignment is
