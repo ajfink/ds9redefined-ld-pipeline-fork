@@ -16,6 +16,7 @@ frames, a duration equal to theirs, a full decode without errors, and every subt
 """
 from __future__ import annotations
 
+import itertools
 import os
 from pathlib import Path
 
@@ -34,6 +35,8 @@ MATCH_FIELDS = {"video": ("codec_name", "profile", "width", "height", "pix_fmt",
                 "audio": ("codec_name", "sample_rate", "channels", "channel_layout", "sample_fmt", "bits_per_raw_sample"),
                 "subtitle": ("codec_name",)}
 DURATION_TOLERANCE_S = 0.25
+TIMING_TOLERANCE_S = 0.0015          # Matroska keeps millisecond times: a moved picture may round 1 ms the other way
+NULL_MUXER_NOTE = "non monotonically increasing dts to muxer"
 #: two parts whose SPS differ only in the pixel aspect ratio (each episode's own measurement, e.g. Caretaker Part I
 #: 3131:2410 and Part II 682:525, 0.02 % apart) are joined if the ratios are this close: the joined file shows
 #: Part II with Part I's ratio, a difference nobody can see. Further apart, the picture would look stretched.
@@ -195,7 +198,7 @@ class PairJoin(Stage):
         stem = joined_stem(first, second, title)
         out_dir = ctx.root("out")
         out, version = out_dir / f"{stem}.mkv", 1
-        while out.exists() or out.with_name(out.stem + ".tmp.mkv").exists():
+        while out.exists():                       # a stopped or refused join's .tmp.mkv is its own: the run replaces it
             version += 1
             out = out_dir / f"{stem}-r{version}.mkv"
         report = ctx.root("reports") / ("pair-join.json" if version == 1 else f"pair-join-r{version}.json")
@@ -245,9 +248,14 @@ class PairJoin(Stage):
         tmp.unlink(missing_ok=True)
         ctx.check_cancel()
         ctx.report(0.05, "joining (stream copy)")
+        # the concat demuxer does not keep the tracks' default flags (Flex 2026-12-08: the joined file lost the
+        # video's), so each track gets Part I's, explicitly
+        flags = []
+        for n, st in enumerate(probes[0].get("streams") or []):
+            flags += [f"-disposition:{n}", "default" if (st.get("disposition") or {}).get("default") else "0"]
         res = ff.run(["-y", "-loglevel", "warning", "-f", "concat", "-safe", "0", "-i", str(listing),
                       "-i", str(meta), "-map", "0", "-map_metadata", "1", "-map_chapters", "1", "-c", "copy",
-                      "-max_interleave_delta", "0", str(tmp)], name="pair-join", cancel=ctx.cancel)
+                      *flags, "-max_interleave_delta", "0", str(tmp)], name="pair-join", cancel=ctx.cancel)
         if not tmp.is_file() or tmp.stat().st_size == 0:
             raise ArtifactError(f"the join produced no file ({res.describe()})")
         ctx.check_cancel()
@@ -321,8 +329,12 @@ class PairJoin(Stage):
                     for sig, s in zip(stream_signature(streams), streams, strict=True)]
 
         got, want = layout(info.get("streams") or []), layout(probes[0]["streams"])
-        checks.append({"name": "stream layout", "ok": got == want,
-                       "detail": "same streams as Part I" if got == want else f"streams differ from Part I: {got}"})
+        diffs = [f"stream {n} {k}: Part I {w.get(k)!r}, joined {g.get(k)!r}"
+                 for n, (w, g) in enumerate(zip(want, got, strict=False)) for k in w if w.get(k) != g.get(k)]
+        if len(got) != len(want):
+            diffs.insert(0, f"{len(got)} streams; Part I has {len(want)}")
+        checks.append({"name": "stream layout", "ok": not diffs,
+                       "detail": "same streams as Part I" if not diffs else "; ".join(diffs[:8])})
         frames = ff.count_packets(joined, "v:0", cancel=ctx.cancel)
         want_frames = sum(d["frames"])
         checks.append({"name": "video frames", "ok": frames == want_frames,
@@ -344,6 +356,7 @@ class PairJoin(Stage):
             ok = cues == sum(c or 0 for c in parts_cues)
             checks.append({"name": "subtitles", "ok": ok,
                            "detail": f"{cues} cues; the parts {parts_cues[0]} + {parts_cues[1]}"})
+        checks.append(self._timing_check(ff, [Path(d["first"]), Path(d["second"])], joined, durs[0]))
         from fstk.tools.progress_lines import LineProgress
 
         ctx.report(0.25, "decoding the joined file")
@@ -351,13 +364,40 @@ class PairJoin(Stage):
                              progress=LineProgress(ctx.report, total_frames=want_frames, base=0.25, span=0.7,
                                                    label="decoding"))
         audio = ff.null_decode(joined, map_spec="0:a", cancel=ctx.cancel)
-        errors = [*dec.errors, *audio.errors]
+        # ffmpeg 9 complains about the throwaway output's timestamps ("non monotonically increasing dts to muxer")
+        # from Part II on: that is the null muxer, not the decoder; the file's own timing is the timing check above
+        muxer = [e for e in [*dec.errors, *audio.errors] if NULL_MUXER_NOTE in e]
+        errors = [e for e in [*dec.errors, *audio.errors] if NULL_MUXER_NOTE not in e]
         ok = dec.returncode == 0 and audio.returncode == 0 and not errors and dec.frames == want_frames
         checks.append({"name": "full decode", "ok": ok,
-                       "detail": f"{dec.frames} pictures and every audio track decode without an error" if ok else
+                       "detail": (f"{dec.frames} pictures and every audio track decode without an error"
+                                  + (f" ({len(muxer)} timestamp notes from the throwaway output)" if muxer else ""))
+                       if ok else
                        f"video exit {dec.returncode} ({dec.frames} pictures of {want_frames}), audio exit {audio.returncode}; "
                        f"{len(errors)} error line(s): {errors[:3]}"})
         return checks
+
+    @staticmethod
+    def _timing_check(ff, parts: list[Path], joined: Path, offset_s: float) -> dict:
+        """Every picture of the joined file is shown when it was in its part (Part II's moved by Part I's length),
+        to within a millisecond, with none missing, repeated or reordered."""
+        def times(path: Path) -> list[float]:
+            data = ff._probe_json(["-select_streams", "v:0", "-show_entries", "packet=pts_time"], path,
+                                  what="picture times")
+            return sorted(float(p["pts_time"]) for p in data.get("packets") or []
+                          if str(p.get("pts_time", "N/A")) != "N/A")
+
+        a, b, j = times(parts[0]), times(parts[1]), times(joined)
+        want = [*a, *(t + offset_s for t in b)]
+        if len(j) != len(want):
+            return {"name": "picture timing", "ok": False,
+                    "detail": f"{len(j)} picture times; the parts have {len(a)} + {len(b)}"}
+        worst = max((abs(x - y) for x, y in zip(j, want, strict=True)), default=0.0)
+        repeats = sum(1 for x, y in itertools.pairwise(j) if y <= x)
+        ok = worst <= TIMING_TOLERANCE_S and not repeats
+        return {"name": "picture timing", "ok": ok,
+                "detail": f"every picture within {worst * 1000:.1f} ms of its part's time"
+                          + ("" if not repeats else f"; {repeats} picture(s) share or go back in time")}
 
     def verify(self, ctx, plan, output):
         return list(output.data["issues"])

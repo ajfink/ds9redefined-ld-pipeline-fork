@@ -35,7 +35,7 @@ def make_part(prof, ep, frames, *, title, part, width=160, approved=True, tone=4
        "-i", str(work / "s.srt"), "-map", "0:v", "-map", "1:a", "-map", "2:a", "-map", "3:s",
        *(["-vf", f"setsar=sar={sar}:max=65535"] if sar else []), "-frames:v", str(frames), "-t", f"{dur:.6f}", "-c:v", "libx265", "-x265-params", x265,
        "-pix_fmt", "yuv420p", "-c:a", "flac", "-metadata:s:a:0", "title=LD 2.0", "-disposition:a:0", "default",
-       "-disposition:a:1", "0", "-disposition:s:0", "0", "-ac:a:0", "2", "-ac:a:1", "6", "-c:s", "srt", str(out / name))
+       "-disposition:a:1", "0", "-disposition:s:0", "0", "-disposition:v:0", "default", "-ac:a:0", "2", "-ac:a:1", "6", "-c:s", "srt", str(out / name))
     m = Manifest.new(ep, title=title)
     m.set("video.frames", frames, by="t")
     m.set("video.duration_s", dur, by="t")
@@ -75,11 +75,12 @@ def test_the_two_approved_parts_are_joined_with_a_chapter_each(prof):
     assert float(info["chapters"][1]["start_time"]) == pytest.approx(60 / FPS, abs=0.01)
     assert info["format"]["tags"]["title"] == "Caretaker"
     streams = f.probe(joined).streams
-    assert [s.raw["disposition"]["default"] for s in streams if s.codec_type != "video"] == [1, 0, 0]
+    assert [s.raw["disposition"]["default"] for s in streams] == [1, 1, 0, 0]       # Flex 2026-12-08: video lost it
     assert streams[1].raw["tags"]["title"] == "LD 2.0"                     # the LD track stays first and default
     report = json.loads((prof.root("reports", P2) / "pair-join.json").read_text())
     assert report["status"] == "PASS" and {c["name"] for c in report["checks"]} >= {
-        "stream layout", "video frames", "duration", "chapters", "subtitles", "full decode"}
+        "stream layout", "video frames", "duration", "chapters", "subtitles", "picture timing", "full decode"}
+    assert all(c["ok"] for c in report["checks"]), report["checks"]
     assert EpisodeWorkspace(prof, P2).store.load().artifact("pair_joined")["name"] == joined.name
 
 
@@ -139,3 +140,31 @@ def test_parts_whose_aspect_ratios_differ_visibly_are_refused(prof):
     make_part(prof, P2, 24, title="Caretaker, Part II", part=2, sar="4/3")
     st = run(prof)["steps"]["pair-join"]
     assert st["status"] == "blocked" and "would look stretched" in st["issues"][0], st.get("issues")
+
+
+def test_the_timing_check_catches_moved_or_repeated_pictures():
+    """Flex 2026-12-08: the decode check's output complained about timestamps from Part II on; the joined file's own
+    picture times are compared with the parts' instead, so a real timing fault is still caught."""
+    from pathlib import Path
+
+    from fstk.stages.pairjoin import PairJoin
+
+    step = 1001 / 24000
+    a = [round(n * step, 3) for n in range(10)]
+    b = [round(n * step, 3) for n in range(10)]
+    offset = 10 * step
+
+    class FakeFF:
+        def __init__(self, joined):
+            self.files = {"a": a, "b": b, "j": joined}
+
+        def _probe_json(self, args, path, what):
+            return {"packets": [{"pts_time": str(t)} for t in self.files[Path(path).name]]}
+
+    good = [*a, *(round(t + offset, 3) for t in b)]
+    assert PairJoin._timing_check(FakeFF(good), [Path("a"), Path("b")], Path("j"), offset)["ok"]
+    late = [*a, *(round(t + offset + 0.040, 3) for t in b)]                        # Part II 40 ms late
+    assert not PairJoin._timing_check(FakeFF(late), [Path("a"), Path("b")], Path("j"), offset)["ok"]
+    repeated = [*good[:12], good[11], *good[13:]]
+    check = PairJoin._timing_check(FakeFF(repeated), [Path("a"), Path("b")], Path("j"), offset)
+    assert not check["ok"] and "share or go back" in check["detail"]

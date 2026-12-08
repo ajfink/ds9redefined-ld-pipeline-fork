@@ -3181,3 +3181,25 @@ has to choose.
 
 Tests (real x265): ratios 3131:2410 and 682:525 are joined, decoded and reported, the excerpts removed; 3131:2410
 and 4:3 are refused as stretched.
+
+## CP164 - the join keeps the tracks' default flags and checks picture timing itself (Flex, VOY S01E02, 2026-12-08)
+
+With CP163 the Caretaker join ran (stream copy, 3.5 min, 10.7 GiB) and its checks passed for frames (132391 = 61612
++ 70779), duration (5521.871 s), chapters (Part II at 2569.755 s), subtitles (1733 = 828 + 905) and the aspect ratio
+(3040:3627 and 2780:3317 as the files report them, 0.006 % apart). Two checks failed, so the file was not kept:
+
+1. **Stream layout.** The concat demuxer does not carry the tracks' default flags: the joined video track lost its
+   "default". The step now sets every track's flag from Part I explicitly, and the check names each differing field
+   instead of dumping the whole layout.
+2. **Full decode.** All 132391 pictures and the audio decoded (exit 0), but ffmpeg 9.0.2 printed 11797 "Application
+   provided invalid, non monotonically increasing dts to muxer" lines from frame 61614 on. Those come from the
+   throwaway null output, not the decoder, and were counted as decode errors. They are now noted, not failed on; in
+   their place a **picture timing** check compares every video picture time of the joined file with the parts' own
+   (Part II's moved by Part I's length): all must agree within 1.5 ms (Matroska keeps milliseconds), none repeated or
+   reordered. Not reproduced with this container's ffmpeg; the timing check is what decides.
+
+Also: a refused join's `.tmp.mkv` (10.7 GiB here) is replaced by the next run of the same join instead of the next run
+moving to an `-r2` name and leaving it behind.
+
+Tests: the video's default flag survives the join; every check passes on real x265 parts, including picture timing;
+the timing check fails a Part II moved 40 ms and a repeated picture.
