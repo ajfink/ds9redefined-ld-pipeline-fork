@@ -178,3 +178,34 @@ def test_dont_delete_yet_keeps_them_and_is_not_asked_again(tmp_path, qtbot):
     qtbot.addWidget(w2)
     w2._release_offered = set()
     assert not w2.offer_release_captures(EP.canonical)
+
+
+@pytest.mark.gui
+def test_an_unanswered_prompt_stands_until_answered(tmp_path, qtbot, monkeypatch):
+    """CP158 (Legion S02E22, 2026-12-07): the prompt went up when the stack passed, a restart-when-idle took it 17 s
+    later, and the new window never showed it again because a review or "interrupted" banner held the slot. It is now
+    the episode's standing message whenever nothing else needs the person, until Delete or Don't delete yet."""
+    from fstk.ui.app import MainWindow
+
+    prof, ws, folder = _episode(tmp_path)
+    w = MainWindow(Services(prof), actor="op")
+    qtbot.addWidget(w)
+    monkeypatch.setattr(type(w), "episode", property(lambda self: EP.canonical))
+    w.tracker = None
+    w._pending = []
+    w.banner.setVisible(False)
+    w._needs_you(EP.canonical)                                 # a new sitting, nothing else to say: it is asked
+    assert not w.banner.isHidden() and "Delete them to make room?" in w.banner.label.text()
+    w.offer_release_captures(EP.canonical)
+    w._needs_you(EP.canonical)                                 # the next step starts: the prompt is not taken down
+    assert not w.banner.isHidden() and "Delete them to make room?" in w.banner.label.text()
+    w._pending = [type("P", (), {"review": "cadence-review"})()]
+    w._needs_you(EP.canonical)                                 # a review comes first...
+    assert "waiting for your review" in w.banner.label.text()
+    w._pending = []
+    w._needs_you(EP.canonical)                                 # ...and the prompt is back once it is done
+    assert "Delete them to make room?" in w.banner.label.text()
+    w.keep_captures(EP.canonical)
+    w.banner.setVisible(False)
+    w._needs_you(EP.canonical)                                 # answered: not asked again
+    assert w.banner.isHidden()

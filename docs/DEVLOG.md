@@ -3035,3 +3035,23 @@ message was only looked at again when the episode was shown.
 
 Tests: an interrupted step the queue carries on is not on the banner; a stopped item still shows it; a step-start
 event clears it.
+
+## CP158 - the unanswered "delete the captures?" prompt stands until answered (Legion, S02E22, 2026-12-07)
+
+S02E22 (The Wire) was delivered with no warnings or crashes (QC: absolute A/V +9.2 ms over 7 windows, between-track
++5.2 ms rms 0.3 ms), but the owner was never asked to delete its captures. The log shows why: `stack-render` passed
+at 14:26:37 and nothing declined the offer (CP153's logging is silent there), so the prompt went up; 17 s later the
+restart-when-idle onto CP156 restarted the app. In the new window the prompt was only re-offered by `show_episode`
+when the banner was hidden, and it never was again: first the stale "Film cadence was interrupted." (CP157), then
+the cadence, alignment and delivery reviews. CP157's step-start re-check would also have taken a fresh prompt down
+at the next step (it is a "needs" banner and `_needs_you` had no message of its own).
+
+**Changes**
+- `_needs_you`: when nothing else needs the person, the unanswered prompt is the episode's standing message (not
+  while the episode is frozen), so it survives restarts, reviews and step starts until Delete / Don't delete yet.
+- `offer_release_captures` still puts it up at once when the stack or the lossless intermediate passes (once per
+  sitting) and now logs `capture release offered`; `_capture_prompt` builds the text for both.
+- `show_episode` no longer offers it separately (its `_needs_you` does).
+
+Tests: the prompt stands across a step start, gives way to a review and comes back after it, and is not asked
+again after "Don't delete yet".

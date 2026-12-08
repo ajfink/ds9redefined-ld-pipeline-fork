@@ -917,8 +917,6 @@ class MainWindow(QMainWindow):
             self._label_episode(current, episode)
         self._needs_you(episode)
         self.release_action.setEnabled(not frozen)
-        if not frozen and self.banner.isHidden():          # stacked before the prompt existed, or the prompt was missed
-            self.offer_release_captures(episode)
 
     def refresh_reviews(self, episode: str | None = None) -> None:
         """Rebuild the Reviews list from the saved runs (also when a queue run reaches or passes a review: on the
@@ -1349,6 +1347,16 @@ class MainWindow(QMainWindow):
                 actions.append(("Restart from here", lambda sid=worst.id: self.restart_step(sid)))
             else:                                       # the steps before it need doing again first
                 actions.append(("Run again", lambda: self.main_run.defaultAction().trigger()))
+        if not msg and episode == self.episode:
+            # nothing else needs the person: the unanswered "delete the captures?" prompt stands (CP158, Legion
+            # S02E22: put up when the stack passed, lost 17 s later to a restart-when-idle, then never shown again
+            # because a review or the "interrupted" banner always held the slot)
+            frozen = True
+            with contextlib.suppress(FstkError, OSError, ValueError):
+                frozen = bool(self.services.frozen_reason(episode))
+            prompt = None if frozen else self._capture_prompt(episode)
+            if prompt is not None:
+                msg, tn, actions = prompt
         if msg:
             if self.banner.kind != "event" or self.banner.isHidden():
                 self.set_banner(msg, tn, actions, kind="needs")
@@ -1800,28 +1808,38 @@ class MainWindow(QMainWindow):
         self._log_cleanup(self.services.clean_leftovers(episode, actor=self.actor))
 
     # ---------------------------------------------------------------- captures after the stack
+    def _capture_prompt(self, episode: str, passed: tuple[str, str] | None = None):
+        """(text, tone, actions) of the "Delete / Don't delete yet" prompt when it applies now, else None."""
+        try:
+            plan = self.services.capture_release_offer(episode, passed)
+        except (FstkError, OSError) as exc:
+            LOG.info("capture release not offered episode=%s: %s", episode, exc)
+            return None
+        if plan is None:
+            return None
+        short = episode.split(":")[-1]
+        note = f" Note: {'; '.join(plan.notes)}." if plan.notes else ""
+        return (f"{short} is stacked: its captures ({plan.gib:,.1f} GiB, {len(plan.files)} files) are no longer needed "
+                "and can be downloaded again from the Archive. Delete them to make room?" + note, "info",
+                [("Delete", lambda *_, e=episode: self.release_captures(e)),
+                 ("Don't delete yet", lambda *_, e=episode: self.keep_captures(e))])
+
     def offer_release_captures(self, episode: str, passed: tuple[str, str] | None = None) -> bool:
-        """The one-click prompt once the stack is done: "Delete" / "Don't delete yet". Asked once per episode
-        (until the person answers); Episode › Delete the captures… does it later. True when the prompt is shown."""
+        """The one-click prompt once the stack is done: "Delete" / "Don't delete yet", put up at once when the step
+        passes (once per sitting). Until the person answers it is also the episode's standing message whenever
+        nothing else needs them (``_needs_you``), so a restart or a review banner does not lose it (CP158).
+        Episode › Delete the captures… does it later. True when the prompt is shown."""
         offered = getattr(self, "_release_offered", None)
         if offered is None:
             offered = self._release_offered = set()
         if episode in offered:
             return False
-        try:
-            plan = self.services.capture_release_offer(episode, passed)
-        except (FstkError, OSError) as exc:
-            LOG.info("capture release not offered episode=%s: %s", episode, exc)
-            return False
-        if plan is None:
+        prompt = self._capture_prompt(episode, passed)
+        if prompt is None:
             return False
         offered.add(episode)
-        short = episode.split(":")[-1]
-        note = f" Note: {'; '.join(plan.notes)}." if plan.notes else ""
-        self.set_banner(f"{short} is stacked: its captures ({plan.gib:,.1f} GiB, {len(plan.files)} files) are no "
-                        "longer needed and can be downloaded again from the Archive. Delete them to make room?" + note,
-                        "info", [("Delete", lambda *_, e=episode: self.release_captures(e)),
-                                 ("Don't delete yet", lambda *_, e=episode: self.keep_captures(e))], kind="needs")
+        LOG.info("capture release offered episode=%s", episode)
+        self.set_banner(*prompt, kind="needs")
         return True
 
     def release_captures(self, episode: str) -> None:
