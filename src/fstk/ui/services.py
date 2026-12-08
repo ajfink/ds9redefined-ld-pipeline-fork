@@ -486,20 +486,32 @@ class Services:
 
         want = shape(plan["steps"])
         prefix = plan["job"].rsplit("-", 1)[0]               # e.g. "delivery-ds9-s01e20"
-        best: tuple[int, str, Path] | None = None
+        best: tuple[int, str, Path, set] | None = None
+        finished: dict[str, int] = {}  # finished jobs of this kind and their passed steps (carry-over donors)
         for job in self.jobs(episode):
             if not job.startswith(prefix + "-"):
                 continue
+            try:
+                steps = self.job_state(episode, job).get("steps", {})
+            except (OSError, ValueError, FstkError):
+                continue
+            done = sum(1 for st in steps.values() if st.get("status") == "passed")
+            if steps and done == len(steps):
+                finished[job] = done
             saved = self.job_plan(episode, job)
             if saved is None or shape(saved.get("steps")) != want:
                 continue
-            steps = self.job_state(episode, job).get("steps", {})
-            done = sum(1 for st in steps.values() if st.get("status") == "passed")
             if done == len(steps) or self.job_runner(episode, job):
                 continue
-            key = (done, job, self.job_plan_path(episode, job))
+            donors = {st.get("carried_from") for st in steps.values()} - {None}
+            key = (done, job, self.job_plan_path(episode, job), donors)
             if best is None or key[:2] > best[:2]:
                 best = key
+        if best is not None and any(finished.get(d, 0) > best[0] for d in best[3]):
+            # a finished job has more done than the unfinished one: a new job takes its steps over instead (CP161,
+            # Flex 2026-12-08: a half-run job that had re-run retime was resumed, so remux, QC and the encode ran
+            # again, when a new job could carry all fifteen finished steps over and only join the parts)
+            return None
         return best[2] if best else None
 
     @classmethod
@@ -1623,6 +1635,30 @@ class Services:
         path = ws.state_dir / "plans" / f"{job}.plan.json"
         atomic_write_json(path, plan)
         return path
+
+    def write_join_plan(self, episode: str | EpisodeId) -> Path:
+        """Only the join of a two-part story's approved parts (Part II's ``pair-join``), nothing redone. For a pair
+        whose deliveries were finished before the join existed, or to make the joined file again (CP161)."""
+        from fstk.core.fsio import atomic_write_json
+        from fstk.core.timeutil import utc_stamp
+        from fstk.workflow.engine import PLAN_SCHEMA, validate_plan
+
+        ws = self.workspace(episode)
+        if not _pair_join_step(ws.store.load()):
+            raise FstkError("only Part II of a linked two-part story is joined; choose Part II")
+        job = f"join-{ws.episode.slug}-{utc_stamp()[:15].lower()}"
+        plan = {"schema": PLAN_SCHEMA, "episode": ws.episode.canonical, "job": job,
+                "steps": [{"id": "pair-join", "stage": "pair-join", "after": [], "params": {}}]}
+        validate_plan(plan)
+        path = ws.state_dir / "plans" / f"{job}.plan.json"
+        atomic_write_json(path, plan)
+        return path
+
+    def is_second_part(self, episode: str | EpisodeId) -> bool:
+        try:
+            return bool(_pair_join_step(self.workspace(episode).store.load()))
+        except (FstkError, OSError, ValueError):
+            return False
 
     def write_fixes_plan(self, episode: str | EpisodeId, *, fixes: list[dict[str, Any]], actor: str) -> Path:
         """Record the operator's frame fixes and plan a fresh encode from the master with them:

@@ -336,6 +336,9 @@ class Stage:
     #: that fill in their own gaps whenever they are planned (retry failed downloads/decodes, redo a changed file):
     #: they are planned again, which is cheap because they skip what is already done.
     carry_over: bool = True
+    #: its outputs are what the person keeps (the delivered file): a missing one is always made again, even when
+    #: every step after it has passed (CP161: other steps' outputs count as no longer needed then)
+    deliverable: bool = False
 
     def still_current(self, step_state: dict) -> str | None:
         """Why a passed step must run again although none of its recorded files changed (None: it is current).

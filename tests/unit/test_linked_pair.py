@@ -159,3 +159,16 @@ def test_part_two_delivery_ends_by_joining_the_parts(profile, index):
     assert "pair-join" not in ids[P1]
     assert ids[P2][-1] == "pair-join" and ids[P2][:-1] == ids[P1]
     assert next(s for s in plans[P2]["steps"] if s["id"] == "pair-join")["after"] == ["episode-report"]
+
+
+def test_the_join_can_be_run_on_its_own_for_part_two_only(profile, index):
+    """CP161: a pair delivered before the join existed (Caretaker) is joined with Episode › Join the two parts."""
+    from fstk.workflow.engine import load_plan
+
+    create_pair(profile, index.find("DS9", 1, 1), index.find("DS9", 1, 2), actor="op")
+    svc = Services(profile)
+    assert svc.is_second_part(P2) and not svc.is_second_part(P1)
+    plan = load_plan(svc.write_join_plan(P2))
+    assert [s["stage"] for s in plan["steps"]] == ["pair-join"] and plan["job"].startswith("join-")
+    with pytest.raises(FstkError, match="only Part II"):
+        svc.write_join_plan(P1)

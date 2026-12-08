@@ -359,3 +359,86 @@ def test_a_step_that_really_changed_is_not_taken_back(env, monkeypatch):
     back = run(env, chain("j"))
     assert (runs("measure"), runs("a.txt"), runs("b.txt")) == (2, 2, 2)
     assert back["steps"]["b"]["status"] == "passed"
+
+
+# ------------------------------------------------------------------ outputs no longer needed (CP161)
+@register
+class TDeliver(TCopy):
+    id = "t-deliver"
+    deliverable = True
+
+
+@register
+class TAutoReviewed(TCopy):
+    """A reviewed stage whose automatic checks passed: it needed no approval (like dvd-retime)."""
+    id = "t-auto-reviewed"
+    review = "t-auto-review"
+
+    def run(self, ctx, plan):
+        out = super().run(ctx, plan)
+        out.needs_review = False
+        return out
+
+
+def chain4(job, *, middle="t-copy", last="t-copy"):
+    _, _, src, _ = ENV[0]
+    return plan(job, step("m", "t-measure", source=str(src)),
+                step("a", middle, after=["m"], src="measure.txt", out="a.txt"),
+                step("b", "t-copy", after=["a"], src="a.txt", out="b.txt"),
+                step("c", last, after=["b"], src="b.txt", out="c.txt"))
+
+
+def reports(env):
+    prof, ws, _, _ = env
+    return prof.root("reports", ws.episode)
+
+
+def test_an_intermediate_deleted_after_what_reads_it_is_done_is_not_made_again(env):
+    """Owner 2026-12-08: Part II's encoded video was deleted after its final file was made; Run re-encoded it."""
+    setup(env)
+    run(env, chain("j"))
+    (reports(env) / "a.txt").unlink()                                  # b has read it and passed
+    again = run(env, chain("j"))
+    assert all(again["steps"][s]["status"] == "passed" for s in ("m", "a", "b"))
+    assert (runs("measure"), runs("a.txt"), runs("b.txt")) == (1, 1, 1)
+
+
+def test_a_deleted_last_output_or_one_still_to_be_read_is_made_again(env):
+    setup(env)
+    run(env, chain("j"))
+    (reports(env) / "b.txt").unlink()                                  # nothing after b: it is the result
+    run(env, chain("j"))
+    assert (runs("measure"), runs("a.txt"), runs("b.txt")) == (1, 1, 2)
+    (reports(env) / "a.txt").unlink()
+    (reports(env) / "b.txt").unlink()                                  # b must run, so it needs a.txt again
+    run(env, chain("j"))
+    assert (runs("a.txt"), runs("b.txt")) == (2, 3)
+
+
+def test_a_deleted_delivered_file_is_always_made_again(env):
+    setup(env)
+    run(env, chain4("j", middle="t-deliver"))
+    (reports(env) / "a.txt").unlink()                                  # its readers passed, but it is the delivery
+    run(env, chain4("j", middle="t-deliver"))
+    assert runs("a.txt") == 2
+
+
+def test_a_new_job_takes_over_steps_whose_outputs_are_no_longer_needed(env):
+    """The new plan (Part II's delivery with the join added) runs only the new step, not the encode again."""
+    setup(env)
+    run(env, chain("delivery-1"))
+    (reports(env) / "a.txt").unlink()
+    state = run(env, chain4("delivery-2"))
+    assert {s for s, st in state["steps"].items() if st.get("carried_from")} == {"m", "a", "b"}
+    assert (runs("measure"), runs("a.txt"), runs("b.txt"), runs("c.txt")) == (1, 1, 1, 1)
+
+
+def test_a_new_job_takes_over_a_reviewed_step_that_needed_no_review(env):
+    """CP161: dvd-retime passed with "review not needed" and no new delivery job ever took it over, so retime,
+    audio, remux and QC ran again and the delivery review was asked again."""
+    setup(env)
+    first = run(env, chain("delivery-1") | {"steps": chain4("x", middle="t-auto-reviewed")["steps"][:3]})
+    assert first["steps"]["a"]["review_needed"] is False
+    state = run(env, chain4("delivery-2", middle="t-auto-reviewed"))
+    assert {s for s, st in state["steps"].items() if st.get("carried_from")} == {"m", "a", "b"}
+    assert (runs("a.txt"), runs("c.txt")) == (1, 1)

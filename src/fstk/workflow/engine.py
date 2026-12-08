@@ -486,13 +486,20 @@ class Engine:
                     continue
                 if not st.get("outputs") and not st.get("inputs"):
                     continue                             # nothing to prove it by
+                # as on resume (CP148): a missing input is not a changed one; a missing output is taken for now
+                # and kept only if every step that reads it is taken too (pruned below, CP161)
                 if not all(Fingerprint.from_dict(fp).matches(trust_mtime=False)
-                           for fp in [*st.get("inputs", []), *st.get("outputs", [])]):
+                           for fp in st.get("inputs", []) if not _absent(fp)):
                     continue
+                outs = st.get("outputs", [])
+                if not all(Fingerprint.from_dict(fp).matches(trust_mtime=False) for fp in outs if not _absent(fp)):
+                    continue
+                if not [fp for fp in outs if not _absent(fp)] and not st.get("inputs"):
+                    continue                             # nothing left to prove it by
                 stage = get_stage(s["stage"])
                 if not stage.carry_over or stage.still_current(st):
                     continue
-                if stage.review:
+                if stage.review and _review_was_needed(st):
                     outputs = [Path(fp["path"]) for fp in st.get("outputs", [])]
                     if not self.ws.approvals.status(stage.review, manifest=m, expected_evidence=outputs).satisfied:
                         continue
@@ -510,6 +517,26 @@ class Engine:
                 elif any(_artifact_of(m, key) != spec for key, spec in arts.items()):
                     continue                             # another job registered a newer file since
                 taken[sid] = st
+                changed = True
+        return self._without_unused_gaps(taken)
+
+    def _without_unused_gaps(self, taken: dict[str, dict]) -> dict[str, dict]:
+        """Drop a taken step whose outputs are not all there unless every step reading them is taken too (and so
+        will not read them again); the steps after a dropped one are dropped with it (CP161)."""
+        def dependents(sid: str) -> list[str]:
+            return [s["id"] for s in self.plan["steps"] if sid in s.get("after", [])]
+
+        changed = True
+        while changed:
+            changed = False
+            for sid in list(taken):
+                if sid not in taken or not _absent_outputs(taken[sid]):
+                    continue
+                deps = dependents(sid)
+                if deps and all(d in taken for d in deps) and not get_stage(self._step(sid)["stage"]).deliverable:
+                    continue
+                for gone in {sid, *_descendants(self.plan, sid)}:
+                    taken.pop(gone, None)
                 changed = True
         return taken
 
@@ -537,7 +564,7 @@ class Engine:
         st = self.state["steps"][sid]
         for group in ("inputs", "outputs"):
             for fp in st.get(group, []):
-                if group == "inputs" and _absent(fp):
+                if _absent(fp) and (group == "inputs" or sid in getattr(self, "_used_up", set())):
                     continue          # see below: a file that is not there is not a file that changed
                 if not Fingerprint.from_dict(fp).matches(trust_mtime=False):
                     return False, f"{group[:-1]} changed: {fp['path']}"
@@ -640,6 +667,7 @@ class Engine:
     def _reconcile(self) -> None:
         """Re-verify passed steps; invalidate anything downstream of a changed step."""
         self._revive_wrongly_stale()
+        self._used_up = self._used_up_outputs()
         invalid: set[str] = set()
         for s in self.plan["steps"]:
             st = self.state["steps"][s["id"]]
@@ -671,6 +699,37 @@ class Engine:
             if st["status"] in ("failed", "cancelled", "interrupted", "stale", "blocked", "awaiting-review"):
                 st["previous_status"] = st["status"]
                 st["status"] = "pending" if st["status"] != "awaiting-review" else "awaiting-review"
+
+    def _used_up_outputs(self) -> set[str]:
+        """Passed steps whose outputs are partly gone but no longer needed: every step that reads them has passed and
+        is still valid itself (so will not read them again). Owner 2026-12-08: Part II's encoded video was deleted
+        after its final file was made and approved, and the next run re-encoded it (6 h) only to remux the same file.
+        A step with no steps after it, or one whose reader still has work to do, needs its outputs: that is a
+        change, as before."""
+        steps = {s["id"]: s for s in self.plan["steps"]}
+        ok: dict[str, bool] = {}
+        used_up: set[str] = set()
+        for s in reversed(self.plan["steps"]):               # readers come after what they read
+            sid = s["id"]
+            st = self.state["steps"][sid]
+            if st.get("status") != "passed":
+                ok[sid] = False
+                continue
+            gone = _absent_outputs(st)
+            if gone and get_stage(s["stage"]).deliverable:
+                ok[sid] = False                          # the delivered file is made again whatever came after
+                continue
+            readers = [d for d in steps if sid in steps[d].get("after", [])]
+            if gone and not (readers and all(ok.get(d) for d in readers)):
+                ok[sid] = False
+                continue
+            if gone:
+                used_up.add(sid)
+            self._used_up = used_up
+            ok[sid] = self._still_valid(sid)[0]
+            if not ok[sid]:
+                used_up.discard(sid)
+        return used_up
 
     def _revive_wrongly_stale(self) -> None:
         """Take back steps an earlier version marked out of date because an input file was not there (it is there
@@ -917,6 +976,7 @@ class Engine:
                 st["committed_artifacts"] = dict(output.artifacts)
                 if stage.review:
                     st["review_detail"] = f"review {stage.review}: not needed (all automatic checks passed)"
+                    st["review_needed"] = False
                 st["status"] = "passed"
                 self._emit("step-passed", step=sid, detail=st["result_note"])
         except GateError as exc:
@@ -1020,6 +1080,19 @@ def _artifact_of(m, key: str) -> dict | None:
         return dict(m.artifact(key))
     except Exception:
         return None
+
+
+def _absent_outputs(st: dict) -> list[str]:
+    return [fp["path"] for fp in st.get("outputs", []) if _absent(fp)]
+
+
+def _review_was_needed(st: dict) -> bool:
+    """A reviewed stage's step that passed on its automatic checks needed no approval, so carrying it over needs
+    none either (CP161: retime passed with "not needed" and was never carried over, so every new delivery job of
+    an episode ran retime, audio, remux and QC again, and asked for the delivery review again)."""
+    if "review_needed" in st:
+        return bool(st["review_needed"])
+    return "not needed (all automatic checks passed)" not in str(st.get("review_detail") or "")
 
 
 def _absent(fp: dict) -> bool:

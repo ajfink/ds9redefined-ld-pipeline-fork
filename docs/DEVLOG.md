@@ -3105,3 +3105,42 @@ Not yet: a Part I redelivered after the join leaves the joined file stale until 
 Tests: integration with real x265/FLAC/SRT parts - joined with a chapter each, track layout and defaults kept, frame
 and cue counts; blocked before Part I is approved; refused for parts of different picture size. Unit: only Part II's
 delivery plan ends with `pair-join`.
+
+## CP161 - finished work is not redone for a file deleted after use, nor for a review that was not needed (Flex, VOY S01E02, 2026-12-08)
+
+Owner: deleting the padfixed files and then clicking Run on Part II (as advised after CP160) had the app re-encode.
+The bundle shows two engine faults behind it, plus a wrong instruction of mine.
+
+1. **A reviewed step that passed on its own checks was never carried over.** `dvd-retime` (review `retime-audio`)
+   passed with "review not needed (all automatic checks passed)", so no approval exists; `_adoptable` demanded one.
+   Every new delivery job of every DVD episode therefore re-ran retime, audio-quality, remux and QC, and asked for the
+   delivery review again. Part II's new job (16 steps, for `pair-join`) took over 9 steps and re-ran retime.
+2. **A deleted file counted as changed even when nothing needs it any more.** The encoded video
+   (`S01E02-23.976-padfixed-video.mkv`) was deleted after the final file was made and approved; its only reader,
+   remux, had passed. Both resume (`_still_valid`) and carry-over treated the missing output as a change, so the
+   encode (about 6 h on the Flex) ran again only to remux the same file.
+3. My CP160 advice ("Run to delivery once ... runs only the join") was wrong because of (1), and my advice on deleting
+   the encoded video did not say that Run would then re-encode.
+
+**Changes** (`workflow/engine.py`, `stages/base.py`, `ui/services.py`, `ui/app.py`)
+- The engine records `review_needed` on a reviewed step; carry-over asks for an approval only when the review was
+  needed (older states: read from `review_detail`).
+- Carry-over takes a missing input as not changed (as resume has since CP148). A step with a missing output is
+  taken only if every step that reads it is taken too; otherwise it and everything after it run.
+- Resume: a missing output of a passed step is "used up" when every step that reads it has passed and is still
+  valid (`_used_up_outputs`, worked out from the last step back). A step with nothing after it, or a reader with
+  work left, still needs it: that stays a change.
+- `Stage.deliverable` (remux, pair-join): a missing delivered file is always made again.
+- The resume picker does not resume an unfinished job that took its steps over from a finished job with more steps
+  done; a new job takes over from the finished one instead.
+- Episode › **Join the two parts** (Part II only): a one-step `join-…` run of `pair-join`, nothing else redone.
+
+**Caretaker on the Flex now:** the running job has already re-run retime, which registered new retime files, so a new
+delivery job cannot take retime and what follows from the finished one; letting it go on means a re-encode and a new
+delivery review. Cancel it, update, and use Episode › Join the two parts on Part II: both approved finals exist (Part
+II's was remade by remux at 09:32 and approved at 09:51).
+
+Tests: an intermediate deleted after its reader passed is not remade (resume) and is taken over (new job); a deleted
+last output, or one still to be read, is remade; a deleted delivered file is always remade; a reviewed step that
+needed no review is taken over; a half-run job carried from a fuller finished job is not resumed; the join-only
+plan is Part II's alone.

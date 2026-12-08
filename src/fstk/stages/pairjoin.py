@@ -97,6 +97,7 @@ class PairJoin(Stage):
     description = ("Put the approved Part I and Part II of a two-part story end to end in one file (stream copy, a "
                    "chapter per part), and check it.")
     writes_artifacts = ("pair_joined",)
+    deliverable = True
     resource = "prep"
 
     def _parts(self, ctx) -> tuple[EpisodeId, EpisodeId, str, object]:

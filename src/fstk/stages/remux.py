@@ -48,6 +48,7 @@ class Remux(Stage):
     requires = (ArtifactExists("padfixed_video"), ValueSet("deliverable.mux_tracks"),
                 ValueSet("deliverable.ld_audio_source"), ValueSet("video.duration_s"), ValueSet("audio.capture"))
     writes_artifacts = ("padfixed",)
+    deliverable = True
     resource = "prep"
 
     def plan(self, ctx, params):

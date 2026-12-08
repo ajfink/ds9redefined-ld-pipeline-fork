@@ -581,6 +581,9 @@ class MainWindow(QMainWindow):
                                 "Once the stack master is rendered and the EFM audio chosen, nothing reads the "
                                 "downloaded captures again: delete them to make room (they can be downloaded again "
                                 "from the Archive)")
+        self.join_action = A("Join the two parts", self.join_parts,
+                             "Part II of a two-part story: put the approved Part I and Part II end to end in one "
+                             "file (stream copy, a chapter per part). Nothing else is redone.")
         self.leftovers_action = A("Remove leftover files…", self.open_leftovers,
                                   "After the final output is approved: delete files of failed or replaced attempts "
                                   "that cannot be used again (it lists them first). Done for you on approval; use this "
@@ -624,8 +627,8 @@ class MainWindow(QMainWindow):
         m.addAction(quit_action)
         m = bar.addMenu("&Episode")
         for a in (self.pick_button, None, self.dvd_button, self.efm_button, self.delivery_button, None,
-                  self.release_action, self.leftovers_action, self.handoff_button, self.bring_media_action,
-                  self.remove_button):
+                  self.release_action, self.join_action, self.leftovers_action, self.handoff_button,
+                  self.bring_media_action, self.remove_button):
             m.addSeparator() if a is None else m.addAction(a)
         m = bar.addMenu("&Run")
         for a in (self.intake_button, self.deliver_button, None, self.pause_action, self.cancel_action, None,
@@ -870,7 +873,8 @@ class MainWindow(QMainWindow):
             self.episodes.setCurrentItem(item)
         menu = QMenu(self)
         for a in (self.pick_button, None, self.dvd_button, self.efm_button, self.delivery_button, None,
-                  self.release_action, self.leftovers_action, self.handoff_button, self.remove_button):
+                  self.release_action, self.join_action, self.leftovers_action, self.handoff_button,
+                  self.remove_button):
             menu.addSeparator() if a is None else menu.addAction(a)
         menu.exec(self.episodes.viewport().mapToGlobal(pos))
 
@@ -917,6 +921,8 @@ class MainWindow(QMainWindow):
             self._label_episode(current, episode)
         self._needs_you(episode)
         self.release_action.setEnabled(not frozen)
+        self.join_action.setVisible(self.services.is_second_part(episode))
+        self.join_action.setEnabled(not frozen)
 
     def refresh_reviews(self, episode: str | None = None) -> None:
         """Rebuild the Reviews list from the saved runs (also when a queue run reaches or passes a review: on the
@@ -1841,6 +1847,19 @@ class MainWindow(QMainWindow):
         LOG.info("capture release offered episode=%s", episode)
         self.set_banner(*prompt, kind="needs")
         return True
+
+    def join_parts(self) -> None:
+        """Episode › Join the two parts: a one-step run (``pair-join``) through the queue."""
+        episode = self.episode
+        LOG.info("action join-parts episode=%s", episode)
+        if not episode:
+            return
+        try:
+            path = self.services.write_join_plan(episode)
+        except (FstkError, OSError) as exc:
+            QMessageBox.information(self, "Join the two parts", str(exc))
+            return
+        self.start_plan(str(path))
 
     def release_captures(self, episode: str) -> None:
         LOG.info("action release-captures episode=%s", episode)

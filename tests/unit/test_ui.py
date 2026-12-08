@@ -1615,3 +1615,28 @@ def test_an_interrupted_step_the_queue_carries_on_is_not_on_the_banner(services,
     store.save()
     w._queue_event(it.id, {"kind": "step-start", "step": "cadence", "job": "jx"})     # the run takes it up
     qtbot.waitUntil(w.banner.isHidden, timeout=2000)
+
+
+def test_a_half_run_job_that_took_over_less_than_its_donor_has_is_not_resumed(services):
+    """CP161 (Flex 2026-12-08, VOY S01E02): a new delivery job took 9 steps over from a finished 15-step job, re-ran
+    retime and was stopped; resuming it would redo remux, QC and the encode. A new job takes over from the finished
+    one instead."""
+    from fstk.core.fsio import atomic_write_json
+
+    ws = services.workspace("S01E20")
+    ids = ["a", "b", "c"]
+
+    def job(name, statuses, carried=None):
+        plan = {"schema": "fstk-workflow-plan-v1", "episode": "DS9:S01E20", "job": name,
+                "steps": [{"id": i, "stage": "t-measure", "after": [], "params": {}} for i in ids[:len(statuses)]]}
+        atomic_write_json(ws.job_dir(name) / "plan.json", plan)
+        atomic_write_json(ws.job_dir(name) / "state.json", {"steps": {
+            i: {"status": st, **({"carried_from": carried} if carried and st == "passed" and i == "a" else {})}
+            for i, st in zip(ids, statuses, strict=False)}})
+
+    job("delivery-ds9-s01e20-20261207t172929", ["passed", "passed"])                   # finished, 2 done
+    job("delivery-ds9-s01e20-20261208t175526", ["passed", "pending", "pending"],
+        carried="delivery-ds9-s01e20-20261207t172929")                                  # took 1 over, stopped
+    new = {"job": "delivery-ds9-s01e20-20261208t190000",
+           "steps": [{"id": i, "stage": "t-measure", "after": [], "params": {}} for i in ids]}
+    assert services.resumable_job("S01E20", new) is None
