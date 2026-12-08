@@ -32,14 +32,23 @@ def make_part(prof, ep, frames, *, title, part, width=160, approved=True, tone=4
     name = f"Voyager - {ep.code} - {title} - LD.mkv"
     ff("-f", "lavfi", "-i", f"testsrc2=size={width}x120:rate=24000/1001", "-f", "lavfi",
        "-i", f"sine=frequency={tone}:sample_rate=48000", "-f", "lavfi", "-i", "sine=frequency=220:sample_rate=48000",
-       "-i", str(work / "s.srt"), "-map", "0:v", "-map", "1:a", "-map", "2:a", "-map", "3:s",
+       "-i", str(work / "s.srt"), "-map", "0:v", "-map", "1:a", "-map", "2:a", "-map", "1:a", "-map", "3:s",
        *(["-vf", f"setsar=sar={sar}:max=65535"] if sar else []), "-frames:v", str(frames), "-t", f"{dur:.6f}", "-c:v", "libx265", "-x265-params", x265,
        "-pix_fmt", "yuv420p", "-c:a", "flac", "-metadata:s:a:0", "title=LD 2.0", "-disposition:a:0", "default",
-       "-disposition:a:1", "0", "-disposition:s:0", "0", "-disposition:v:0", "default", "-ac:a:0", "2", "-ac:a:1", "6", "-c:s", "srt", str(out / name))
+       "-disposition:a:1", "0", "-disposition:s:0", "0", "-disposition:v:0", "default", "-ac:a:0", "2", "-ac:a:1", "6",
+       "-c:a:2", "aac", "-b:a:2", "128k", "-ac:a:2", "2", "-metadata:s:a:2", "title=LD 2.0 compatibility",
+       "-disposition:a:2", "0", "-c:s", "srt", str(out / name))
     m = Manifest.new(ep, title=title)
     m.set("video.frames", frames, by="t")
     m.set("video.duration_s", dur, by="t")
     m.set_artifact("padfixed", root="out", name=name)
+    m.set("deliverable.audio_layout", [   # as remux records it: the compatibility track is made from the LD audio
+        {"role": "ld", "codec": "flac", "codec_name": "flac", "channels": 2, "bitrate_kbps": 0, "title": "LD 2.0",
+         "default": True},
+        {"role": "51", "codec": "flac", "codec_name": "flac", "channels": 6, "bitrate_kbps": 0, "title": "DVD 5.1",
+         "default": False},
+        {"role": "compat", "codec": "aac", "codec_name": "aac", "channels": 2, "bitrate_kbps": 128,
+         "title": "LD 2.0 compatibility", "default": False}], by="t")
     if approved:
         m.set("qc.video_md5", "x" * 32, by="op")
         m.set("qc.delivered_bytes", (out / name).stat().st_size, by="op")
@@ -75,11 +84,13 @@ def test_the_two_approved_parts_are_joined_with_a_chapter_each(prof):
     assert float(info["chapters"][1]["start_time"]) == pytest.approx(60 / FPS, abs=0.01)
     assert info["format"]["tags"]["title"] == "Caretaker"
     streams = f.probe(joined).streams
-    assert [s.raw["disposition"]["default"] for s in streams] == [1, 1, 0, 0]       # Flex 2026-12-08: video lost it
+    assert [s.raw["disposition"]["default"] for s in streams] == [1, 1, 0, 0, 0]    # Flex 2026-12-08: video lost it
+    assert streams[3].raw["tags"]["title"] == "LD 2.0 compatibility" and streams[3].codec_name == "aac"
     assert streams[1].raw["tags"]["title"] == "LD 2.0"                     # the LD track stays first and default
     report = json.loads((prof.root("reports", P2) / "pair-join.json").read_text())
     assert report["status"] == "PASS" and {c["name"] for c in report["checks"]} >= {
-        "stream layout", "video frames", "duration", "chapters", "subtitles", "picture timing", "full decode"}
+        "stream layout", "video frames", "duration", "chapters", "subtitles", "picture timing", "sound timing",
+        "full decode"}
     assert all(c["ok"] for c in report["checks"]), report["checks"]
     assert EpisodeWorkspace(prof, P2).store.load().artifact("pair_joined")["name"] == joined.name
 

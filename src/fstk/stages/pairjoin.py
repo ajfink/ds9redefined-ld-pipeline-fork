@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import itertools
 import os
+from fractions import Fraction
 from pathlib import Path
 
 from fstk.core.errors import ArtifactError, FstkError, GateError
@@ -119,6 +120,40 @@ def signature_mismatches(a: list[dict], b: list[dict]) -> list[str]:
     return issues
 
 
+def join_stream_args(streams: list[dict], audio: list[dict]) -> list[str]:
+    """Maps, codecs, titles, languages and default flags for the joined file, in Part I's stream order.
+
+    Video, lossless audio and subtitles are copied; a primed track is encoded again from its lossless source
+    (``join_audio_plan``). The concat demuxer keeps no default flags and a re-made track would carry its source's
+    title, so every stream's title, language and flag is set from Part I explicitly."""
+    from fstk.config.output import AUDIO_CODECS, AudioTrack
+
+    maps, codecs, meta = [], ["-c", "copy"], []
+    a = 0
+    for n, st in enumerate(streams):
+        kind = st.get("codec_type")
+        tags = st.get("tags") or {}
+        if kind == "video":
+            maps += ["-map", f"0:{n}"]
+        elif kind == "audio":
+            plan = audio[a]
+            if plan["how"] == "encode":
+                track = AudioTrack(plan["role"], AUDIO_CODECS[plan["codec"]], plan["channels"], plan["bitrate_kbps"],
+                                   plan["title"], plan["default"])
+                maps += ["-map", f"0:a:{plan['source_index']}"]
+                codecs += [*track.args(a), f"-ac:a:{a}", str(plan["channels"])]
+            else:
+                maps += ["-map", f"0:{n}"]
+            a += 1
+        else:
+            maps += ["-map", f"0:{n}"]
+        for key in ("title", "language"):
+            if tags.get(key):
+                meta += [f"-metadata:s:{n}", f"{key}={tags[key]}"]
+        meta += [f"-disposition:{n}", "default" if (st.get("disposition") or {}).get("default") else "0"]
+    return [*maps, *codecs, *meta]
+
+
 def chapters_metadata(title: str, parts: list[tuple[str, float]]) -> str:
     """An FFMETADATA1 document: the story's title and a chapter at the start of each part (ms timebase)."""
     def esc(text: str) -> str:
@@ -133,9 +168,44 @@ def chapters_metadata(title: str, parts: list[tuple[str, float]]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def concat_list(paths: list[Path]) -> str:
-    """The concat demuxer's list (single quotes escaped as the demuxer expects)."""
-    return "ffconcat version 1.0\n" + "".join("file '" + str(p).replace("'", "'\\''") + "'\n" for p in paths)
+def concat_list(paths: list[Path], lengths: list[float] | None = None) -> str:
+    """The concat demuxer's list (single quotes escaped as the demuxer expects).
+
+    Every part starts at its own zero (``inpoint 0``) and each part but the last is as long as its pictures
+    (``duration``). Left to itself the demuxer starts a part at its earliest packet and makes it as long as its
+    longest stream; an AAC track's priming starts 21 ms before zero, so the whole join moved 21 ms and Part II
+    another 21 ms (Flex 2026-12-08: "every picture within 21.0 ms of its part's time")."""
+    lines = ["ffconcat version 1.0"]
+    for n, p in enumerate(paths):
+        lines += ["file '" + str(p).replace("'", "'\\''") + "'", "inpoint 0"]
+        if lengths is not None and n < len(paths) - 1:
+            lines.append(f"duration {lengths[n]!r}")
+    return "\n".join(lines) + "\n"
+
+
+#: delivered codecs whose encoder primes the stream (it starts before zero): such a track is not stream copied
+#: across the join (the second part's priming would overlap the first part's end) but made again for the whole
+#: joined programme from the lossless track it was made from, with the same settings
+PRIMED_CODECS = {"aac", "mp3", "opus", "vorbis"}
+
+
+def join_audio_plan(layout: list[dict]) -> list[dict]:
+    """Per delivered audio track (``deliverable.audio_layout``): copied from the join, or encoded again from the
+    joined lossless track of the role it was made from (the compatibility track is made from the LD audio)."""
+    sources = {"compat": "ld"}
+    roles = [t.get("role") for t in layout]
+    out = []
+    for t in layout:
+        if str(t.get("codec_name") or t.get("codec")) not in PRIMED_CODECS:
+            out.append({**t, "how": "copy"})
+            continue
+        src_role = sources.get(t.get("role"), t.get("role"))
+        src = next((i for i, (r, u) in enumerate(zip(roles, layout, strict=True))
+                    if r == src_role and str(u.get("codec_name") or u.get("codec")) not in PRIMED_CODECS), None)
+        if src is None:
+            raise GateError(f"{t.get('title')}: no lossless track to make it again from for the joined file")
+        out.append({**t, "how": "encode", "source_index": src})
+    return out
 
 
 def count_srt_cues(ff, path: Path) -> int | None:
@@ -195,6 +265,19 @@ class PairJoin(Stage):
 
         p1, s1 = approved_file(m1, first)
         p2, s2 = approved_file(m, second)
+
+        def layout_of(man, ep) -> list[dict]:
+            lay = man.get("deliverable.audio_layout")
+            if not isinstance(lay, list) or not lay:
+                raise GateError(f"{ep} has no recorded audio layout (deliverable.audio_layout): remux it again")
+            return [{k: t.get(k) for k in ("role", "codec", "codec_name", "channels", "bitrate_kbps", "title",
+                                           "default")} for t in lay]
+
+        layout = layout_of(m1, first)
+        if layout != layout_of(m, second):
+            raise GateError("the two parts were delivered with different audio tracks (Settings → Output); make "
+                            "them alike before joining")
+        audio = join_audio_plan(layout)
         stem = joined_stem(first, second, title)
         out_dir = ctx.root("out")
         out, version = out_dir / f"{stem}.mkv", 1
@@ -212,7 +295,7 @@ class PairJoin(Stage):
                               "frames": [int(m1.require("video.frames")), int(m.require("video.frames"))],
                               "durations": [float(m1.require("video.duration_s")),
                                             float(m.require("video.duration_s"))],
-                              "parts": [str(first), str(second)]})
+                              "parts": [str(first), str(second)], "audio": audio})
 
     def run(self, ctx, plan):
         d = plan.data
@@ -240,22 +323,26 @@ class PairJoin(Stage):
         work = ctx.root("reports") / "pair-join"
         work.mkdir(parents=True, exist_ok=True)
         listing, meta = work / "parts.ffconcat", work / "chapters.txt"
-        atomic_write_bytes(listing, concat_list([p1, p2]).encode("utf-8"))
+        num, den = (int(x) for x in str(sig[0][0].get("r_frame_rate") or "0/1").split("/"))
+        if sig[0][0].get("type") != "video" or not num:
+            raise ArtifactError(f"{p1.name}: the first stream is not video with a frame rate")
+        part1_len = d["frames"][0] * den / num                 # exactly as long as its pictures
+        atomic_write_bytes(listing, concat_list([p1, p2], [part1_len]).encode("utf-8"))
         durs = [float((pr.get("format") or {}).get("duration") or 0) for pr in probes]
-        atomic_write_bytes(meta, chapters_metadata(d["title"], [("Part I", durs[0]), ("Part II", durs[1])])
+        lengths = [f * den / num for f in d["frames"]]       # chapters at the pictures, not a primed track's start
+        atomic_write_bytes(meta, chapters_metadata(d["title"], [("Part I", lengths[0]), ("Part II", lengths[1])])
                            .encode("utf-8"))
         tmp.parent.mkdir(parents=True, exist_ok=True)
         tmp.unlink(missing_ok=True)
         ctx.check_cancel()
-        ctx.report(0.05, "joining (stream copy)")
-        # the concat demuxer does not keep the tracks' default flags (Flex 2026-12-08: the joined file lost the
-        # video's), so each track gets Part I's, explicitly
-        flags = []
-        for n, st in enumerate(probes[0].get("streams") or []):
-            flags += [f"-disposition:{n}", "default" if (st.get("disposition") or {}).get("default") else "0"]
-        res = ff.run(["-y", "-loglevel", "warning", "-f", "concat", "-safe", "0", "-i", str(listing),
-                      "-i", str(meta), "-map", "0", "-map_metadata", "1", "-map_chapters", "1", "-c", "copy",
-                      *flags, "-max_interleave_delta", "0", str(tmp)], name="pair-join", cancel=ctx.cancel)
+        ctx.report(0.05, "joining (stream copy; " + ", ".join(t["title"] for t in d["audio"] if t["how"] == "encode")
+                   + " made again)" if any(t["how"] == "encode" for t in d["audio"]) else "joining (stream copy)")
+        # -copyts: the parts' own times go through unchanged (an AAC track starts 21 ms before zero, as in the
+        # parts); without it ffmpeg moves the whole file so nothing is below zero (Flex 2026-12-08: +21 ms)
+        res = ff.run(["-y", "-loglevel", "warning", "-copyts", "-f", "concat", "-safe", "0", "-i", str(listing),
+                      "-i", str(meta), *join_stream_args(probes[0].get("streams") or [], d["audio"]),
+                      "-map_metadata", "1", "-map_chapters", "1", "-max_interleave_delta", "0", str(tmp)],
+                     name="pair-join", cancel=ctx.cancel)
         if not tmp.is_file() or tmp.stat().st_size == 0:
             raise ArtifactError(f"the join produced no file ({res.describe()})")
         ctx.check_cancel()
@@ -345,7 +432,8 @@ class PairJoin(Stage):
         checks.append({"name": "duration", "ok": ok,
                        "detail": f"{total:.3f} s; the parts {durs[0]:.3f} + {durs[1]:.3f} s"})
         chapters = info.get("chapters") or []
-        ok = len(chapters) == 2 and abs(float(chapters[1].get("start_time", -1)) - durs[0]) < 0.01
+        part1_len = d["frames"][0] / float(Fraction(str(probes[0]["streams"][0].get("r_frame_rate") or "0/1")))
+        ok = len(chapters) == 2 and abs(float(chapters[1].get("start_time", -1)) - part1_len) < 0.01
         checks.append({"name": "chapters", "ok": ok,
                        "detail": f"{len(chapters)} chapter(s): " + ", ".join(
                            f"{(c.get('tags') or {}).get('title', '?')} at {float(c.get('start_time', 0)):.3f} s"
@@ -356,7 +444,10 @@ class PairJoin(Stage):
             ok = cues == sum(c or 0 for c in parts_cues)
             checks.append({"name": "subtitles", "ok": ok,
                            "detail": f"{cues} cues; the parts {parts_cues[0]} + {parts_cues[1]}"})
-        checks.append(self._timing_check(ff, [Path(d["first"]), Path(d["second"])], joined, durs[0]))
+        parts = [Path(d["first"]), Path(d["second"])]
+        checks.append(self._timing_check(ff, parts, joined, part1_len))
+        if d["audio"] and d["audio"][0]["how"] == "copy":
+            checks.append(self._timing_check(ff, parts, joined, part1_len, stream="a:0", name="sound timing"))
         from fstk.tools.progress_lines import LineProgress
 
         ctx.report(0.25, "decoding the joined file")
@@ -378,24 +469,25 @@ class PairJoin(Stage):
         return checks
 
     @staticmethod
-    def _timing_check(ff, parts: list[Path], joined: Path, offset_s: float) -> dict:
+    def _timing_check(ff, parts: list[Path], joined: Path, offset_s: float, *, stream: str = "v:0",
+                      name: str = "picture timing") -> dict:
         """Every picture of the joined file is shown when it was in its part (Part II's moved by Part I's length),
         to within a millisecond, with none missing, repeated or reordered."""
         def times(path: Path) -> list[float]:
-            data = ff._probe_json(["-select_streams", "v:0", "-show_entries", "packet=pts_time"], path,
-                                  what="picture times")
+            data = ff._probe_json(["-select_streams", stream, "-show_entries", "packet=pts_time"], path,
+                                  what=f"{name} times")
             return sorted(float(p["pts_time"]) for p in data.get("packets") or []
                           if str(p.get("pts_time", "N/A")) != "N/A")
 
         a, b, j = times(parts[0]), times(parts[1]), times(joined)
         want = [*a, *(t + offset_s for t in b)]
         if len(j) != len(want):
-            return {"name": "picture timing", "ok": False,
+            return {"name": name, "ok": False,
                     "detail": f"{len(j)} picture times; the parts have {len(a)} + {len(b)}"}
         worst = max((abs(x - y) for x, y in zip(j, want, strict=True)), default=0.0)
         repeats = sum(1 for x, y in itertools.pairwise(j) if y <= x)
         ok = worst <= TIMING_TOLERANCE_S and not repeats
-        return {"name": "picture timing", "ok": ok,
+        return {"name": name, "ok": ok,
                 "detail": f"every picture within {worst * 1000:.1f} ms of its part's time"
                           + ("" if not repeats else f"; {repeats} picture(s) share or go back in time")}
 

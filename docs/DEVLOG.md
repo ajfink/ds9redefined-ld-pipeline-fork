@@ -3203,3 +3203,28 @@ moving to an `-r2` name and leaving it behind.
 
 Tests: the video's default flag survives the join; every check passes on real x265 parts, including picture timing;
 the timing check fails a Part II moved 40 ms and a repeated picture.
+
+## CP165 - the join keeps every picture's time: AAC priming no longer moves it (Flex, VOY S01E02, 2026-12-08)
+
+The CP164 timing check failed the Caretaker join: "every picture within 21.0 ms of its part's time" (all other checks
+passed, default flags included). 21 ms is AAC priming: each part's compatibility track (AAC 256 kb/s) starts 1024
+samples (21.3 ms) before zero. Reproduced here: ffmpeg's concat demuxer starts each part at its earliest packet and
+makes it as long as its longest stream, and the muxer then moves the whole output so nothing is below zero. The whole
+file came out 21 ms late and Part II another 21 ms (sync within each part unchanged; every track moved together).
+Part II's priming packets also overlapped the end of Part I's AAC track.
+
+**Changes**
+- The concat list gives each part `inpoint 0` and Part I a `duration` of exactly its pictures (frames x 1001/24000),
+  and ffmpeg runs with `-copyts`, so the parts' own times go through unchanged.
+- A primed track (AAC, MP3, Opus, Vorbis) is not stream copied across the join: it is made again for the whole joined
+  programme from the lossless track it was made from (`deliverable.audio_layout`: compatibility ← LD audio), with the
+  same codec, bitrate and channels. The parts must have been delivered with the same audio layout.
+- Every stream's title, language and default flag are set from Part I explicitly (a re-made track would otherwise
+  carry its source's title); Part II's chapter starts at Part I's picture length, not its container length.
+- A new **sound timing** check does for the LD audio what picture timing does for the video.
+
+The 11797 "non monotonically increasing dts to muxer" lines are confirmed harmless: a single, unjoined x265 part
+gives them too when decoded to ffmpeg's null output (17 and 87 for the two test parts here). They stay notes.
+
+Tests: real parts with an AAC compatibility track join with every picture and LD sample within 1.5 ms, the AAC
+track re-made with Part I's title, Part II's chapter at Part I's picture length.
