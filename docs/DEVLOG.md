@@ -3228,3 +3228,26 @@ gives them too when decoded to ffmpeg's null output (17 and 87 for the two test 
 
 Tests: real parts with an AAC compatibility track join with every picture and LD sample within 1.5 ms, the AAC
 track re-made with Part I's title, Part II's chapter at Part I's picture length.
+
+## CP166 - from the Mac bundle: the lossless intermediate is counted by packets; an unlistable share no longer crashes the episode list (Mac, DS9 S02E16, 2026-12-08)
+
+The Mac's CP165 bundle: S02E16 intake (5 steps) and delivery (15) done, no tool failures. The delete-the-captures
+prompt was offered (00:04, again after the 14:23 restart: CP158 works on the Mac). Two things to fix:
+
+1. **video-quality: a 21-minute single-thread frame count.** `ffprobe -count_frames` decoded the joined lossless
+   intermediate (FFV1) on one thread for 1283 s (13:57-14:18) of the step's 131 min. FFV1 here is all key frames
+   (`-g 1`), one packet per picture, so `tools.lossless.frame_count` counts packets (container only) and decodes
+   only when that does not give the expected number; used for the joined intermediate and for resume trims. The
+   same fix as CP147 for the stack master and the encode.
+2. **A crash opening the episode list (12-07 10:00, CP155).** `SharedTree.peers()` listed `FSTK Shared/devices` on
+   the SMB share while the app was updating and got `OSError: [Errno 22] Invalid argument`; the exception reached
+   the window. `peers()` and `all_presence()` now log the listing failure and treat it as no other machines this
+   time.
+
+Notes, no change: stretch-preview's 144 min include ~70 min paused by the owner (10:25-11:03, 11:15-11:47); the
+progress estimates already leave paused time out. `orc-cli --version` exits 1 ("Unknown option") on the Mac's Orc,
+so EFM provenance records the version as unknown and identifies Orc by its SHA-256, as designed. The start-up drive
+check warns that the Mac's downloads folder (home, 217 GiB free) is smaller than one episode's 460 GiB.
+
+Tests: the intermediate is counted by packets and decoded only on a mismatch (a short file stays short); a shared
+folder that cannot be listed gives no peers and no presence instead of an exception.

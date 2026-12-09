@@ -89,6 +89,20 @@ def segments(folder: Path) -> list[tuple[int, Path]]:
     return sorted(out)
 
 
+def frame_count(ff, path: Path, *, expected: int | None = None) -> int:
+    """Pictures in an FFV1 segment or intermediate. Every FFV1 frame is its own packet (``-g 1``), so the packets are
+    counted, which reads the container only; a count that does not match ``expected`` is confirmed by decoding.
+    The Mac's 2026-12-08 bundle: ``ffprobe -count_frames`` decoded the joined intermediate on one thread for 21 min
+    (CP166, as CP147 did for the stack master and the encode)."""
+    try:
+        packets = ff.count_packets(path)
+    except Exception:
+        packets = None
+    if packets is not None and (expected is None or packets == expected):
+        return packets
+    return ff.count_frames(path)
+
+
 def prepare_resume(ff, folder: Path, resume_at: int) -> bool:
     """Make the segments cover exactly frames 0 … ``resume_at``-1 (trim the last one by stream copy). False when
     they cannot (a gap, or a segment shorter than needed): the caller then gives up the intermediate."""
@@ -101,7 +115,7 @@ def prepare_resume(ff, folder: Path, resume_at: int) -> bool:
             return False
         need = resume_at - start
         try:
-            have = ff.count_frames(path)
+            have = frame_count(ff, path)
         except Exception:
             return False
         nxt = [s for s, _ in segments(folder) if start < s < resume_at]
@@ -112,7 +126,7 @@ def prepare_resume(ff, folder: Path, resume_at: int) -> bool:
             trimmed = path.with_name(path.stem + ".trim.mkv")
             res = ff.run(["-y", "-v", "error", "-i", str(path), "-map", "0:v:0", "-c", "copy", "-frames:v", str(want),
                           str(trimmed)], name="lossless-trim")
-            if res.returncode != 0 or ff.count_frames(trimmed) != want:
+            if res.returncode != 0 or frame_count(ff, trimmed, expected=want) != want:
                 trimmed.unlink(missing_ok=True)
                 return False
             trimmed.replace(path)
@@ -136,7 +150,7 @@ def join(ff, folder: Path, out: Path, frames: int) -> Path:
         if res.returncode != 0:
             tmp.unlink(missing_ok=True)
             raise ArtifactError(f"lossless intermediate: joining the segments failed ({res.describe()})")
-    got = ff.count_frames(tmp)
+    got = frame_count(ff, tmp, expected=frames)
     if got != frames:
         tmp.unlink(missing_ok=True)
         raise ArtifactError(f"lossless intermediate has {got} frames, the chain has {frames}")

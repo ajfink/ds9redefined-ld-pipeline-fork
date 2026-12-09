@@ -45,3 +45,31 @@ def test_the_setting_is_taken_when_intake_starts_and_kept_after(tmp_path):
     m = s.workspace("DS9:S01E20").store.load()
     assert m.get("mode.lossless_intermediate") is True          # changing the setting does not touch the episode
     assert s.record_lossless_choice("DS9:S01E20") is False      # the next intake takes the setting as it is then
+
+
+class _CountingFF:
+    """count_packets reads the container; count_frames decodes (on one thread). CP166: only confirm by decoding."""
+
+    def __init__(self, packets, frames):
+        self.packets, self.frames, self.decoded = packets, frames, 0
+
+    def count_packets(self, path, stream="v:0", *, cancel=None):
+        return self.packets
+
+    def count_frames(self, path, stream="v:0"):
+        self.decoded += 1
+        return self.frames
+
+
+def test_the_intermediate_is_counted_by_packets_and_decoded_only_on_a_mismatch():
+    """Mac 2026-12-08: ffprobe -count_frames decoded the 61k-frame FFV1 intermediate on one thread for 21 min."""
+    from pathlib import Path
+
+    from fstk.tools.lossless import frame_count
+
+    ff = _CountingFF(packets=61612, frames=61612)
+    assert frame_count(ff, Path("x.mkv"), expected=61612) == 61612 and ff.decoded == 0
+    ff = _CountingFF(packets=61611, frames=61612)              # the container says otherwise: decode decides
+    assert frame_count(ff, Path("x.mkv"), expected=61612) == 61612 and ff.decoded == 1
+    ff = _CountingFF(packets=61611, frames=61611)
+    assert frame_count(ff, Path("x.mkv"), expected=61612) == 61611                # and a short file stays short

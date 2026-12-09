@@ -600,3 +600,30 @@ def test_a_live_owners_lock_is_never_taken_over(tmp_path):
     with pytest.raises(LockHeldError), exclusive_lock(lock, break_stale=True):
         pass
     assert lock.exists()
+
+
+def test_a_shared_folder_that_cannot_be_listed_lists_no_other_machines(tmp_path, monkeypatch):
+    """Mac 2026-12-07: listing FSTK Shared/devices on SMB raised OSError [Errno 22] while the app updated, and
+    opening the episode list crashed the window."""
+    from pathlib import Path
+
+    from fstk.config.profile import SCHEMA, Profile
+    from fstk.workspace.shared import SharedTree
+
+    (tmp_path / "share").mkdir()
+    prof = Profile.from_dict({"schema": SCHEMA, "machine": "ME", "os": "linux", "data_root": str(tmp_path / "d"),
+                              "media_root": str(tmp_path / "m"), "shared_root": str(tmp_path / "share")})
+    tree = SharedTree(prof)
+    (tree.devices / "OTHER").mkdir(parents=True)
+    (tree.devices / "OTHER" / "device.json").write_text("{}")
+    assert tree.peers() == ["OTHER"]
+    real = Path.iterdir
+
+    def flaky(self):
+        if self == tree.devices:
+            raise OSError(22, "Invalid argument")
+        return real(self)
+
+    monkeypatch.setattr(Path, "iterdir", flaky)
+    assert tree.peers() == []
+    assert tree.all_presence() == {}

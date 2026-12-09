@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import logging
 import os
 import secrets
 import shutil
@@ -122,10 +123,17 @@ class SharedTree:
         return self.episode_dir(self.device, episode)
 
     def peers(self) -> list[str]:
-        if not self.devices.is_dir():
+        """The other machines in the shared folder. A folder on a network share can fail to list for a moment
+        (the Mac, 2026-12-07: ``OSError: [Errno 22] Invalid argument`` listing ``FSTK Shared/devices`` on SMB while
+        the app updated, and opening the episode list crashed the window): then none are listed this time."""
+        try:
+            if not self.devices.is_dir():
+                return []
+            return sorted(p.name for p in self.devices.iterdir()
+                          if p.is_dir() and p.name != self.device and (p / "device.json").is_file())
+        except OSError as exc:
+            logging.getLogger("fstk.shared").warning("could not list the other machines in %s: %s", self.devices, exc)
             return []
-        return sorted(p.name for p in self.devices.iterdir()
-                      if p.is_dir() and p.name != self.device and (p / "device.json").is_file())
 
     # ------------------------------------------------------------------ presence
     def presence(self, episode: EpisodeId) -> list[Presence]:
@@ -148,9 +156,12 @@ class SharedTree:
         found: dict[str, list[Presence]] = {}
         for device in [self.device, *self.peers()]:
             base = self.devices / device / "episodes"
-            if not base.is_dir():
+            try:
+                statuses = list(base.glob("*/*/status.json")) if base.is_dir() else []
+            except OSError as exc:                  # a network share that cannot be listed this moment (see peers)
+                logging.getLogger("fstk.shared").warning("could not list %s: %s", base, exc)
                 continue
-            for status in base.glob("*/*/status.json"):
+            for status in statuses:
                 try:
                     ep = EpisodeId.parse(f"{status.parent.parent.name}:{status.parent.name}")
                 except FstkError:
