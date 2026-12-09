@@ -2,6 +2,7 @@
 episode's remaining work would take there. Reading the shared folder happens off the window thread."""
 from __future__ import annotations
 
+import contextlib
 import threading
 from collections.abc import Callable
 
@@ -79,7 +80,9 @@ def load_async(loader: Callable[[], list], receiver: Callable[[object], None], p
             result = loader()
         except Exception:
             result = []
-        bridge.done.emit(result)
+        # the window closed while this read (restart, quit: "Signal source has been deleted"): nobody is waiting
+        with contextlib.suppress(RuntimeError):
+            bridge.done.emit(result)
 
     threading.Thread(target=work, name="machines-read", daemon=True).start()
 

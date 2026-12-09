@@ -3251,3 +3251,22 @@ check warns that the Mac's downloads folder (home, 217 GiB free) is smaller than
 
 Tests: the intermediate is counted by packets and decoded only on a mismatch (a short file stays short); a shared
 folder that cannot be listed gives no peers and no presence instead of an exception.
+
+## CP167 - from the Flex bundle: a quiet machines read at restart; the DVD message points at the app (Flex, 2026-12-09)
+
+The Flex's CP166 bundle: Caretaker joined (CP165); DS9 S02E23, S02E25 and S02E26 took in overnight (three intakes side
+by side, each 5 steps) and went on to delivery; S02E23 waits on its DVD alignment review. No tool failures.
+
+1. **A crash-log entry at every restart.** `machines_view.load_async`'s worker thread emitted its result after the
+   window was gone (`RuntimeError: Signal source has been deleted`, 12-07 09:09 and 12-08 14:50, both at
+   `restart-app`). Nothing was lost, but it was logged as an uncaught exception. The emit is now dropped quietly
+   when its window has closed.
+2. **S02E23's delivery was first refused with a command-line hint** ("record the DVD reference first: `fstk episode
+   dvd <episode> --find` ..."). The message now names the app's Choose DVD… first (the owner did use the dialog four
+   minutes later). Same wording for the A/V-correction plan.
+
+Notes, no change: S02E23's stack render took 3 h 07 min, of which Orc 2 h 52 min for four captures and the CP147
+frame check 13 min; S02E25's stack render waited for S02E23's (one heavy job at a time, as designed). `orc-cli
+--version` still exits 1 on the Flex's Orc too ("Unknown option"), recorded as an unknown version with Orc's SHA-256.
+
+Tests: a machines read that finishes after its window was deleted raises nothing (fails without the fix).

@@ -70,7 +70,8 @@ def delivery_plan(manifest, *, job: str | None = None) -> dict[str, Any]:
     ep = manifest.episode
     dvd = manifest.get("mode.dvd_reference_available")
     if dvd is None:
-        raise FstkError("record the DVD reference first: `fstk episode dvd <episode> --find` (or --file PATH, or --none for LD-only)")
+        raise FstkError("choose the DVD first (Choose DVD… in the app, or `fstk episode dvd <episode> --find`, --file PATH, or --none "
+            "for LD-only)")
     stack_frames = manifest.get("stack.frames")
     if not stack_frames:
         raise FstkError("run intake first: stack.frames is not measured")

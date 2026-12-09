@@ -1640,3 +1640,44 @@ def test_a_half_run_job_that_took_over_less_than_its_donor_has_is_not_resumed(se
     new = {"job": "delivery-ds9-s01e20-20261208t190000",
            "steps": [{"id": i, "stage": "t-measure", "after": [], "params": {}} for i in ids]}
     assert services.resumable_job("S01E20", new) is None
+
+
+@pytest.mark.gui
+def test_a_machines_read_that_ends_after_the_window_closed_is_dropped_quietly(qtbot):
+    """Flex 2026-12-07/08: at each restart the machines read finished after the window was gone and its emit raised
+    "Signal source has been deleted" into the crash log."""
+    import threading
+
+    import shiboken6
+    from PySide6.QtCore import QObject
+
+    from fstk.ui import machines_view
+
+    parent, go, done, errors = QObject(), threading.Event(), threading.Event(), []
+    old_hook = threading.excepthook
+    threading.excepthook = lambda args: errors.append(args.exc_value)
+    try:
+        def loader():
+            go.wait(5)
+            return ["x"]
+
+        real_thread = threading.Thread
+
+        class Tracked(real_thread):
+            def run(self):
+                try:
+                    super().run()
+                finally:
+                    done.set()
+
+        machines_view.threading.Thread = Tracked
+        try:
+            machines_view.load_async(loader, lambda r: None, parent)
+        finally:
+            machines_view.threading.Thread = real_thread
+        shiboken6.delete(parent)                   # the window goes away while the read is still running
+        go.set()
+        assert done.wait(5)
+    finally:
+        threading.excepthook = old_hook
+    assert errors == []
