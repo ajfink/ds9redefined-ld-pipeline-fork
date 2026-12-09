@@ -53,6 +53,7 @@ class ProgressPanel(QWidget):
     space_refresh = Signal()            # the Refresh icon on a step blocked by disk space was clicked
     columns_resized = Signal(dict)      # the person dragged a column edge: {column name: width}, to remember
     pack_save = Signal()                # the Save icon beside dvd-probe: save this DVD's opening pack
+    delete_captures = Signal()          # the Delete button on stack-render: delete this episode's captures
     restart_from = Signal(str)          # "Restart from here" on a step: its id
     open_step_log = Signal(str)         # right-click: the step's tool logs
     open_step_report = Signal(str)      # right-click: the step's report
@@ -135,6 +136,9 @@ class ProgressPanel(QWidget):
         self.bars: dict[str, QProgressBar] = {}
         self.save_buttons: dict[str, QToolButton] = {}
         self.restart_buttons: dict[str, QToolButton] = {}
+        self.delete_buttons: dict[str, QToolButton] = {}
+        #: (whether the captures can be deleted now, why not): set by the window for the shown episode
+        self.captures_deletable: tuple[bool, str] = (False, "")
         self.allow_restart = True                    # off while a job runs in this window
         self.pack_target: str | None = None          # where the opening pack would be written (set by the window)
         #: the episode's final output file (set by the window); the "Finished file" row after a delivery's steps
@@ -219,6 +223,7 @@ class ProgressPanel(QWidget):
         self.refresh_buttons.clear()
         self.save_buttons.clear()
         self.restart_buttons.clear()
+        self.delete_buttons.clear()
         self.table.setRowCount(0)
         self.final_row, self.final_link = None, None
         if tracker is None:
@@ -276,10 +281,14 @@ class ProgressPanel(QWidget):
             again.clicked.connect(lambda _=False, sid=step.id: self.restart_from.emit(sid))
             again.setVisible(False)
             hl.addWidget(again)
+            if step.stage == "stack-render":
+                hl.addWidget(self._delete_button(step.id))
             hl.addStretch(1)
             self.table.setCellWidget(row, 4, holder)
             self.refresh_buttons[step.id] = btn
             self.restart_buttons[step.id] = again
+        if self.delete_buttons:
+            self._fit_action_column()
         if any(step.stage == "remux" for step in tracker.steps.values()):   # a run that makes the final file
             self._add_final_row()
         self.update_final_file()
@@ -428,6 +437,52 @@ class ProgressPanel(QWidget):
                 f"Saves to:\n{where}" + ("\n(replaces the pack already there; you are asked first)"
                                           if self.pack_exists else ""))
 
+    # ------------------------------------------------------------------ deleting the captures (stack-render)
+    DELETE_TIP = ("<qt><b>Delete the captures</b><br><br>The downloaded LaserDisc captures (TBC, JSON, EFM) are only "
+                  "read until the stack master is made and the EFM audio is chosen. Once they are, this deletes them "
+                  "to make room; they can be downloaded again from the Archive.<br><br>You are asked to confirm "
+                  "first. Only the files the inventory names are deleted.</qt>")
+
+    def _delete_button(self, step_id: str) -> QToolButton:
+        """Always shown on the stack-render row; usable only while deleting the captures is on offer (owner,
+        2026-12-09: a persistent button beside the step, greyed out except when the deletion is due)."""
+        btn = QToolButton()
+        btn.setText("Delete")
+        btn.setAccessibleName("Delete the captures")
+        btn.clicked.connect(self.delete_captures.emit)
+        self.delete_buttons[step_id] = btn
+        self._apply_deletable(btn, passed=False)
+        return btn
+
+    def set_captures_deletable(self, ok: bool, why: str = "") -> None:
+        """The window says whether the shown episode's captures can be deleted now, and if not, why."""
+        self.captures_deletable = (bool(ok), why)
+        for sid, btn in self.delete_buttons.items():
+            step = self.tracker.steps.get(sid) if self.tracker else None
+            self._apply_deletable(btn, passed=step is not None and step.status == "passed")
+
+    def _apply_deletable(self, btn: QToolButton, *, passed: bool) -> None:
+        ok, why = self.captures_deletable
+        btn.setEnabled(ok and passed)
+        if ok and passed:
+            btn.setToolTip(self.DELETE_TIP)
+        else:
+            reason = why or "nothing to delete" if passed else "the stack render has not passed yet"
+            btn.setToolTip(f"<qt><b>Delete the captures</b> (not now: {reason})<br><br>Usable once the stack master "
+                           "is made and nothing still to do reads the captures.</qt>")
+
+    def _fit_action_column(self) -> None:
+        """Make the narrow icon column wide enough for the Delete button (and the restart icon beside it)."""
+        btn = next(iter(self.delete_buttons.values()))
+        need = btn.sizeHint().width() + 30
+        col = self.COLUMNS.index("")
+        if self.table.columnWidth(col) < need:
+            was, self._restoring = self._restoring, True        # not the person's resize: do not remember it
+            try:
+                self.table.setColumnWidth(col, need)
+            finally:
+                self._restoring = was
+
     def _add_save_button(self, row: int, step_id: str) -> None:
         btn = QToolButton()
         btn.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_DialogSaveButton))
@@ -512,6 +567,8 @@ class ProgressPanel(QWidget):
         self.table.setItem(row, 3, when)
         self.refresh_buttons[step.id].setVisible(is_space_block(step.status, step.detail))
         self.restart_buttons[step.id].setVisible(self.can_restart(step.id, shown))
+        if step.id in self.delete_buttons:
+            self._apply_deletable(self.delete_buttons[step.id], passed=step.status == "passed")
         if step.id in self.save_buttons:               # the DVD has been probed: its opening can be packed
             self.save_buttons[step.id].setVisible(step.status == "passed" and self.pack_target is not None)
         msg = self.message_of(step)

@@ -398,6 +398,7 @@ class MainWindow(QMainWindow):
         self.progress_panel.reveal_file.connect(lambda p: self.reveal_file(Path(p)))
         self.progress_panel.space_refresh.connect(self.recheck_space)
         self.progress_panel.pack_save.connect(self.save_opening_pack)
+        self.progress_panel.delete_captures.connect(self.ask_release_captures)
         self.progress_panel.restart_from.connect(self.restart_step)
         self.progress_panel.open_step_log.connect(self.open_step_log)
         self.progress_panel.open_step_report.connect(self.open_step_report)
@@ -921,6 +922,7 @@ class MainWindow(QMainWindow):
             self._label_episode(current, episode)
         self._needs_you(episode)
         self.release_action.setEnabled(not frozen)
+        self._update_delete_button(episode, frozen=bool(frozen))
         self.join_action.setVisible(self.services.is_second_part(episode))
         self.join_action.setEnabled(not frozen)
 
@@ -1814,6 +1816,23 @@ class MainWindow(QMainWindow):
         self._log_cleanup(self.services.clean_leftovers(episode, actor=self.actor))
 
     # ---------------------------------------------------------------- captures after the stack
+    def _update_delete_button(self, episode: str | None = None, *, frozen: bool = False,
+                              passed: tuple[str, str] | None = None) -> None:
+        """The Delete button on the stack-render row: usable only while the shown episode's captures can be
+        deleted (the stack master made, the EFM audio chosen, nothing reading them, captures here)."""
+        episode = episode or self.episode
+        if not episode or episode != self.episode:
+            return
+        if frozen:
+            self.progress_panel.set_captures_deletable(False, "this episode is being worked on elsewhere")
+            return
+        try:
+            plan = self.services.capture_release(episode, passed)
+        except (FstkError, OSError, ValueError) as exc:
+            self.progress_panel.set_captures_deletable(False, str(exc))
+            return
+        self.progress_panel.set_captures_deletable(plan.ready, plan.why_not or "there are none on this machine")
+
     def _capture_prompt(self, episode: str, passed: tuple[str, str] | None = None):
         """(text, tone, actions) of the "Delete / Don't delete yet" prompt when it applies now, else None."""
         try:
@@ -3224,6 +3243,9 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(0, lambda e=ep, d=done: self.offer_release_captures(e, d))
         if kind == "step-passed" and ep:
             self.confirm_handoff(ep, str(event.get("step") or ""))
+        if kind in ("step-start", "step-passed") and ep and ep == self.episode:
+            done = (str(event.get("job") or ""), str(event.get("step") or "")) if kind == "step-passed" else None
+            QTimer.singleShot(0, lambda e=ep, d=done: self._update_delete_button(e, passed=d))
         if kind == "step-start" and ep and ep == self.episode and self.banner.kind == "needs" and not self.banner.isHidden():
             # a standing message from before the run took this step up (an "interrupted" step it now runs) is
             # looked at again, so it does not outlive what it was about (CP157)

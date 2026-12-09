@@ -209,3 +209,42 @@ def test_an_unanswered_prompt_stands_until_answered(tmp_path, qtbot, monkeypatch
     w.banner.setVisible(False)
     w._needs_you(EP.canonical)                                 # answered: not asked again
     assert w.banner.isHidden()
+
+
+@pytest.mark.gui
+def test_the_stack_render_row_has_a_delete_button_usable_only_when_deletion_is_due(tmp_path, qtbot, monkeypatch):
+    """Owner 2026-12-09: a persistent Delete button on the Stack render row, greyed out except when deleting the
+    captures is on offer after a stack render that passed."""
+    from fstk.ui.app import MainWindow
+    from fstk.workflow.progress import ProgressTracker
+
+    prof, ws, folder = _episode(tmp_path)
+    w = MainWindow(Services(prof), actor="op")
+    qtbot.addWidget(w)
+    monkeypatch.setattr(type(w), "episode", property(lambda self: EP.canonical))
+    plan = {"job": "j", "episode": EP.canonical, "steps": [
+        {"id": "stack-render", "stage": "stack-render", "after": []},
+        {"id": "cadence", "stage": "cadence-evidence", "after": ["stack-render"]}]}
+    t = ProgressTracker(plan)
+    w.progress_panel.set_tracker(t)
+    btn = w.progress_panel.delete_buttons["stack-render"]
+    assert "cadence" not in w.progress_panel.delete_buttons                  # only on the stack-render row
+    assert btn.text() == "Delete" and not btn.isEnabled()                   # there, greyed out, before the render
+    w._update_delete_button(EP.canonical)
+    assert not btn.isEnabled() and "has not passed yet" in btn.toolTip()     # ready, but this run has not rendered
+    t.on_event({"kind": "step-start", "step": "stack-render"})
+    t.on_event({"kind": "step-passed", "step": "stack-render"})
+    w.progress_panel.refresh()
+    assert btn.isEnabled()                                                   # passed and on offer: usable
+    asked = []
+    monkeypatch.setattr(w, "ask_release_captures", lambda: asked.append(1))
+    w.progress_panel.delete_captures.disconnect()
+    w.progress_panel.delete_captures.connect(w.ask_release_captures)
+    btn.click()
+    assert asked == [1]                                                      # asks to confirm, as the menu does
+    w._update_delete_button(EP.canonical, frozen=True)
+    assert not btn.isEnabled() and "worked on elsewhere" in btn.toolTip()
+    for p in folder.iterdir():
+        p.unlink()
+    w._update_delete_button(EP.canonical)
+    assert not btn.isEnabled() and "no captures" in btn.toolTip()            # deleted: nothing left to delete

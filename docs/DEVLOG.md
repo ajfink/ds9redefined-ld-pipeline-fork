@@ -3270,3 +3270,23 @@ frame check 13 min; S02E25's stack render waited for S02E23's (one heavy job at 
 --version` still exits 1 on the Flex's Orc too ("Unknown option"), recorded as an unknown version with Orc's SHA-256.
 
 Tests: a machines read that finishes after its window was deleted raises nothing (fails without the fix).
+
+## CP168 - a Delete button on the Stack render row (owner request, 2026-12-09)
+
+Owner: "a persistent Delete button on the Stack render step in the table; grayed out in all situations EXCEPT when
+deletion is on deck following a successful stack render."
+
+- `ProgressPanel`: every Stack render row has a **Delete** button in the icon column (beside Restart from here),
+  always shown. It is usable only when the row's step has passed and the window says the captures can be deleted
+  now (`set_captures_deletable`); otherwise it is greyed out and its tooltip says why ("the stack render has not
+  passed yet", "they are still needed: the EFM audio is not decoded and chosen yet", "there are no captures of this
+  episode on this machine", "this episode is being worked on elsewhere", …). The icon column widens to fit it
+  without being remembered as the person's width.
+- `MainWindow._update_delete_button` asks `Services.capture_release` (the same check as the banner prompt and
+  Episode › Delete the captures…), when an episode is shown and on each queue step start/pass of the shown episode
+  (with the just-passed step, CP153's race). Clicking it is Episode › Delete the captures…: the confirmation
+  listing the files and size, then the deletion and its record.
+- "Don't delete yet" leaves the button usable: it only stops the prompt.
+
+Tests: only the Stack render row has it; greyed before the step passes, usable once it has and deletion is on offer,
+greyed for a frozen episode and once the captures are gone; clicking asks to confirm.
