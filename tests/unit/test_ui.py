@@ -1681,3 +1681,47 @@ def test_a_machines_read_that_ends_after_the_window_closed_is_dropped_quietly(qt
     finally:
         threading.excepthook = old_hook
     assert errors == []
+
+
+@pytest.mark.gui
+def test_a_doorbell_makes_the_window_read_the_shared_folder_at_once(services, qtbot, monkeypatch):
+    """Owner 2026-12-09: the hand-off prompt waited for the 60 s beat. A changed doorbell reads the share now; the
+    first look only learns where things stand."""
+    from fstk.ui.app import MainWindow
+
+    w = MainWindow(services, actor="op")
+    qtbot.addWidget(w)
+    read = []
+    monkeypatch.setattr(w, "check_peers", lambda: read.append(1))
+    w._bells = None
+    w._bells_heard({"Legion": 111})
+    assert read == []                                   # first look: nothing announced
+    w._bells_heard({"Legion": 111})
+    assert read == []                                   # unchanged
+    w._bells_heard({"Legion": 222})
+    assert read == [1]                                  # rang: read the shared folder now
+    w._bells_heard({"Legion": 222, "Mac": 0})
+    assert read == [1]                                  # a new machine that never rang is not a ring
+
+
+@pytest.mark.gui
+def test_a_step_start_does_not_take_down_a_banner_put_up_after_it(services, qtbot, monkeypatch):
+    """CP169: the step-start look at a standing banner (CP157) ran after the step had gone into review and could
+    take down the "Waiting for you" banner; it now leaves a banner that changed since the step started."""
+    from fstk.ui.app import MainWindow
+
+    w = MainWindow(services, actor="op")
+    qtbot.addWidget(w)
+    w.show()
+    monkeypatch.setattr(type(w), "episode", property(lambda self: "DS9:S01E20"))
+    looked = []
+    monkeypatch.setattr(w, "_needs_you", lambda ep: looked.append(ep))
+    it = w.queue_runner.store.add("DS9:S01E20", "delivery")
+    w.set_banner("old standing message", "warn", kind="needs")
+    w._queue_event(it.id, {"kind": "step-start", "step": "cadence", "job": "j"})
+    w.set_banner("S01E20: Waiting for you", "info", kind="needs")       # the step went straight into review
+    qtbot.wait(50)
+    assert looked == []
+    w._queue_event(it.id, {"kind": "step-start", "step": "dvd-alignment", "job": "j"})
+    qtbot.wait(50)
+    assert looked == ["DS9:S01E20"]                                    # unchanged since: looked at again

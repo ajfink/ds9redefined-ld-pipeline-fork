@@ -199,6 +199,33 @@ class SharedTree:
                             "blocked": blocked})
         return out
 
+    # ------------------------------------------------------------------ doorbell (owner 2026-12-09)
+    # A hand-off used to reach its target only at the target's next 60 s status beat (0-60 s, often 20 s or more).
+    # The sender now also rings: it rewrites a tiny ``doorbell-<target>.json`` in its OWN folder (machines write only
+    # their own folders), and every app looks at the doorbells addressed to it every couple of seconds - one small
+    # stat per other machine - and reads the shared folder at once when one changes.
+    def _doorbell(self, sender: str, target: str) -> Path:
+        return self.devices / sender / f"doorbell-{target}.json"
+
+    def ring(self, target: str, *, why: str, episode: EpisodeId | None = None) -> None:
+        """Tell ``target`` to look at the shared folder now. Best effort: the 60 s beat still finds everything."""
+        if not target or target == self.device:
+            return
+        with contextlib.suppress(OSError, ValueError):
+            atomic_write_json(self._doorbell(self.device, target), {
+                "schema": "fstk-doorbell-v1", "from": self.device, "to": target, "why": why,
+                "episode": episode.canonical if episode else None, "utc": utc_now_iso()})
+
+    def doorbells(self) -> dict[str, int]:
+        """{other machine: when it last rang this one (ns), 0 if never}. Cheap: one stat per machine."""
+        out: dict[str, int] = {}
+        for peer in self.peers():
+            try:
+                out[peer] = self._doorbell(peer, self.device).stat().st_mtime_ns
+            except OSError:
+                out[peer] = 0
+        return out
+
     def _declined_path(self, episode: EpisodeId) -> Path:
         return self._own(episode) / "handoff-declined.json"
 
@@ -210,6 +237,7 @@ class SharedTree:
             "schema": "fstk-handoff-declined-v1", "episode": episode.canonical, "from": source,
             "handoff_utc": handoff.get("utc"), "snapshot": handoff.get("snapshot"), "by": actor, "why": why,
             "utc": utc_now_iso()})
+        self.ring(source, why="handoff-declined", episode=episode)
 
     def declined(self, episode: EpisodeId, source: str, handoff: dict, *, by: str | None = None) -> dict | None:
         """The decline of this very hand-off by ``by`` (default: this machine), if any."""
@@ -291,6 +319,7 @@ class SharedTree:
                "machine": self.profile.machine, "running": step, "media": media, "by": actor, "utc": utc_now_iso()}
         self._own(episode).mkdir(parents=True, exist_ok=True)
         atomic_write_json(mine, doc)
+        self.ring(str(source), why="handoff-complete", episode=episode)
         return doc, ""
 
     def received(self, episode: EpisodeId, handoff: dict) -> dict | None:
@@ -557,6 +586,7 @@ class SharedTree:
         atomic_write_json(marker, {"schema": "fstk-handoff-v1", "from": self.device, **handoff}, exclusive=True)
         atomic_write_json(self._own(episode) / "status.json", {**status, "state": "handed-off",
                                                                "updated_utc": utc_now_iso(), "handoff": handoff})
+        self.ring(to, why="handoff", episode=episode)
         return handoff
 
     def adopted_by(self, episode: EpisodeId) -> list[str]:
@@ -685,6 +715,8 @@ class SharedTree:
                   "note": "job state does not travel; plan the remaining stages on this device"}
         atomic_write_json(state / ADOPTED_MARKER, report, exclusive=True)
         self.publish(episode, state="active")
+        if not fork:
+            self.ring(source, why="handoff-taken", episode=episode)
         return report
 
     def _verified_snapshot(self, snap: Path) -> dict[str, bytes]:

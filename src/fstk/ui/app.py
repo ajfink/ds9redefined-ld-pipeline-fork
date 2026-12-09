@@ -262,6 +262,9 @@ class Banner(QFrame):
         self.setVisible(bool(text))
 
 
+DOORBELL_MS = 2000          # how often the doorbells addressed to this machine are looked at
+
+
 class MainWindow(QMainWindow):
     def __init__(self, services: Services, *, actor: str | None = None):
         super().__init__()
@@ -514,6 +517,14 @@ class MainWindow(QMainWindow):
         self._offer_dismissed: set = set()                # (episode, device) pairs said "Not now" to
         self._offer_announced: set = set()                # already in the log and the tray
         self.machine_beat.start()
+        # the doorbell: another machine that hands an episode here (or answers one sent from here) rings, and the
+        # shared folder is read at once instead of at the next 60 s beat (owner 2026-12-09: 20 s and more)
+        self._bells: dict | None = None
+        self._bell_busy = False
+        self.doorbell = QTimer(self)
+        self.doorbell.setInterval(DOORBELL_MS)
+        self.doorbell.timeout.connect(self.listen_for_doorbell)
+        self.doorbell.start()
         self.machine_first = QTimer(self)                  # the first report soon after start (dies with the window)
         self.machine_first.setSingleShot(True)
         self.machine_first.setInterval(2000)
@@ -2355,6 +2366,30 @@ class MainWindow(QMainWindow):
         self.select_episode(canonical)
         self.tabs.setCurrentWidget(self.progress_panel)
 
+    def listen_for_doorbell(self) -> None:
+        """Every couple of seconds: has another machine rung this one? Read in the background (a share can be slow);
+        one look at a time."""
+        if self._bell_busy or not self.profile_has_shared():
+            return
+        from fstk.ui.machines_view import load_async
+
+        self._bell_busy = True
+        load_async(self.services.doorbells, self._bells_heard, self)
+
+    def _bells_heard(self, bells) -> None:
+        self._bell_busy = False
+        bells = bells if isinstance(bells, dict) else {}
+        before, self._bells = self._bells, bells
+        if before is None:
+            return                                        # the first look only learns where things stand
+        rang = [peer for peer, when in bells.items() if when and when != before.get(peer)]
+        if rang:
+            LOG.info("doorbell from %s: reading the shared folder now", ", ".join(sorted(rang)))
+            self.check_peers()
+
+    def profile_has_shared(self) -> bool:
+        return bool(getattr(self.services.profile, "shared_root", None))
+
     def check_peers(self) -> None:
         """Read the other machines' status in the background: announce reviews waiting there, and machines that run
         a different version of the app."""
@@ -3249,7 +3284,11 @@ class MainWindow(QMainWindow):
         if kind == "step-start" and ep and ep == self.episode and self.banner.kind == "needs" and not self.banner.isHidden():
             # a standing message from before the run took this step up (an "interrupted" step it now runs) is
             # looked at again, so it does not outlive what it was about (CP157)
-            QTimer.singleShot(0, lambda e=ep: self._needs_you(e) if self.episode == e else None)
+            # only that message: one put up since (a review the step went straight into) is not looked over again
+            # (it could be taken down before the Reviews list caught up)
+            shown = self.banner.text()
+            QTimer.singleShot(0, lambda e=ep, t=shown: self._needs_you(e)
+                              if self.episode == e and self.banner.text() == t else None)
         name = self._name_of(event.get("step"))
         short = ep.split(":")[-1]
         if kind == "step-awaiting-review":

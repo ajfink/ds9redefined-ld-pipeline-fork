@@ -210,3 +210,40 @@ def test_machines_view_shows_the_offer_and_reports_the_choice(qtbot):
     assert dismissed.args == ["DS9:S02E12", "Flex-1"] and view.offer_row.isHidden()
     view.show_offer(None)
     assert view.offer_row.isHidden()
+
+
+def test_a_machine_rings_another_and_only_that_one_hears_it(tmp_path):
+    """Owner 2026-12-09: a hand-off reached its target only at the target's next 60 s beat (20 s and more). The
+    sender rings a doorbell in its own folder; the target looks at the doorbells addressed to it every 2 s."""
+    import os
+    import time
+
+    from fstk.workspace.shared import SharedTree
+
+    (tmp_path / "share").mkdir()
+
+    def tree(name):
+        return SharedTree(Profile.from_dict({"schema": SCHEMA, "machine": name, "os": "linux",
+                                             "data_root": str(tmp_path / name / "d"),
+                                             "media_root": str(tmp_path / name / "m"),
+                                             "shared_root": str(tmp_path / "share")},
+                                            path=tmp_path / name / "machine.json"))
+
+    legion, flex, mac = tree("Legion"), tree("Flex"), tree("Mac")
+    assert flex.doorbells()[legion.device] == 0                      # nobody has rung yet
+    legion.ring(flex.device, why="handoff")
+    first = flex.doorbells()[legion.device]
+    assert first and mac.doorbells()[legion.device] == 0            # only the machine it was meant for
+    bell = legion.devices / legion.device / f"doorbell-{flex.device}.json"
+    assert bell.is_file() and not list((flex.devices / flex.device).glob("doorbell-*"))   # in the sender's folder
+    os.utime(bell, ns=(first - 10**9, first - 10**9))                # make the second ring's time differ for sure
+    time.sleep(0.01)
+    legion.ring(flex.device, why="handoff")
+    assert flex.doorbells()[legion.device] != first - 10**9
+    legion.ring(legion.device, why="self")                          # never rings itself
+    assert not (legion.devices / legion.device / f"doorbell-{legion.device}.json").exists()
+    from fstk.core.identity import EpisodeId
+
+    assert legion.doorbells()[flex.device] == 0
+    flex.decline(EpisodeId.parse("DS9:S02E25"), source=legion.device, handoff={"utc": "x"}, actor="op")
+    assert legion.doorbells()[flex.device]                          # a "no thanks" rings the sender back

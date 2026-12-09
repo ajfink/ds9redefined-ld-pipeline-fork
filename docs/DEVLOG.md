@@ -3290,3 +3290,33 @@ deletion is on deck following a successful stack render."
 
 Tests: only the Stack render row has it; greyed before the step passes, usable once it has and deletion is on offer,
 greyed for a frozen episode and once the captures are gone; clicking asks to confirm.
+
+## CP169 - a hand-off reaches the other machine in about 2 s: the doorbell (owner request, 2026-12-09)
+
+Owner: "the lag from clicking the button to send an episode to another machine and the prompt to accept showing up on
+the destination machine is 20+ seconds; what can we do to make this closer to instantaneous?"
+
+**Why it lagged.** The receiver read incoming hand-offs (and declines and completions) only on its status beat,
+`machines.EVERY_S` = 60 s: the prompt came 0-60 s after the send, about 30 s on average. Sending itself is quick (the
+media inventory reads only the first and last 4 MiB of each file).
+
+**The doorbell.** Machines still write only their own folders in the share:
+- `SharedTree.ring(target)` rewrites `devices/<me>/doorbell-<target>.json`. It is rung by `handoff` (to the target),
+  `decline` (back to the sender), `confirm_received` (the hand-off is complete) and `adopt` (taken over).
+- `SharedTree.doorbells()` stats the doorbell each other machine addressed to this one: one small stat per machine.
+- The window looks every 2 s (`DOORBELL_MS`) in the background, one look at a time, keeping one SharedTree for it
+  (making one writes the heartbeat). When a doorbell changes it runs `check_peers` at once (logged "doorbell from
+  …"); the first look only learns where things stand. The 60 s beat stays as the fallback, so a missed or failed
+  ring costs no more than before.
+
+A direct network signal between the apps would be faster still, but firewalls and macOS permissions make it
+fragile; the share is already there and works everywhere.
+
+Tests: a ring is heard only by its target, sits in the sender's own folder, changes on a second ring and never rings
+itself; a decline rings the sender back; the window reads the share when a doorbell changes, not on the first look,
+an unchanged one, or a machine that never rang.
+
+Also in CP169: `test_work_started_from_the_episode_view_goes_through_the_queue_once` failed in two of four full runs
+(never alone): CP157's step-start look at a standing banner ran after the step had already gone into review and could
+take down the "Waiting for you" banner before the Reviews list caught up. The look now leaves alone a banner that
+changed since the step started (test: a banner put up after the step start is not looked over; an unchanged one is).

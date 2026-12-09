@@ -262,6 +262,20 @@ class Services:
         LOG_SETTINGS.info("hand-off finished episode=%s to=%s freed=%d kept=%d", ep, to, freed, len(kept))
         return {"episode": ep.canonical, "to": to, "removed": removed, "kept": kept, "bytes": freed}
 
+    def doorbells(self) -> dict[str, int]:
+        """When each other machine last rang this one (``SharedTree.doorbells``); {} without a shared folder."""
+        # kept between calls: making a SharedTree writes this machine's heartbeat, not for every 2 s look
+        tree = getattr(self, "_bell_tree", None)
+        if tree is None:
+            tree = self._bell_tree = self.shared_tree()
+            if tree is None:
+                return {}
+        try:
+            return tree.doorbells()
+        except OSError:
+            self._bell_tree = None                   # the share went away: make it again next time
+            return {}
+
     def decline_handoff(self, episode: str | EpisodeId, *, source: str, handoff: dict, actor: str,
                         why: str = "") -> None:
         tree = self.shared_tree()
