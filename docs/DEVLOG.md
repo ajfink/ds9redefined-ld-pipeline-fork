@@ -3320,3 +3320,19 @@ Also in CP169: `test_work_started_from_the_episode_view_goes_through_the_queue_o
 (never alone): CP157's step-start look at a standing banner ran after the step had already gone into review and could
 take down the "Waiting for you" banner before the Reviews list caught up. The look now leaves alone a banner that
 changed since the step started (test: a banner put up after the step start is not looked over; an unchanged one is).
+
+
+## CP170 - a capture whose name starts another's no longer fails the stack render (Legion S03E02, 2026-12-09)
+
+Legion DS9 S03E02 (captures L1, M1, P1, P1B, P2): Orc rendered the master correctly (exit 0, 82,952 of 82,952 frames
+written and decoded, 5 inputs, 10 pairs), but the step failed: "expected one Loaded line per capture; got 5 lines,
+labels={... 'P1': 2, 'P1B': 1 ...}". `validate_render_evidence` counted a Loaded line for a capture when the label
+appeared anywhere in the line, and P1B's file name `...-P1B.tbc` contains "P1". First episode with a P1B capture.
+
+Fix: `orc.loaded_label(line, labels)` credits each Loaded line to exactly one capture: the label that ends the file
+name (`...-<label>.tbc`), otherwise (older Orc's "Loaded TBC Source P1") the longest label standing as a whole word.
+A missing capture is still caught. Tests: tests/unit/test_orc_loaded_lines.py (the S03E02 log; a missing P1 beside
+P1B; old-style lines; a label in the episode title does not decide).
+
+The finished master was left as `S03E02-stack-master.partial.mkv`. Renamed to `S03E02-stack-master.mkv` it is
+reused by the next run (its frame count matches), saving the 32-minute render.

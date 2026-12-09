@@ -96,11 +96,36 @@ def reported_pressing_groups(text: str) -> list[tuple[int, ...]] | None:
     return sorted(groups)
 
 
+LOADED_PATH_RE = re.compile(r"Loaded\s+'([^']+)'", re.IGNORECASE)
+
+
+def loaded_label(line: str, labels: list[str]) -> str | None:
+    """The one capture a tbc_source Loaded line is about, or None.
+
+    A capture file is named ...-<label>.tbc, so the label at the end of the file name decides. Otherwise
+    (older Orc wrote "Loaded TBC Source P1"), the longest label that stands as a whole word: P1 must not
+    be counted again for P1B's line.
+    """
+    by_fold = {label.casefold(): label for label in labels}
+    path = LOADED_PATH_RE.search(line)
+    if path:
+        stem = re.split(r"[\\/]", path.group(1))[-1].rsplit(".", 1)[0]
+        tail = re.split(r"[-_ ]", stem)[-1].casefold()
+        if tail in by_fold:
+            return by_fold[tail]
+    words = [label for label in labels
+             if re.search(rf"(?<![A-Za-z0-9]){re.escape(label)}(?![A-Za-z0-9])", line, re.IGNORECASE)]
+    return max(words, key=len) if words else None
+
+
 def validate_render_evidence(text: str, labels: list[str], expected_frames: int,
                              actual_frames: int, groups) -> dict:
     loaded_lines = [line for line in text.splitlines() if LOADED_RE.search(line)]
-    loaded_counts = {label: sum(label.casefold() in line.casefold() for line in loaded_lines)
-                     for label in labels}
+    loaded_counts = dict.fromkeys(labels, 0)
+    for line in loaded_lines:
+        label = loaded_label(line, labels)
+        if label is not None:
+            loaded_counts[label] += 1
     written = [int(value.replace(",", "")) for value in WRITTEN_RE.findall(text)]
     unrecoverable = [int(value.replace(",", "")) for value in UNRECOVERABLE_RE.findall(text)]
     lines = text.splitlines()
