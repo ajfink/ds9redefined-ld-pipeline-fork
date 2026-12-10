@@ -113,8 +113,11 @@ class Remux(Stage):
             settings = effective(ctx.profile, m)
         except FstkError as exc:
             raise GateError(str(exc)) from None
-        tracks = audio_tracks(settings, has_51=want_51, second_ld=second_ld,
-                              titles=(m.get("audio.sound_tracks") or {}).get("titles"))
+        titles = dict((m.get("audio.sound_tracks") or {}).get("titles") or {})
+        ac3 = m.get("audio.ac3") or {}
+        if ac3.get("delivered") and ac3.get("title"):
+            titles["51"] = ac3["title"]          # the disc's Dolby Digital, not a DVD's 5.1 (ADR 0019)
+        tracks = audio_tracks(settings, has_51=want_51, second_ld=second_ld, titles=titles)
         # A/V-check reruns make new versions; nothing is ever overwritten.
         stem = final_stem(ctx.episode, m.title, m.doc["sources"].get("identity"))
         version = 1

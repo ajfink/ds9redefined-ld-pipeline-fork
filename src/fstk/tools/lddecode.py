@@ -48,8 +48,18 @@ class LdDecode:
         return cls(exe, log_dir=log_dir)
 
     def decode(self, rf: Path, out_base: Path, *, system: str, threads: int | None = None, cancel=None,
-               on_progress: Callable[[int, int], None] | None = None) -> process.ProcessResult:
+               on_progress: Callable[[int, int], None] | None = None, ac3_tools: list[Path] | None = None
+               ) -> process.ProcessResult:
+        """``ac3_tools``: SoX, ld-ac3-demodulate and ld-ac3-decode, put first on PATH for ``--AC3`` (NTSC only)."""
         flag = "--PAL" if system == "PAL" else "--NTSC"
+        env = None
+        extra = []
+        if ac3_tools:
+            if system == "PAL":
+                raise ToolError("ld-decode decodes AC-3 RF from NTSC discs only")
+            dirs = list(dict.fromkeys(str(Path(t).parent) for t in ac3_tools))
+            env = {**os.environ, "PATH": os.pathsep.join([*dirs, os.environ.get("PATH", "")])}
+            extra = ["--AC3"]
         threads = threads or max(1, min(8, (os.cpu_count() or 2) - 1))
 
         def line(_stream: str, text: str) -> None:
@@ -58,5 +68,5 @@ class LdDecode:
                 on_progress(int(m.group(1)), int(m.group(2)))
 
         log = self.log_dir / f"ld-decode-{rf.stem}.log" if self.log_dir else None
-        return process.run([self.exe, flag, "-t", str(threads), str(rf), str(out_base)], log_path=log,
-                           on_line=line, cancel=cancel)
+        return process.run([self.exe, flag, *extra, "-t", str(threads), str(rf), str(out_base)], log_path=log,
+                           on_line=line, cancel=cancel, env=env)

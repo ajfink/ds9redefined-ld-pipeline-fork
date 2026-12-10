@@ -400,7 +400,7 @@ def audio_tracks(settings: OutputSettings, *, has_51: bool, titles: dict | None 
                               False))
     if has_51 and a["include_51"]:
         out.append(AudioTrack("51", AUDIO_CODECS[a["fiveone_codec"]], 6, int(a["fiveone_bitrate"] or 0),
-                              FIVEONE_TITLE, False))
+                              titles.get("51") or FIVEONE_TITLE, False))
     if a["compat"]:
         c = AUDIO_CODECS[a["compat_codec"]]
         out.append(AudioTrack("compat", c, 2, int(a["compat_bitrate"]),

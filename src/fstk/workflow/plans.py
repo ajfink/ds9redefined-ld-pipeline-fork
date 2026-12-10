@@ -129,6 +129,12 @@ def delivery_plan(manifest, *, job: str | None = None) -> dict[str, Any]:
             add("video-trim", "video-trim", before_trim)
         add("ld-audio", "dvd-free-audio", ["video-trim"] + (["sound"] if sound else []))
         audio_done = ["ld-audio"]
+        from fstk.stages.ac3sound import needs_ac3
+
+        if needs_ac3(ep, manifest):
+            # NTSC raw RF with Dolby Digital: the AC-3 placed like the LD sound, as the 5.1 track (ADR 0019)
+            add("ac3", "ac3-sound", ["ld-audio"])
+            audio_done = ["ac3"]
         trim_done = ["video-trim"]
     from fstk.stages.splits import needs_splits
 

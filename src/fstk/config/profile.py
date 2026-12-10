@@ -42,6 +42,10 @@ KNOWN_TOOLS: dict[str, dict[str, Any]] = {
     "curl": {"kind": "exe", "required": False, "path_names": ["curl"]},
     # raw RF captures only (ADR 0019): installed by fstk into its tools folder when first needed
     "lddecode": {"kind": "exe", "required": False, "path_names": ["ld-decode"]},
+    # Dolby Digital (AC-3) RF, NTSC only (ADR 0019): ld-decode pipes through these three
+    "sox": {"kind": "exe", "required": False, "path_names": ["sox"]},
+    "ldac3demodulate": {"kind": "exe", "required": False, "path_names": ["ld-ac3-demodulate"]},
+    "ldac3decode": {"kind": "exe", "required": False, "path_names": ["ld-ac3-decode"]},
 }
 
 #: Tools fstk once configured and no longer uses; dropped from a profile on load, with a note.

@@ -19,7 +19,7 @@ import re
 import time
 from pathlib import Path
 
-from fstk.core.errors import ArtifactError
+from fstk.core.errors import ArtifactError, FstkError, GateError
 from fstk.core.fsio import atomic_write_json, read_json
 from fstk.core.timeutil import utc_now_iso
 
@@ -51,19 +51,20 @@ def is_rf_project(manifest) -> bool:
 
 
 def decoded(manifest) -> bool:
-    """Every RF capture of the project has its decoded outputs and marker."""
+    """Every RF capture of the project has its decoded outputs and marker (with AC-3 when it is asked for)."""
     src = manifest.doc.get("sources") or {}
     folder, out = Path(src.get("rf_folder") or ""), Path(src.get("downloads_override") or "")
     if not folder.is_dir() or not out.is_dir():
         return False
-    return all(_marker_ok(out, rf) for rf in rf_files(folder))
+    ac3 = manifest.get("mode.rf_ac3") is True
+    return all(_marker_ok(out, rf, ac3=ac3) for rf in rf_files(folder))
 
 
 def _marker(out: Path, rf: Path) -> Path:
     return out / f"{rf.stem}{MARKER}"
 
 
-def _marker_ok(out: Path, rf: Path) -> bool:
+def _marker_ok(out: Path, rf: Path, *, ac3: bool = False) -> bool:
     mk = _marker(out, rf)
     if not mk.is_file():
         return False
@@ -73,7 +74,8 @@ def _marker_ok(out: Path, rf: Path) -> bool:
     except (OSError, ValueError):
         return False
     return (doc.get("rf") == rf.name and doc.get("bytes") == st.st_size and doc.get("mtime_ns") == st.st_mtime_ns
-            and (out / f"{rf.stem}.tbc").is_file() and (out / f"{rf.stem}.tbc.json").is_file())
+            and (out / f"{rf.stem}.tbc").is_file() and (out / f"{rf.stem}.tbc.json").is_file()
+            and (not ac3 or (bool(doc.get("ac3")) and (out / f"{rf.stem}.ac3").is_file())))
 
 
 def _system(ctx, manifest):
@@ -111,7 +113,24 @@ class RfDecode(Stage):
         folder, out = Path(src["rf_folder"]), Path(src["downloads_override"])
         system = m.get("mode.rf_system") or system_from_names([p.name for p in rf_files(folder)])
         files = rf_files(folder)
-        todo = [p for p in files if not _marker_ok(out, p)]
+        ac3 = m.get("mode.rf_ac3") is True
+        ac3_tools: list[str] = []
+        if ac3:
+            # Dolby Digital (AC-3) RF (ADR 0019): NTSC only, through SoX and ld-decode's two AC-3 tools
+            if system == "PAL":
+                raise GateError("AC-3 RF is on NTSC discs only: turn Dolby Digital (AC-3) off for this PAL disc")
+            missing = []
+            for name in ("sox", "ldac3demodulate", "ldac3decode"):
+                try:
+                    ac3_tools.append(str(ctx.profile.tool(name)))
+                except FstkError:
+                    missing.append(name)
+            if missing:
+                from fstk.install.providers import guidance
+
+                raise GateError("Dolby Digital (AC-3) needs " + ", ".join(missing) + ". "
+                                + " ".join(dict.fromkeys(guidance(n, "") for n in missing)))
+        todo = [p for p in files if not _marker_ok(out, p, ac3=ac3)]
         frames = 0.0
         for p in todo:
             frames += p.stat().st_size / RF_BYTES_PER_S.get(p.suffix.casefold(), 80e6) * (25 if system == "PAL"
@@ -125,6 +144,7 @@ class RfDecode(Stage):
                                  else f"{len(files)} RF capture(s) already decoded"),
                         data={"folder": str(folder), "out": str(out), "system": system,
                               "todo": [str(p) for p in todo], "kept": [p.name for p in files if p not in todo],
+                              "ac3_tools": ac3_tools,
                               "from_names": not m.get("mode.rf_system")})
 
     def run(self, ctx, plan):
@@ -139,7 +159,7 @@ class RfDecode(Stage):
             for n, name in enumerate(d["todo"]):
                 rf = Path(name)
                 base = out_dir / rf.stem
-                for suffix in (".tbc", ".tbc.json", ".pcm", ".efm", MARKER):
+                for suffix in (".tbc", ".tbc.json", ".pcm", ".efm", ".ac3", MARKER):
                     Path(str(base) + suffix).unlink(missing_ok=True)       # a stopped decode starts again
                 share = 1 / len(d["todo"])
 
@@ -148,7 +168,8 @@ class RfDecode(Stage):
                                f"decoding {rf.name}: frame {frame:,} of about {total:,}")
 
                 started = time.monotonic()
-                res = ld.decode(rf, base, system=system, cancel=ctx.cancel, on_progress=progress)
+                res = ld.decode(rf, base, system=system, cancel=ctx.cancel, on_progress=progress,
+                                ac3_tools=[Path(t) for t in d.get("ac3_tools") or []] or None)
                 ctx.check_cancel()
                 tbc, js = Path(str(base) + ".tbc"), Path(str(base) + ".tbc.json")
                 if not tbc.is_file() or tbc.stat().st_size == 0 or not js.is_file():
@@ -157,6 +178,10 @@ class RfDecode(Stage):
                 if said and said != system and not (said == "PAL-M" and system == "NTSC"):
                     raise ArtifactError(f"{rf.name} was decoded as {system} but its JSON says {said}")
                 frames = tbc.stat().st_size // TBC_FRAME_BYTES[system]
+                ac3_file = Path(str(base) + ".ac3")
+                if d.get("ac3_tools") and (not ac3_file.is_file() or ac3_file.stat().st_size == 0):
+                    raise ArtifactError(f"Dolby Digital (AC-3) was asked for but {rf.name} gave none "
+                                        f"(see {ac3_file.name}.log)")
                 if frames < 1:
                     raise ArtifactError(f"{tbc.name} holds less than one {system} frame")
                 st = rf.stat()
@@ -165,7 +190,8 @@ class RfDecode(Stage):
                     "system": system, "frames": frames, "decoder": Path(ld.exe).name,
                     "seconds": round(time.monotonic() - started, 1), "utc": utc_now_iso(),
                     "analogue_sound": Path(str(base) + ".pcm").is_file(),
-                    "efm": Path(str(base) + ".efm").is_file()})
+                    "efm": Path(str(base) + ".efm").is_file(),
+                    "ac3": bool(d.get("ac3_tools")) and ac3_file.is_file()})
                 done.append(f"{rf.name} → {tbc.name} ({frames:,} frames)")
         result = StepOutput()
         result.measure("mode.rf_system", system,

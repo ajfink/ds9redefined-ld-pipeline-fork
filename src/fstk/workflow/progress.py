@@ -28,7 +28,7 @@ DEFAULT_SECONDS: dict[str, float] = {
     "stretch-preview": 120, "frame-fixes": 120, "fix-preview": 60, "encode-final": 21600, "remux": 300,
     "qc-report": 900, "episode-report": 300, "pair-join": 900, "programme-start": 120, "sound-tracks": 120,
     "picture": 5, "programme-end": 1800, "side-join": 900,
-    "episode-splits": 2400, "episode-split": 900, "disc-chapters": 120, "rf-decode": 4 * 3600,
+    "episode-splits": 2400, "episode-split": 900, "disc-chapters": 120, "rf-decode": 4 * 3600, "ac3-sound": 120,
 }
 FALLBACK_SECONDS = 120.0
 KEEP_SAMPLES = 9

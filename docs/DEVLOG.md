@@ -3663,3 +3663,20 @@ Tests: tests/integration/test_rf_decode.py (9: the installer, names → system, 
 capture decoded once, NTSC/PAL asked, a JSON of the other system refused, deleting only when decoded, the adapter's
 arguments and progress with a stand-in program, the EFM steps without EFM). Full suite 1169 passed. Checked in this
 container: `vhs-decode 0.3.8.1` installs from PyPI into a venv and `ld-decode --help` runs.
+
+## CP184 - Dolby Digital (AC-3) from NTSC raw RF (ADR 0019 addendum)
+
+Phase 3 step 2, the last step of PLAN-ANY-LASERDISC.
+
+- Tools: `sox`, `ldac3demodulate`, `ldac3decode` (optional; setup reports them and says where they come from; never
+  installed unasked); providers: SoX install commands and guidance for the AC-3 tools.
+- `rf-decode`: with `mode.rf_ac3` (new setting) the decode passes `--AC3` with the three tools first on PATH
+  (`LdDecode.decode(ac3_tools=)`), refuses PAL, checks the `.ac3`, and records it in the marker (a decode without it
+  counts as not decoded once AC-3 is on).
+- New stage `ac3-sound` (plan step "ac3" after ld-audio, not Star Trek, no DVD, AC-3 on): 5.1 FLAC at 48 kHz with
+  the LD sound's AudioSkip and the picture's exact sample count → `retimed_51`, `deliverable.mux_tracks` + "51",
+  `audio.ac3` (new); a 2.0 AC-3 adds nothing. `audio_tracks` takes a "51" title; remux uses the AC-3's.
+- App: Episode › Dolby Digital (AC-3) on this disc (checkable, RF projects that are not PAL); services `set_rf_ac3`.
+
+Tests: test_rf_decode.py + 5 (tools missing then used, NTSC only, the plan, a 5.1 AC-3 cut to the picture and a
+2.0 AC-3 skipped, both with real FFmpeg). Full suite 1174 passed.

@@ -594,6 +594,10 @@ class MainWindow(QMainWindow):
                                "them), so the side is delivered as one file and then one file per episode.")
         self.rf_system_action = A("Video system…", self.choose_rf_system,
                                   "Raw RF captures: tell ld-decode whether the disc is NTSC or PAL.")
+        self.rf_ac3_action = A("Dolby Digital (AC-3) on this disc", self.toggle_rf_ac3,
+                               "NTSC raw RF with a Dolby Digital track: decode it too and deliver it as the 5.1 track "
+                               "(needs SoX and ld-decode's AC-3 tools).")
+        self.rf_ac3_action.setCheckable(True)
         self.rf_delete_action = A("Delete the RF captures…", self.delete_rf_captures,
                                   "The raw RF captures are decoded: delete them to free the space (asks first).")
         self.letterbox_action = A("Crop the letterbox bars", self.toggle_letterbox,
@@ -669,7 +673,7 @@ class MainWindow(QMainWindow):
         m.addSeparator()
         m.addAction(quit_action)
         m = bar.addMenu("&Episode")
-        for a in (self.pick_button, self.add_folder_action, None, self.dvd_button, self.start_action, self.end_action, self.splits_action, self.rf_system_action, self.rf_delete_action, self.letterbox_action, self.sound_action, self.picture_action, self.efm_button,
+        for a in (self.pick_button, self.add_folder_action, None, self.dvd_button, self.start_action, self.end_action, self.splits_action, self.rf_system_action, self.rf_ac3_action, self.rf_delete_action, self.letterbox_action, self.sound_action, self.picture_action, self.efm_button,
                   self.delivery_button, None, self.release_action, self.join_action, self.leftovers_action,
                   self.handoff_button, self.bring_media_action, self.remove_button):
             m.addSeparator() if a is None else m.addAction(a)
@@ -915,7 +919,7 @@ class MainWindow(QMainWindow):
         if item is not None:
             self.episodes.setCurrentItem(item)
         menu = QMenu(self)
-        for a in (self.pick_button, None, self.dvd_button, self.start_action, self.end_action, self.splits_action, self.rf_system_action, self.rf_delete_action, self.letterbox_action, self.sound_action, self.picture_action, self.efm_button, self.delivery_button,
+        for a in (self.pick_button, None, self.dvd_button, self.start_action, self.end_action, self.splits_action, self.rf_system_action, self.rf_ac3_action, self.rf_delete_action, self.letterbox_action, self.sound_action, self.picture_action, self.efm_button, self.delivery_button,
                   None,
                   self.release_action, self.join_action, self.leftovers_action, self.handoff_button,
                   self.remove_button):
@@ -995,6 +999,10 @@ class MainWindow(QMainWindow):
             rf = self.services.rf_view(episode)
         self.rf_system_action.setVisible(bool(rf.get("rf")) and not rf.get("decoded"))
         self.rf_system_action.setEnabled(not frozen)
+        self.rf_ac3_action.setVisible(bool(rf.get("rf")) and (rf.get("system") or rf.get("named")) != "PAL"
+                                      and bool(rf.get("files")))
+        self.rf_ac3_action.setEnabled(not frozen)
+        self.rf_ac3_action.setChecked(bool(rf.get("ac3")))
         self.rf_delete_action.setVisible(bool(rf.get("rf")) and bool(rf.get("decoded")) and bool(rf.get("files")))
         self.rf_delete_action.setEnabled(not frozen)
         self.letterbox_action.setVisible(letterbox_offered)
@@ -1672,6 +1680,20 @@ class MainWindow(QMainWindow):
             return
         self.show_episode(episode)
         self._run_episode_work("intake", self.services.write_intake_plan, "Cannot plan intake")
+
+    def toggle_rf_ac3(self) -> None:
+        episode = self.episode
+        if not episode:
+            return
+        on = self.rf_ac3_action.isChecked()
+        try:
+            self.services.set_rf_ac3(episode, on, actor=self.actor)
+        except FstkError as exc:
+            QMessageBox.warning(self, "Dolby Digital (AC-3)", str(exc))
+            self.rf_ac3_action.setChecked(False)
+            return
+        self.set_banner(f"Dolby Digital (AC-3) {'on' if on else 'off'}: "
+                        + ("the next intake decodes the RF with it." if on else "no 5.1 track from the disc."), "info")
 
     def delete_rf_captures(self) -> None:
         """Episode › Delete the RF captures…: only when every one is decoded, after the person says yes (owner:

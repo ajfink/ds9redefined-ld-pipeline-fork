@@ -14,7 +14,8 @@ from pathlib import Path
 
 from fstk.config.profile import KNOWN_TOOLS
 
-TOOL_ORDER = ("vspipe", "ffmpeg", "ffprobe", "orc", "sevenzip", "curl", "lddecode")
+TOOL_ORDER = ("vspipe", "ffmpeg", "ffprobe", "orc", "sevenzip", "curl", "lddecode", "sox", "ldac3demodulate",
+              "ldac3decode")
 
 #: Folders a program started from Finder, the Dock or a desktop shortcut has no PATH for: a GUI process inherits
 #: the system PATH (``/usr/bin:/bin:...``), not the one the owner's shell sets up, so Homebrew and MacPorts are

@@ -17,7 +17,7 @@ STEP_NAMES: dict[str, str] = {
     "audio-quality": "Audio quality", "remux": "Remux", "qc-report": "QC", "av-correction": "A/V correction",
     "episode-report": "Episode report", "pair-join": "Join the two parts", "programme-start": "Programme start", "sound-tracks": "Sound",
     "picture": "Picture", "programme-end": "Side end", "side-join": "Join the sides",
-    "episode-splits": "Episode starts", "episode-split": "One file per episode", "disc-chapters": "Chapters", "rf-decode": "Decode RF",
+    "episode-splits": "Episode starts", "episode-split": "One file per episode", "disc-chapters": "Chapters", "rf-decode": "Decode RF", "ac3-sound": "Dolby Digital",
 }
 
 
@@ -87,6 +87,11 @@ STEP_HELP: dict[str, tuple[str, str, str]] = {
         "its JSON, analogue sound and EFM, in the project's own folder. fstk installs ld-decode the first time.",
         "The decoded captures the intake goes on with; afterwards the app offers to delete the RF files.",
         "Asks NTSC or PAL when the file names do not say (Episode › Video system…)."),
+    "ac3-sound": (
+        "For NTSC raw RF with Dolby Digital turned on: the disc's AC-3, placed exactly like the LD sound and cut to "
+        "the picture, stored losslessly.",
+        "The file's 5.1 track, titled as the disc's Dolby Digital (a 2.0 AC-3 adds nothing).",
+        "Runs by itself."),
     "disc-chapters": (
         "For a disc that is not Star Trek: reads the chapter numbers the disc carries in its capture and places each "
         "on the delivered picture.",

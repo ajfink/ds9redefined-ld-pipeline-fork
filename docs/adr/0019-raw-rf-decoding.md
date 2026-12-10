@@ -33,3 +33,14 @@ decode, "Offer to delete them" (the RF files), never automatically.
   (next), and an ld-decode build check on Windows and macOS (the wheels exist for both; first run owed).
 - ld-decode's `.efm` from a disc without digital sound may be noise; the EFM decode then fails for that disc and
   the person sees why (owed: a real analogue-only RF disc).
+
+## Addendum (CP184): Dolby Digital (AC-3) RF
+- Off by default; Episode › Dolby Digital (AC-3) on this disc (`mode.rf_ac3`), NTSC only (ld-decode decodes AC-3 RF
+  from NTSC only; PAL refuses it). ld-decode pipes the AC-3 carrier through SoX, ld-ac3-demodulate and ld-ac3-decode:
+  new optional tools (`sox`, `ldac3demodulate`, `ldac3decode`), found by setup like the others and never installed
+  unasked; SoX has package-manager commands, the two AC-3 tools come from ld-decode's own builds (setup says where).
+  They are put first on PATH for that decode. Turning AC-3 on after a decode makes the next intake decode again.
+- `ac3-sound` (delivery, after the LD sound): the decoded AC-3 placed with the LD sound's AudioSkip at 48 kHz, cut
+  or padded to the picture's exact length, stored as 5.1 FLAC, delivered as the "51" track titled
+  "LD Dolby Digital 5.1 (AC-3 from RF)". A 2.0 AC-3 adds nothing (said in the notes).
+- Owed on a real disc: the AC-3 chain's delay against the picture (assumed none).

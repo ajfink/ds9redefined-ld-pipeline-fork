@@ -655,7 +655,18 @@ class Services:
         files = [(p.name, p.stat().st_size) for p in rf_files(folder)] if folder.is_dir() else []
         return {"rf": True, "folder": str(folder), "files": files, "bytes": sum(b for _, b in files),
                 "system": m.get("mode.rf_system"), "named": system_from_names([n for n, _ in files]),
-                "decoded": decoded(m), "kept": bool((m.doc["sources"].get("rf") or {}).get("kept_by"))}
+                "decoded": decoded(m), "kept": bool((m.doc["sources"].get("rf") or {}).get("kept_by")),
+                "ac3": m.get("mode.rf_ac3") is True}
+
+    def set_rf_ac3(self, episode: str | EpisodeId, on: bool, *, actor: str) -> None:
+        """NTSC raw RF: decode the disc's Dolby Digital (AC-3) too, as the 5.1 track. On after a decode, the next
+        intake decodes the RF again with it."""
+        ws = self.workspace(episode)
+        m = ws.store.load()
+        if on and m.get("mode.rf_system") == "PAL":
+            raise FstkError("Dolby Digital (AC-3) RF is on NTSC discs only")
+        with ws.store.transaction(by=actor, reason=f"Dolby Digital (AC-3) {'on' if on else 'off'}") as m:
+            m.set("mode.rf_ac3", bool(on), by=actor, note="Episode › Dolby Digital (AC-3) on this disc")
 
     def keep_rf_captures(self, episode: str | EpisodeId, *, actor: str) -> None:
         """The person keeps the decoded RF captures: the app stops offering to delete them (the menu item stays)."""

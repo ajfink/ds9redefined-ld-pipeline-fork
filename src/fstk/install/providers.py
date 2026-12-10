@@ -40,6 +40,14 @@ INSTALL: dict[str, dict[str, list[str] | None]] = {
         "pacman": ["sudo", "pacman", "-S", "--noconfirm", "p7zip"],
         "dnf": ["sudo", "dnf", "install", "-y", "p7zip", "p7zip-plugins"],
     },
+    "sox": {
+        "winget": ["winget", "install", "-e", "--id", "ChrisBagwell.SoX", "--accept-package-agreements",
+                   "--accept-source-agreements"],
+        "brew": ["brew", "install", "sox"],
+        "apt": ["sudo", "apt-get", "install", "-y", "sox"],
+        "pacman": ["sudo", "pacman", "-S", "--noconfirm", "sox"],
+        "dnf": ["sudo", "dnf", "install", "-y", "sox"],
+    },
 }
 #: ffprobe ships with ffmpeg
 INSTALLS_WITH = {"ffprobe": "ffmpeg"}
@@ -113,6 +121,12 @@ def guidance(tool: str, system: str) -> str:
                "linux": "your package manager's p7zip package"}
         return ("7-Zip unpacks the .7z EFM archives; without it those captures cannot be read. Install it with "
                 + how.get(system, "your package manager") + ".")
+    if tool in ("ldac3demodulate", "ldac3decode"):
+        return ("ld-ac3-demodulate and ld-ac3-decode decode Dolby Digital (AC-3) from NTSC raw RF; only discs with "
+                "AC-3 need them. They are ld-decode's own tools: the Windows tools bundle and Linux AppImage of "
+                "https://github.com/oyvindln/vhs-decode/releases, or built from https://github.com/happycube/ld-decode.")
+    if tool == "sox":
+        return "SoX is only needed for Dolby Digital (AC-3) RF discs; install it with your package manager."
     if tool == "curl":
         return "curl is optional (downloads); it comes with Windows 10+, macOS and most Linux systems."
     return f"{tool} is not installed."

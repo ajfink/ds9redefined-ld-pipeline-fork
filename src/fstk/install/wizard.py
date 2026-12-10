@@ -38,7 +38,8 @@ from fstk.tools import process
 
 LABELS = {"vspipe": "VapourSynth (vspipe)", "ffmpeg": "FFmpeg", "ffprobe": "FFprobe",
           "orc": "Decode-Orc (orc-cli)", "sevenzip": "7-Zip", "curl": "curl",
-          "lddecode": "ld-decode (raw RF captures)"}
+          "lddecode": "ld-decode (raw RF captures)", "sox": "SoX (AC-3 RF)",
+          "ldac3demodulate": "ld-ac3-demodulate (AC-3 RF)", "ldac3decode": "ld-ac3-decode (AC-3 RF)"}
 
 
 #: optional tools the launcher also reports when they were never set up (7-Zip for .7z captures)
@@ -342,6 +343,10 @@ def _try_install(console: Console, name: str, system: str, env, home: Path, venv
                 console.say(f"  {exc}")
             return look()
         console.say("  fstk installs it by itself the first time a raw RF capture is decoded")
+        return []
+    if name in ("sox", "ldac3demodulate", "ldac3decode"):
+        # only Dolby Digital (AC-3) RF discs need these: never installed unasked; setup says where they come from
+        console.say("  " + providers.guidance(name, system))
         return []
     if name == "orc":
         local = kit_mod.orc_installer(kit)

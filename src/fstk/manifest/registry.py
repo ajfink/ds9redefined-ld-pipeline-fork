@@ -137,6 +137,8 @@ FIELDS: tuple[FieldDef, ...] = (
        "(29.97i / 25i)", choices=("film", "video", "interlaced")),
     _F("mode.rf_system", "choice", "str",
        "Raw RF captures: the disc's video system, which ld-decode must be told (ADR 0019)", choices=("NTSC", "PAL")),
+    _F("mode.rf_ac3", "setting", "bool",
+       "Raw RF, NTSC: also decode the disc's Dolby Digital (AC-3) as a 5.1 track (ADR 0019; off by default)"),
     _F("mode.letterbox_crop", "setting", "bool",
        "Cut the letterbox bars of a widescreen film and signal its film ratio (off by default; ADR 0016 phase 2)"),
     _F("mode.format", "setting", "str", "Episode format", v38="format", choices=("one_part", "two_part")),
@@ -217,6 +219,8 @@ FIELDS: tuple[FieldDef, ...] = (
     _F("video.programme_start", "choice", "dict",
        "Where the programme starts, chosen from thumbnails (not Star Trek, no DVD; ADR 0015): "
        "{start: 'all'|second, master_frame, seconds, by, chosen_utc}"),
+    _F("audio.ac3", "measurement", "dict",
+       "Dolby Digital decoded from NTSC raw RF (ADR 0019): {capture, source, channels, skip_s, samples, delivered, title}"),
     _F("video.programme_end", "choice", "dict",
        "Where a side of a film on several sides ends, before the next side (ADR 0017): "
        "{end: 'auto'|'all'|thumbnail, master_frame (first frame not kept), before_end_s, by, chosen_utc}"),

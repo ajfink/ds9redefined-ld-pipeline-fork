@@ -1,5 +1,6 @@
 """Stage implementations. Importing this package registers every built-in stage."""
 from . import (  # noqa: F401
+    ac3sound,
     alignment,
     audioquality,
     avcorrection,
