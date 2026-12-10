@@ -235,3 +235,19 @@ def test_nobody_is_shown_an_empty_window_the_step_runs_instead(tmp_path, monkeyp
     ran.clear()
     assert not MainWindow._nothing_to_choose(fake, services.programme_start_view, services.write_programme_start_plan,
                                              "x", "programme-start") and ran == []      # pictures exist: the window
+
+
+def test_a_choice_made_without_the_pictures_gets_them_on_the_next_run(tmp_path):
+    """Include everything from the banner before any thumbnails existed: a plain run keeps the choice and makes the
+    pictures, so Episode › Programme start… can change it."""
+    from fstk.ui.services import Services
+
+    prof, ws = _setup(tmp_path)
+    _run(prof, [{**START, "params": {"start": "all"}}], ThumbFF(), "c1")
+    services = Services(prof)
+    assert services.programme_start_view(FILM)["thumbs"] == []
+    ff = ThumbFF()
+    st = _run(prof, [{**START, "params": {}}], ff, "c2")
+    assert st["start"]["status"] == "passed" and len(ff.asked) == 120
+    view = services.programme_start_view(FILM)
+    assert len(view["thumbs"]) == 120 and view["chosen"]["start"] == "all"

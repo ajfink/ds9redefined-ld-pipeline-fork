@@ -3752,3 +3752,16 @@ progress the step; a user shouldn't have to review nothing."
   everything", as the programme-start banner does.
 
 Tests: test_programme_start + 1. Full suite 1179 passed.
+
+## CP189 — A start chosen without pictures can still be changed (2026-12-10)
+
+Follow-on to CP188: S04E15's start was recorded as "Include everything" from the banner before any thumbnails existed.
+With CP188 alone, Episode › Programme start… would run the step, which kept the choice and still made no pictures, so
+nothing opened.
+
+- programme-start / programme-end: a plain run with a choice on record makes the thumbnails when they are missing,
+  and passes with the choice kept.
+- `ui/app.py`: when the step run from the menu passes with a choice on record and the pictures now exist, the window
+  opens with them, so the choice can be changed. When Star Trek's own rule finds the start, nothing opens.
+
+Tests: test_programme_start + 1. Full suite 1180 passed.

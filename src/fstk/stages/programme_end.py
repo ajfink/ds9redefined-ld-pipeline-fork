@@ -112,6 +112,8 @@ class ProgrammeEnd(Stage):
             if recorded and Path(d["choice_file"]).is_file():
                 out = StepOutput()
                 out.notes.append(f"side end already chosen: {describe(recorded)}")
+                if not (Path(d["thumbs"]) / INDEX).is_file():
+                    self.thumbnails(ctx, d)          # so the choice can be changed from Episode › Side end…
                 return out
             self.thumbnails(ctx, d)
             raise GateError("choose where this side ends: pick one of the 120 thumbnails of its last two minutes, or "

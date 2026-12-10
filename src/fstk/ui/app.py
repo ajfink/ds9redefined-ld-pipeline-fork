@@ -3774,7 +3774,14 @@ class MainWindow(QMainWindow):
                 (ep, step_id) in getattr(self, "_open_when_ready", set()):
             # the person asked to choose before the pictures were made: open them as soon as they are
             self._open_when_ready.discard((ep, step_id))
-            if kind == "step-blocked" and ep == self.episode:
+            view = (self.services.programme_start_view if step_id == "programme-start"
+                    else self.services.programme_end_view)
+            ready = kind == "step-blocked"
+            if kind == "step-passed":
+                # a choice already on record: the pictures were made so it can be changed
+                with contextlib.suppress(FstkError, OSError, ValueError):
+                    ready = bool(view(ep)["thumbs"]) and view(ep).get("chosen") is not None
+            if ready and ep == self.episode:
                 opener = self.open_programme_start if step_id == "programme-start" else self.open_programme_end
                 QTimer.singleShot(0, opener)
         if kind in ("step-start", "step-passed") and ep and ep == self.episode:

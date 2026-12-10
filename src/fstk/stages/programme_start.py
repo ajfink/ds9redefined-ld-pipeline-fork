@@ -135,6 +135,10 @@ class ProgrammeStart(Stage):
             if recorded and Path(d["choice_file"]).is_file():
                 out = StepOutput()
                 out.notes.append(f"programme start already chosen: {describe(recorded)}")
+                if not (Path(d["thumbs"]) / INDEX).is_file():
+                    # chosen without the pictures (Include everything from the banner): make them, so the choice
+                    # can be changed from Episode › Programme start…
+                    self.thumbnails(ctx, d)
                 return out
             why = ""
             if d.get("automatic_first"):
