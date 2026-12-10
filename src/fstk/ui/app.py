@@ -583,6 +583,9 @@ class MainWindow(QMainWindow):
         self.dvd_button = A("Choose DVD…", self.open_dvd,
                             "Choose this episode's DVD (a file found by its episode number, or one you browse to), "
                             "or record that it has none. Needed before the delivery plan.")
+        self.start_action = A("Programme start…", self.open_programme_start,
+                              "Where this disc's programme starts: one thumbnail per second of the first two minutes, "
+                              "or Include everything (discs that are not Star Trek and have no DVD).")
         self.efm_button = A("EFM capture choice…", self.open_efm_review,
                             "Review the decoded EFM audio of this episode's captures and choose which one to use.")
         self.delivery_button = A("Delivery A/V check…", self.open_delivery_review,
@@ -642,7 +645,7 @@ class MainWindow(QMainWindow):
         m.addSeparator()
         m.addAction(quit_action)
         m = bar.addMenu("&Episode")
-        for a in (self.pick_button, self.add_folder_action, None, self.dvd_button, self.efm_button,
+        for a in (self.pick_button, self.add_folder_action, None, self.dvd_button, self.start_action, self.efm_button,
                   self.delivery_button, None, self.release_action, self.join_action, self.leftovers_action,
                   self.handoff_button, self.bring_media_action, self.remove_button):
             m.addSeparator() if a is None else m.addAction(a)
@@ -888,7 +891,8 @@ class MainWindow(QMainWindow):
         if item is not None:
             self.episodes.setCurrentItem(item)
         menu = QMenu(self)
-        for a in (self.pick_button, None, self.dvd_button, self.efm_button, self.delivery_button, None,
+        for a in (self.pick_button, None, self.dvd_button, self.start_action, self.efm_button, self.delivery_button,
+                  None,
                   self.release_action, self.join_action, self.leftovers_action, self.handoff_button,
                   self.remove_button):
             menu.addSeparator() if a is None else menu.addAction(a)
@@ -940,6 +944,11 @@ class MainWindow(QMainWindow):
         self._update_delete_button(episode, frozen=bool(frozen))
         self.join_action.setVisible(self.services.is_second_part(episode))
         self.join_action.setEnabled(not frozen)
+        chooses = False
+        with contextlib.suppress(FstkError, OSError, ValueError):
+            chooses = self.services.programme_start_needed(episode)
+        self.start_action.setVisible(chooses)
+        self.start_action.setEnabled(chooses and not frozen)
 
     def refresh_reviews(self, episode: str | None = None) -> None:
         """Rebuild the Reviews list from the saved runs (also when a queue run reaches or passes a review: on the
@@ -1366,7 +1375,13 @@ class MainWindow(QMainWindow):
             tn = "bad" if worst.status == "failed" else "warn"
             row = list(self.tracker.steps).index(worst.id)
             actions = [("Show details", lambda r=row: self.progress_panel.show_message(r))]
-            if self.progress_panel.can_restart(worst.id, worst.status):
+            if worst.id == "programme-start" and worst.status == "blocked":
+                # waiting for the person's choice, not broken (owner 2026-12-10)
+                msg, tn = ("Choose where the programme starts: one picture per second of the first two minutes, or "
+                           "include everything.", "info")
+                actions = [("Choose the start…", self.open_programme_start),
+                           ("Include everything", lambda e=episode: self.include_everything(e))]
+            elif self.progress_panel.can_restart(worst.id, worst.status):
                 actions.append(("Restart from here", lambda sid=worst.id: self.restart_step(sid)))
             else:                                       # the steps before it need doing again first
                 actions.append(("Run again", lambda: self.main_run.defaultAction().trigger()))
@@ -1497,6 +1512,29 @@ class MainWindow(QMainWindow):
         dlg.plan_ready.connect(lambda path: self.run_from_window(path, "EFM capture chosen", dlg))
         dlg.open()
         return dlg
+
+    def open_programme_start(self):
+        """Episode › Programme start…: the 120 thumbnails (``ui/programme_start_view.py``)."""
+        from fstk.ui.programme_start_view import ProgrammeStartDialog
+
+        if not self.episode:
+            return None
+        dlg = ProgrammeStartDialog(self.services, self.episode, parent=self)
+        dlg.plan_ready.connect(lambda path: self.run_from_window(path, "Programme start chosen", dlg))
+        dlg.open()
+        return dlg
+
+    def include_everything(self, episode: str | None = None) -> None:
+        """The banner's "Include everything": keep the disc from its first frame, no review."""
+        episode = episode or self.episode
+        if not episode:
+            return
+        try:
+            path = self.services.write_programme_start_plan(episode, "all")
+        except FstkError as exc:
+            QMessageBox.warning(self, "Programme start not recorded", str(exc))
+            return
+        self.run_from_window(str(path), "Including everything from the first frame")
 
     def open_delivery_review(self):
         from fstk.ui.reviews import DeliveryReview

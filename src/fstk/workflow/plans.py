@@ -95,7 +95,14 @@ def delivery_plan(manifest, *, job: str | None = None) -> dict[str, Any]:
         audio_done = ["retime"]
         trim_done = ["video-trim"]
     else:
-        add("video-trim", "video-trim", ["cadence"])
+        from fstk.stages.programme_start import needs_choice
+
+        if needs_choice(ep, manifest):
+            # not Star Trek: the person picks the start from thumbnails of the first two minutes (owner 2026-12-10)
+            add("programme-start", "programme-start", ["stack-render"])
+            add("video-trim", "video-trim", ["cadence", "programme-start"])
+        else:
+            add("video-trim", "video-trim", ["cadence"])
         add("ld-audio", "dvd-free-audio", ["video-trim"])
         audio_done = ["ld-audio"]
         trim_done = ["video-trim"]

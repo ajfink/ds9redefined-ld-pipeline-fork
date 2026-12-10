@@ -47,6 +47,18 @@ def _selected_root(path_value: str | Path) -> tuple[Path, Path | None]:
         "select a folder or one existing TBC, TBC JSON, EFM, or download-manifest.csv file")
 
 
+def capture_labels(stems: list[str]) -> dict[str, str]:
+    """Each capture's label, by TBC stem. Deliberate change from v38 (ADR 0015 phase 1, owner 2026-12-10): when every
+    stem ends in its own ``-<label>`` (letters then letters/digits, as ``DS9-S01E20-…-L1``), those are the labels, as
+    before; otherwise (``ALIENS_A``, ``side1``, two captures both ending ``-final``) the captures are numbered C1, C2,
+    … in name order, instead of being refused."""
+    tails = {stem: stem.rsplit("-", 1)[-1] if "-" in stem else "" for stem in stems}
+    if all(CAPTURE_RE.fullmatch(t) for t in tails.values()) and \
+            len({t.casefold() for t in tails.values()}) == len(stems):
+        return tails
+    return {stem: f"C{i}" for i, stem in enumerate(sorted(stems, key=str.casefold), start=1)}
+
+
 def inspect_local_source(path_value: str | Path) -> dict[str, Any]:
     """Validate pairing/identity and return a lightweight inventory without reading media payloads."""
     source_dir, selected_file = _selected_root(path_value)
@@ -90,6 +102,7 @@ def inspect_local_source(path_value: str | Path) -> dict[str, Any]:
 
     candidates: list[dict[str, Any]] = []
     labels: set[str] = set()
+    named = capture_labels([p.stem for p in tbc_paths])
     codes: set[str] = set()
     file_codes: set[str] = set()
     series_codes: set[str] = set()
@@ -102,9 +115,7 @@ def inspect_local_source(path_value: str | Path) -> dict[str, Any]:
         if sidecar.is_symlink():
             raise LocalSourceError(f"TBC JSON sidecar is a symbolic link: {sidecar.name}")
         stem = tbc.stem
-        label = stem.rsplit("-", 1)[-1]
-        if not CAPTURE_RE.fullmatch(label):
-            raise LocalSourceError(f"cannot derive a safe capture label from {tbc.name!r}")
+        label = named[stem]
         if label.casefold() in labels:
             raise LocalSourceError(f"capture labels are not unique: {label}")
         labels.add(label.casefold())

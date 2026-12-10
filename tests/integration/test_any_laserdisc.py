@@ -152,3 +152,17 @@ def test_the_naming_window_suggests_and_previews():
     d.accept()
     assert str(d.name.episode) == "COL:S02E01" and d.name.series_name == "Columbo"
     assert json.dumps(d.name.sources_identity())
+
+
+def test_capture_labels_come_from_any_file_names(tmp_path):
+    """Deliberate change (owner 2026-12-10): names without a unique "-L1"-style ending are numbered C1, C2, … instead
+    of being refused ("ALIENS_A.tbc" was "cannot derive a safe capture label")."""
+    from fstk.workspace.local_source import capture_labels, inspect_local_source
+
+    assert capture_labels(["DS9-S01E20-X-L1", "DS9-S01E20-X-P1"]) == {"DS9-S01E20-X-L1": "L1", "DS9-S01E20-X-P1": "P1"}
+    assert capture_labels(["ALIENS_B", "ALIENS_A"]) == {"ALIENS_A": "C1", "ALIENS_B": "C2"}
+    assert capture_labels(["a-final", "b-final"]) == {"a-final": "C1", "b-final": "C2"}
+    assert capture_labels(["Movie-L1", "movie2"]) == {"Movie-L1": "C1", "movie2": "C2"}
+    scan = inspect_local_source(_folder(tmp_path, "aliens", ("ALIENS_A", "ALIENS_B")))
+    assert [c["label"] for c in scan["captures"]] == ["C1", "C2"]
+    assert [c["tbc_file"] for c in scan["captures"]] == ["ALIENS_A.tbc", "ALIENS_B.tbc"]

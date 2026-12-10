@@ -14,6 +14,7 @@ from . import (  # noqa: F401
     framefix,
     intake,
     pairjoin,
+    programme_start,
     qc,
     quality,
     remux,

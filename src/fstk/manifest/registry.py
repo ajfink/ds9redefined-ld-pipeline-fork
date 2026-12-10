@@ -201,6 +201,9 @@ FIELDS: tuple[FieldDef, ...] = (
     _F("video.hybrid_seconds", "measurement", "number", "Video-origin stretches converted at 23.976p", "s"),
     _F("video.manual_fixes", "setting", "list",
        "Operator frame fixes from the final review [{first, last, action, rect?, src?, note}] (fstk.media.manual_fix)"),
+    _F("video.programme_start", "choice", "dict",
+       "Where the programme starts, chosen from thumbnails (not Star Trek, no DVD; ADR 0015): "
+       "{start: 'all'|second, master_frame, seconds, by, chosen_utc}"),
     _F("video.hybrid_choices", "setting", "dict",
        "Per-stretch treatment of video-origin stretches {first_cycle: nearest|interpolate} (default nearest)"),
     # ---------------------------------------------------------------- picture quality (video-quality stage)

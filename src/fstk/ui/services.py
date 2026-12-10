@@ -506,6 +506,50 @@ class Services:
         atomic_write_json(path, plan)
         return path
 
+    def programme_start_needed(self, episode: str | EpisodeId) -> bool:
+        """The person chooses where this project's programme starts (not Star Trek, no DVD)."""
+        from fstk.stages.programme_start import needs_choice
+
+        ws = self.workspace(episode)
+        return needs_choice(ws.episode, ws.store.load())
+
+    def programme_start_view(self, episode: str | EpisodeId) -> dict[str, Any]:
+        """What the "Where does the programme start?" window shows: the thumbnails (``[{second, master_frame,
+        path}]``, empty until the step has made them) and the choice on record (or None)."""
+        from fstk.stages.programme_start import INDEX, THUMB_DIR
+
+        ws = self.workspace(episode)
+        folder = self.profile.root("evidence", ws.episode) / THUMB_DIR
+        thumbs: list[dict[str, Any]] = []
+        with contextlib.suppress(OSError, ValueError):
+            doc = json.loads((folder / INDEX).read_text(encoding="utf-8"))
+            thumbs = [{**row, "path": str(folder / row["file"])} for row in doc.get("thumbs", [])
+                      if (folder / row["file"]).is_file()]
+        return {"thumbs": thumbs, "chosen": ws.store.load().get("video.programme_start", None)}
+
+    def write_programme_start_plan(self, episode: str | EpisodeId, start: str | int) -> Path:
+        """The delivery plan with the person's programme start on its ``programme-start`` step: it records the choice
+        and carries on with the delivery (finished steps of earlier delivery jobs are kept)."""
+        from fstk.core.fsio import atomic_write_json
+        from fstk.stages.programme_start import parse_start
+        from fstk.workflow.engine import validate_plan
+        from fstk.workflow.plans import delivery_plan
+
+        start = parse_start(start)
+        self.localize_adopted(episode)
+        ws = self.workspace(episode)
+        plan = delivery_plan(ws.store.load())
+        steps = [s for s in plan["steps"] if s["stage"] == "programme-start"]
+        if not steps:
+            raise FstkError(f"{ws.episode}: its programme start is not chosen by hand (Star Trek, or a DVD finds it)")
+        from fstk.core.timeutil import utc_now_iso
+
+        steps[0]["params"] = {"start": start, "chosen_utc": utc_now_iso()}
+        validate_plan(plan)
+        path = ws.state_dir / "plans" / f"{plan['job']}.plan.json"
+        atomic_write_json(path, plan)
+        return path
+
     def resumable_job(self, episode: str | EpisodeId, plan: dict[str, Any]) -> Path | None:
         """The saved plan of an unfinished job with exactly these steps, to resume instead of starting over.
 

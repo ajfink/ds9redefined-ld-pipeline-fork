@@ -1,0 +1,156 @@
+"""programme-start: a disc that is not Star Trek and has no DVD starts where the person chooses, from one thumbnail per
+second of the first two minutes, or includes everything (owner, 2026-12-10)."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from fstk.config.profile import SCHEMA, Profile
+from fstk.core.errors import GateError
+from fstk.core.identity import EpisodeId
+from fstk.manifest.model import Manifest
+from fstk.stages.programme_start import CHOICE_FILE, INDEX, THUMB_DIR, parse_start, second_frame
+from fstk.workflow.engine import PLAN_SCHEMA, Engine, EpisodeWorkspace
+from fstk.workflow.plans import delivery_plan
+from tests.unit.test_trim import PAD, STACK, FakeFF, FakeVS, master_of
+
+FILM = EpisodeId.film("Aliens", 1986)
+
+
+class ThumbFF(FakeFF):
+    def __init__(self):
+        self.asked = []
+
+    def frames_by_index(self, path, indices, w, h, *, cancel=None, frame_count=None, grid="descriptor"):
+        self.asked = list(indices)
+        return {i: np.full((h, w, 3), i % 256, np.uint8) for i in indices}
+
+
+def _setup(tmp_path, episode=FILM):
+    prof = Profile.from_dict({"schema": SCHEMA, "machine": "T", "os": "linux", "data_root": str(tmp_path / "d"),
+                              "media_root": str(tmp_path / "m")})
+    probe_dir, master_dir = prof.root("probe", episode), prof.root("prores", episode)
+    probe_dir.mkdir(parents=True)
+    master_dir.mkdir(parents=True)
+    (master_dir / "master.mov").write_bytes(b"x")
+    (probe_dir / "di.txt").write_text("[400 401]")
+    m = Manifest.new(episode, title="Aliens")
+    m.set("mode.dvd_reference_available", False, by="op")
+    m.set("mode.no_dvd_proceed_approved", True, by="op")
+    for k, v in (("audio.pad_frames", PAD), ("stack.frames", STACK), ("video.repair_frames", 2)):
+        m.set(k, v, by="t")
+    m.set_artifact("stack_master", root="prores", name="master.mov")
+    m.set_artifact("di_map", root="probe", name="di.txt")
+    ws = EpisodeWorkspace(prof, episode)
+    ws.store.create(m, by="t", reason="setup")
+    return prof, ws
+
+
+def _run(prof, steps, ff, job):
+    plan = {"schema": PLAN_SCHEMA, "episode": str(FILM), "job": job, "steps": steps}
+    return Engine(prof, plan, actor="op", tool_overrides={"vapoursynth": FakeVS(), "ffmpeg": ff}).run()["steps"]
+
+
+START = {"id": "start", "stage": "programme-start", "after": []}
+TRIM = {"id": "trim", "stage": "video-trim", "params": {}, "after": ["start"]}
+
+
+def test_only_a_disc_that_is_not_star_trek_and_has_no_dvd_chooses_its_start():
+    m = Manifest.new(FILM, title="Aliens")
+    m.set("mode.dvd_reference_available", False, by="op")
+    m.set("stack.frames", 83335, by="t")
+    stages = [s["stage"] for s in delivery_plan(m)["steps"]]
+    assert stages[:4] == ["stack-render", "cadence-evidence", "programme-start", "video-trim"]
+    trim = next(s for s in delivery_plan(m)["steps"] if s["stage"] == "video-trim")
+    assert trim["after"] == ["cadence", "programme-start"]
+    m.set("mode.dvd_reference_available", True, by="op")
+    assert "programme-start" not in [s["stage"] for s in delivery_plan(m)["steps"]]
+    ds9 = Manifest.new(EpisodeId.parse("DS9:S02E08"), title="t")
+    ds9.set("mode.dvd_reference_available", False, by="op")
+    ds9.set("stack.frames", 83335, by="t")
+    assert "programme-start" not in [s["stage"] for s in delivery_plan(ds9)["steps"]]
+
+
+def test_thumbnails_one_per_second_then_it_waits_for_the_choice(tmp_path):
+    prof, ws = _setup(tmp_path)
+    ff = ThumbFF()
+    st = _run(prof, [{**START, "params": {}}, TRIM], ff, "d1")
+    assert st["start"]["status"] == "blocked" and "choose where the programme starts" in st["start"]["issues"][0]
+    assert st["trim"]["status"] != "passed"
+    assert ff.asked == [second_frame(s) for s in range(120)] and ff.asked[:3] == [0, 30, 60]
+    folder = prof.root("evidence", FILM) / THUMB_DIR
+    index = json.loads((folder / INDEX).read_text())
+    assert len(index["thumbs"]) == 120 and index["thumbs"][50] == {"second": 50, "master_frame": 1499,
+                                                                   "file": "s050.jpg"}
+    assert (folder / "s119.jpg").stat().st_size > 0
+
+
+def test_a_chosen_second_starts_the_output_exactly_there(tmp_path):
+    prof, ws = _setup(tmp_path)
+    st = _run(prof, [{**START, "params": {"start": 50}}, TRIM], ThumbFF(), "d2")
+    assert st["start"]["status"] == "passed" and st["trim"]["status"] == "passed", st["trim"].get("issues")
+    m = ws.store.load()
+    assert m.get("video.programme_start")["master_frame"] == 1499 and m.get("video.programme_start")["by"] == "op"
+    head = m.get("video.head_trim")
+    assert master_of(head) >= 1499 > master_of(head - 1)            # no fade-up search, no black lead
+    st = _run(prof, [{**START, "params": {}}, TRIM], ThumbFF(), "d3")     # a plain Run keeps the choice
+    assert st["start"]["status"] == "passed" and ws.store.load().get("video.head_trim") == head
+
+
+def test_include_everything_keeps_the_first_frame(tmp_path):
+    prof, ws = _setup(tmp_path)
+    st = _run(prof, [{**START, "params": {"start": "all"}}, TRIM], ThumbFF(), "d4")
+    assert st["trim"]["status"] == "passed", st["trim"].get("issues")
+    m = ws.store.load()
+    assert m.get("video.head_trim") == 0 and m.get("video.delta_s") == pytest.approx(master_of(0) * 1001 / 30000)
+    assert json.loads((prof.root("reports", FILM) / CHOICE_FILE).read_text())["start"] == "all"
+
+
+def test_a_new_choice_makes_the_trim_out_of_date_and_an_older_job_never_puts_its_choice_back(tmp_path):
+    prof, ws = _setup(tmp_path)
+    old = [{**START, "params": {"start": "all", "chosen_utc": "2026-12-10T10:00:00+00:00"}}, TRIM]
+    _run(prof, old, ThumbFF(), "d5")
+    assert ws.store.load().get("video.head_trim") == 0
+    _run(prof, [{**START, "params": {"start": 30, "chosen_utc": "2026-12-10T11:00:00+00:00"}}], ThumbFF(), "d6")
+    st = _run(prof, old, ThumbFF(), "d5")                                  # the earlier job, resumed
+    assert st["trim"]["status"] == "passed"
+    m = ws.store.load()
+    assert m.get("video.programme_start")["start"] == 30
+    assert master_of(m.get("video.head_trim")) >= second_frame(30) > master_of(m.get("video.head_trim") - 1)
+
+
+def test_the_start_must_be_everything_or_a_whole_second_of_the_first_two_minutes():
+    assert parse_start("all") == "all" and parse_start(0) == 0 and parse_start("119") == 119
+    for bad in (-1, 120, "1.5", "soon", None):
+        with pytest.raises(GateError):
+            parse_start(bad)
+
+
+def test_the_window_lists_the_thumbnails_and_records_the_choice(tmp_path):
+    from PySide6.QtWidgets import QApplication
+
+    QApplication.instance() or QApplication([])
+    from fstk.ui.programme_start_view import ProgrammeStartDialog, clock
+    from fstk.ui.services import Services
+
+    prof, ws = _setup(tmp_path)
+    m = ws.store.load()
+    _run(prof, [{**START, "params": {}}], ThumbFF(), "d7")
+    services = Services(prof)
+    view = services.programme_start_view(FILM)
+    assert len(view["thumbs"]) == 120 and view["chosen"] is None
+    assert clock(0) == "0:00" and clock(95) == "1:35"
+    m.set("stack.frames", STACK, by="t")
+    dlg = ProgrammeStartDialog(services, str(FILM))
+    assert dlg.grid.count() == 120 and not dlg.start_here.isEnabled()
+    dlg.grid.item(42).setSelected(True)
+    assert dlg.start_here.text() == "Start at 0:42"
+    got = []
+    dlg.plan_ready.connect(got.append)
+    dlg._choose_selected()
+    plan = json.loads(Path(got[0]).read_text())
+    step = next(s for s in plan["steps"] if s["stage"] == "programme-start")
+    assert step["params"]["start"] == 42 and step["params"]["chosen_utc"] and plan["job"].startswith("delivery-")

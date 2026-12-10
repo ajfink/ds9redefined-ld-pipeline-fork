@@ -26,7 +26,7 @@ DEFAULT_SECONDS: dict[str, float] = {
     "dvd-probe": 60, "dvd-alignment": 1800, "dvd-free-audio": 300, "dvd-ld-audio": 600, "dvd-retime": 600,
     "av-correction": 120, "video-quality": 900, "audio-quality": 300,
     "stretch-preview": 120, "frame-fixes": 120, "fix-preview": 60, "encode-final": 21600, "remux": 300,
-    "qc-report": 900, "episode-report": 300, "pair-join": 900,
+    "qc-report": 900, "episode-report": 300, "pair-join": 900, "programme-start": 120,
 }
 FALLBACK_SECONDS = 120.0
 KEEP_SAMPLES = 9

@@ -104,18 +104,23 @@ def no_dvd_programme_start(flat: np.ndarray) -> tuple[int, list[str]]:
     return found[0], notes
 
 
-def decide(probe: dict, *, flat: np.ndarray, origin: int, tail_cut: int | None) -> TrimDecision:
-    """``probe``: the IVTC probe JSON (``frames``, ``map`` output frame → master frame)."""
+def decide(probe: dict, *, flat: np.ndarray, origin: int, tail_cut: int | None, exact: bool = False) -> TrimDecision:
+    """``probe``: the IVTC probe JSON (``frames``, ``map`` output frame → master frame). ``exact``: ``origin`` is the
+    person's chosen start (programme-start): the output starts there, with no fade-up search and no black lead."""
     mapping = {int(k): int(v) for k, v in probe["map"].items()}
     n = int(probe["frames"])
     notes = []
-    fade = fade_up_frame(flat, origin)
-    head_m = fade
-    lead = flat[max(fade - HEAD_LEAD, 0):fade]
-    if fade >= HEAD_LEAD and len(lead) == HEAD_LEAD and lead.all():
-        head_m = fade - HEAD_LEAD
+    if exact:
+        fade = head_m = origin
+        notes.append(f"output starts at the chosen master frame {origin}")
     else:
-        notes.append("no black before the fade-up: output starts on the fade-up frame")
+        fade = fade_up_frame(flat, origin)
+        head_m = fade
+        lead = flat[max(fade - HEAD_LEAD, 0):fade]
+        if fade >= HEAD_LEAD and len(lead) == HEAD_LEAD and lead.all():
+            head_m = fade - HEAD_LEAD
+        else:
+            notes.append("no black before the fade-up: output starts on the fade-up frame")
     head_candidates = sorted(k for k, m in mapping.items() if m >= head_m)
     if not head_candidates:
         raise ValueError(f"the IVTC probe does not reach master frame {head_m}; probe more head frames")

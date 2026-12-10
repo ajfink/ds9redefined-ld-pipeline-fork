@@ -3404,3 +3404,35 @@ The exit-1s are `orc-cli --version` (known).
 
 Tests: tests/unit/test_catalog_integrity.py (8); test_catalog_index counts S03E04 as not startable;
 test_intake_flow's wrong-folder case reads the new message.
+
+## CP174 - you choose where a disc's programme starts; capture labels from any file names (owner, 2026-12-10)
+
+Phase 1 of making fstk usable for any LaserDisc (project doc PLAN-ANY-LASERDISC.md), steps 4 and 6 of the plan. Owner:
+"Offer a thumbnail for each second of material from the first two minutes of material (so, 120) for the user to
+pick a starting point. Also offer here, 'Include everything' so they don't need to review if they don't want to."
+
+- New stage `programme-start` (stages/programme_start.py), in the delivery plan only for a project that is not
+  Star Trek and has no DVD (`needs_choice`; DS9/VOY/TNG and every DVD route unchanged), after stack-render and
+  before video-trim. Without a choice it writes 120 thumbnails (192×144 JPEG; the first master frame at or after
+  each whole second: 0, 30, 60, … 3567) and an index to evidence/programme-start/, then stops: "choose where the
+  programme starts". The choice (`start`: "all" or a second 0-119) is recorded in `video.programme_start` (new
+  choice field) and reports/programme-start-choice.json. A choice carries `chosen_utc`: an older job resumed later
+  never puts back a choice a newer one replaced. A plain Run keeps the recorded choice.
+- `video-trim`: for such a project, requires the choice, takes the choice file as an input (a new choice makes the
+  trim out of date by itself) and starts the output exactly at the chosen master frame (`decide(..., exact=True)`:
+  no fade-up search, no black lead). "Include everything" starts at master frame 0.
+- App: the window "Where does the programme start?" (ui/programme_start_view.py): 120 thumbnails labelled m:ss,
+  double-click or select + "Start at 0:42", or "Include everything". It writes the delivery plan with the choice
+  on its programme-start step (`Services.write_programme_start_plan`), so the delivery carries on by itself. The
+  banner says "Choose where the programme starts…" with "Choose the start…" and "Include everything" (no review
+  needed); Episode › Programme start… (shown only for such projects). Step help, overview group, timing default.
+- Capture labels (ported local_source, deliberate change): when every TBC name ends in a unique "-L1"-style tag,
+  those are the labels as before; otherwise the captures are numbered C1, C2, … in name order (`capture_labels`)
+  instead of "cannot derive a safe capture label" (ALIENS_A.tbc, side1.tbc).
+
+Tests: tests/unit/test_programme_start.py (7: plan placement, 120 thumbnails then wait, exact start, include
+everything, new choice re-trims and an older job cannot undo it, parse, the window), test_any_laserdisc capture
+labels. Full suite 1080 passed.
+
+Next (phase 1): one capture without stacking; analogue sound (ld-decode's <name>.pcm, s16le stereo 44.1 kHz) and
+the track choice (one track, or all as separate tracks).

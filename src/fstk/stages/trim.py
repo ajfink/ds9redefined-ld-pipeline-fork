@@ -47,6 +47,16 @@ def _route(ctx, manifest):
     return False, "record mode.dvd_reference_available first"
 
 
+def _start_chosen(ctx, manifest):
+    """Not Star Trek and no DVD: the person chose where the programme starts (programme-start)."""
+    from fstk.stages.programme_start import CHOICE_FILE, needs_choice
+
+    if not needs_choice(ctx.episode, manifest):
+        return True, "start found by the route's own rule"
+    ok = manifest.is_set("video.programme_start") and (ctx.root("reports") / CHOICE_FILE).is_file()
+    return ok, "programme start chosen" if ok else "choose where the programme starts first (programme-start)"
+
+
 def tail_probe(master_frames: int, tail_cut: int | None) -> int:
     """Output frames to probe at the tail: the usual window, or enough to reach back past an LD-only tail that is
     longer (Part I of a story the DVD has as one feature may end on credits or a "to be continued" the DVD does
@@ -63,7 +73,8 @@ class VideoTrim(Stage):
     description = ("Exact IVTC frame map (tagged probe); head at the programme's fade-up (DVD origin, or the "
                    "v38-prior fade-up without a DVD); tail only if the LD has picture the DVD lacks; writes "
                    "the verified encode script.")
-    requires = (Custom("route", _route), ValueSet("audio.pad_frames"), ValueSet("stack.frames"),
+    requires = (Custom("route", _route), Custom("programme start", _start_chosen), ValueSet("audio.pad_frames"),
+                ValueSet("stack.frames"),
                 ValueSet("video.repair_frames"), ArtifactExists("stack_master"), ArtifactExists("di_map"))
     writes = ("video.head_trim", "video.tail_trim", "video.frames", "video.duration_s", "video.delta_s",
               "video.fade_up_output")
@@ -87,6 +98,13 @@ class VideoTrim(Stage):
         dvd = m.get("mode.dvd_reference_available") is True
         keys = ("stack_master", "di_map") + (("master_descriptors", "alignment_report") if dvd else ())
         inputs = [ctx.artifact_path(k, m) for k in keys]
+        from fstk.stages.programme_start import CHOICE_FILE, needs_choice
+
+        chosen = None
+        if needs_choice(ctx.episode, m):
+            # the person's choice (a file, so a new choice makes this step out of date)
+            inputs.append(ctx.root("reports") / CHOICE_FILE)
+            chosen = read_json(inputs[-1])
         video_cycles, hybrid_info = {}, None
         if m.artifact("hybrid_plan"):
             from fstk.media import hybrid
@@ -106,7 +124,8 @@ class VideoTrim(Stage):
                               "master": str(inputs[0]), "pad": int(m.require("audio.pad_frames")),
                               "chroma": m.get("mode.chroma_output") or DEFAULT_CHROMA,
                               "stack_frames": int(m.require("stack.frames")),
-                              "video_cycles": {str(k): v for k, v in video_cycles.items()}, "hybrid": hybrid_info})
+                              "video_cycles": {str(k): v for k, v in video_cycles.items()}, "hybrid": hybrid_info,
+                              "chosen_start": chosen})
 
     def _origin(self, ctx, d, m) -> tuple[int, np.ndarray, int | None, list[str]]:
         """(programme start master frame, flat mask, LD-only tail start, notes) for the episode's route."""
@@ -119,6 +138,16 @@ class VideoTrim(Stage):
             step = int((rec.get("params") or {}).get("step", 15))
             tail_cut = tail_ld_only_start(samples, int(rec["acts"][-1]["end_frame"]), step)
             return int(rec["origin_master_frame"]), flat, tail_cut, []
+        chosen = d.get("chosen_start")
+        if chosen:
+            # not Star Trek: the start the person chose (programme-start); only the black mask is read here
+            from fstk.stages.programme_start import describe
+
+            ctx.report(0.02, "reading the first two minutes of the master (no DVD)")
+            head = ctx.tool("ffmpeg").gray_thumbnails(Path(d["master"]), al.W, al.H, cancel=ctx.cancel,
+                                                      max_frames=int(120 * al.FPS))
+            return int(chosen["master_frame"]), al.flat_rows(head, al.DEFAULTS["flat_std"]), None, [
+                f"programme start chosen by {chosen.get('by') or 'the person'}: {describe(chosen)}"]
         from fstk.media import opening_pack as packs
 
         pack = packs.find_pack(ctx.episode.series, ctx.episode.code)
@@ -165,7 +194,7 @@ class VideoTrim(Stage):
         if probe.get("frames") != info["frames"]:
             raise ArtifactError(f"probe frame count {probe.get('frames')} != vspipe {info['frames']}")
         try:
-            dec = decide(probe, flat=flat, origin=origin, tail_cut=tail_cut)
+            dec = decide(probe, flat=flat, origin=origin, tail_cut=tail_cut, exact=bool(d.get("chosen_start")))
         except ValueError as exc:
             raise GateError(f"trim decision: {exc}") from None
         dec.notes = route_notes + dec.notes
