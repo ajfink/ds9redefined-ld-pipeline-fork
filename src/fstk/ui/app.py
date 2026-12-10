@@ -302,7 +302,7 @@ class MainWindow(QMainWindow):
         self.override_flag.setVisible(False)
         self._build_actions()
         self.run_menu = QMenu(self)
-        for a in (self.intake_button, self.deliver_button):
+        for a in (self.intake_button, self.deliver_button, self.no_dvd_run_action):
             self.run_menu.addAction(a)
         self.run_menu.addSeparator()
         self.run_menu.addAction(self.run_button)
@@ -619,6 +619,10 @@ class MainWindow(QMainWindow):
                                "it.")
         self.deliver_button = A("Run to delivery", self.run_delivery,
                                 "Stack render → … → QC, then the A/V check (DVD or no-DVD route)", "Ctrl+R")
+        self.no_dvd_run_action = A("Run without a DVD (LaserDisc only)", self.run_without_dvd,
+                                   "Record that this episode has no DVD (the LaserDisc-only route: no DVD alignment, "
+                                   "no DVD 5.1 or subtitles) and run its next job: intake until it is done, then "
+                                   "delivery. Episode › Choose DVD… changes it back.")
         self.run_button = A("Run a plan file… (advanced)", self.choose_and_run,
                             "Run a saved plan file for this episode (advanced; Run intake and Run to delivery write "
                             "and run the usual plans for you).")
@@ -653,8 +657,8 @@ class MainWindow(QMainWindow):
                   self.handoff_button, self.bring_media_action, self.remove_button):
             m.addSeparator() if a is None else m.addAction(a)
         m = bar.addMenu("&Run")
-        for a in (self.intake_button, self.deliver_button, None, self.pause_action, self.cancel_action, None,
-                  self.run_button):
+        for a in (self.intake_button, self.deliver_button, self.no_dvd_run_action, None, self.pause_action,
+                  self.cancel_action, None, self.run_button):
             m.addSeparator() if a is None else m.addAction(a)
         m = bar.addMenu("&Help")
         for a in (self.show_log_action, self.logs_button, self.bundle_button, None, self.about_action):
@@ -668,7 +672,7 @@ class MainWindow(QMainWindow):
                                         "turn them " + ("off." if on else "on."))
 
     def set_run_enabled(self, enabled: bool) -> None:
-        for a in (self.intake_button, self.deliver_button, self.run_button):
+        for a in (self.intake_button, self.deliver_button, self.no_dvd_run_action, self.run_button):
             a.setEnabled(enabled)
         self.main_run.setEnabled(enabled)
         self.pause_action.setEnabled(not enabled and self.thread is not None)
@@ -1878,6 +1882,16 @@ class MainWindow(QMainWindow):
                 self._after_takeover(dlg.chosen.canonical, dlg.adopted_report)
             elif getattr(dlg, "bring_after", False):
                 self.move_media("bring", dlg.chosen.canonical)
+            if dlg.begin and getattr(dlg, "no_dvd", None) is not None and dlg.no_dvd.isChecked():
+                # the picker's "No DVD (LaserDisc only)" box: recorded for each episode it starts (owner 2026-12-10)
+                for ep in dlg.begin_list or [dlg.chosen]:
+                    with contextlib.suppress(FstkError, OSError, ValueError):
+                        if self.services.dvd_status(ep)["state"] == "unset":
+                            self.services.set_dvd(ep, None, self.actor)
+                            self.append_log(f"{ep}: recorded no DVD (LaserDisc-only route)")
+                        elif self.services.dvd_status(ep)["state"] in ("set", "unfiled"):
+                            self.append_log(f"{ep}: a DVD is already recorded; kept (Episode › Choose DVD… changes "
+                                            "it)", "warn")
             if dlg.begin and len(dlg.begin_list) > 1:
                 self.start_intakes([e.canonical for e in dlg.begin_list])
             elif dlg.begin:
@@ -2146,7 +2160,71 @@ class MainWindow(QMainWindow):
 
     def run_delivery(self) -> None:
         LOG.info("action run-delivery episode=%s", self.episode)
+        if self.episode and not self._dvd_decided(self.episode):
+            return
         self._run_episode_work("delivery", self.services.write_delivery_plan, "Cannot plan delivery")
+
+    def _dvd_decided(self, episode: str) -> bool:
+        """Run to delivery with no DVD choice recorded: ask for one here instead of refusing (owner 2026-12-10).
+        True when a choice is recorded (now or before) and the run may go on."""
+        try:
+            state = self.services.dvd_status(episode)["state"]
+        except (FstkError, OSError, ValueError):
+            return True                              # the plan reports what is wrong
+        if state != "unset":
+            return True
+        box = QMessageBox(self)
+        box.setWindowTitle(f"{episode} — DVD")
+        box.setText("No DVD is recorded for this episode. The delivery needs to know whether there is one.")
+        box.setInformativeText("Without a DVD the LaserDisc-only route is used: no DVD alignment, and no DVD 5.1 "
+                               "or subtitles.")
+        choose = box.addButton("Choose DVD…", QMessageBox.ButtonRole.AcceptRole)
+        without = box.addButton("Without a DVD (LaserDisc only)", QMessageBox.ButtonRole.AcceptRole)
+        box.addButton(QMessageBox.StandardButton.Cancel)
+        box.exec()
+        if box.clickedButton() is without:
+            return self.record_no_dvd(episode)
+        if box.clickedButton() is choose:
+            self.open_dvd()
+            with contextlib.suppress(FstkError, OSError, ValueError):
+                return self.services.dvd_status(episode)["state"] != "unset"
+        return False
+
+    def record_no_dvd(self, episode: str) -> bool:
+        try:
+            self.services.set_dvd(episode, None, self.actor)
+        except FstkError as exc:
+            QMessageBox.warning(self, "No DVD not recorded", str(exc))
+            return False
+        LOG.info("action no-dvd episode=%s", episode)
+        self.append_log(f"{episode}: recorded no DVD (LaserDisc-only route)")
+        self.show_episode(episode)
+        return True
+
+    def run_without_dvd(self) -> None:
+        """Run › Run without a DVD (LaserDisc only): record no DVD, then run the next job (intake, else delivery)."""
+        episode = self.episode
+        if not episode:
+            QMessageBox.information(self, "Select an episode", "Pick an episode in the list on the left first.")
+            return
+        with contextlib.suppress(FstkError, OSError, ValueError):
+            st = self.services.dvd_status(episode)
+            if st["state"] in ("set", "unfiled") and QMessageBox.question(
+                    self, "Run without the DVD?",
+                    f"{episode} has a DVD recorded{': ' + Path(st['path']).name if st.get('path') else ''}. Run it "
+                    "without the DVD (LaserDisc only) instead? Steps that used the DVD are redone the LaserDisc-only "
+                    "way.", QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                    QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+                return
+        if not self.record_no_dvd(episode):
+            return
+        intake_next = False
+        with contextlib.suppress(FstkError, OSError, ValueError):
+            intake_next = not self.services.intake_done(episode)
+        if intake_next:
+            self.run_intake()
+        else:
+            self._run_episode_work("delivery", self.services.write_delivery_plan, "Cannot plan delivery")
 
     def _run_episode_work(self, kind: str, write_plan, cannot: str) -> None:
         """Run intake / Run to delivery: the work takes its place in the queue (ADR 0009). An episode already in the

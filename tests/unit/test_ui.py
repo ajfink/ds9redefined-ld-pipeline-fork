@@ -1725,3 +1725,61 @@ def test_a_step_start_does_not_take_down_a_banner_put_up_after_it(services, qtbo
     w._queue_event(it.id, {"kind": "step-start", "step": "dvd-alignment", "job": "j"})
     qtbot.wait(50)
     assert looked == ["DS9:S01E20"]                                    # unchanged since: looked at again
+
+
+@pytest.mark.gui
+def test_run_without_a_dvd_records_it_and_runs_the_next_job(services, qtbot, monkeypatch):
+    """Owner 2026-12-10: "Where is the setting to run an intake and run through WITHOUT a DVD? This option/setting
+    should be available at intake/run to delivery." Run › Run without a DVD (LaserDisc only); Run to delivery asks
+    when nothing is recorded; the picker has a "No DVD (LaserDisc only)" box."""
+    from PySide6.QtWidgets import QMessageBox
+
+    from fstk.ui.app import MainWindow
+
+    w = MainWindow(services, actor="op")
+    qtbot.addWidget(w)
+    w.show_episode("S01E20")
+    ran = []
+    monkeypatch.setattr(w, "run_intake", lambda: ran.append("intake"))
+    monkeypatch.setattr(w, "_run_episode_work", lambda kind, *a: ran.append(kind))
+    monkeypatch.setattr(w.services, "intake_done", lambda ep: True)
+    assert w.no_dvd_run_action in w.run_menu.actions()
+    asked = []
+    monkeypatch.setattr(QMessageBox, "question",
+                        staticmethod(lambda *a, **k: asked.append(a[2]) or QMessageBox.StandardButton.No))
+    before = w.services.dvd_status("S01E20")["state"]
+    w.run_without_dvd()
+    if before in ("set", "unfiled"):                     # a recorded DVD is only replaced when the person says so
+        assert asked and ran == [] and w.services.dvd_status("S01E20")["state"] == before
+        monkeypatch.setattr(QMessageBox, "question", staticmethod(lambda *a, **k: QMessageBox.StandardButton.Yes))
+        w.run_without_dvd()
+    assert w.services.dvd_status("S01E20")["state"] == "none" and ran == ["delivery"]
+    monkeypatch.setattr(w.services, "intake_done", lambda ep: False)
+    w.run_without_dvd()
+    assert ran == ["delivery", "intake"]
+    # with no choice recorded, Run to delivery asks instead of refusing
+    store = w.services.workspace("S01E20").store
+    with store.transaction(by="t", reason="unset for the test") as m:
+        m.unset("mode.dvd_reference_available", by="t", reason="test")
+    assert w.services.dvd_status("S01E20")["state"] == "unset"
+    clicked = {}
+
+    def fake_exec(box):
+        clicked["buttons"] = [b.text() for b in box.buttons()]
+        clicked["which"] = next(b for b in box.buttons() if b.text().startswith("Without a DVD"))
+        return 0
+
+    monkeypatch.setattr(QMessageBox, "exec", fake_exec)
+    monkeypatch.setattr(QMessageBox, "clickedButton", lambda box: clicked["which"])
+    w.run_delivery()
+    assert "Choose DVD…" in clicked["buttons"] and ran == ["delivery", "intake", "delivery"]
+    assert w.services.dvd_status("S01E20")["state"] == "none"
+
+
+@pytest.mark.gui
+def test_the_picker_offers_no_dvd_beside_begin_download(services, qtbot):
+    from fstk.ui.picker import EpisodePicker
+
+    dlg = EpisodePicker(services, actor="op")
+    qtbot.addWidget(dlg)
+    assert dlg.no_dvd.text() == "No DVD (LaserDisc only)" and not dlg.no_dvd.isChecked()

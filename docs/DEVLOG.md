@@ -3498,3 +3498,20 @@ two exact-length tracks that pass the DVD-free QC check, the second track's plac
 Full suite 1094 passed (plus the known flaky lossless-segments test, which passes alone).
 
 Untested on real discs: no non-Trek capture has run yet (the plan's test corpus).
+
+## CP177 - "without a DVD" where work starts: the Run menu, Run to delivery, and the episode picker (owner, 2026-12-10)
+
+Owner: "Where is the setting to run an intake and run through WITHOUT a DVD? This option/setting should be available
+at intake/run to delivery." Until now it was only Episode › Choose DVD… → "This episode has no DVD"; Run to delivery
+without it stopped with "choose the DVD first".
+
+- Run › **Run without a DVD (LaserDisc only)** (also in the Run button's arrow menu): records no DVD
+  (`mode.dvd_reference_available` false) and runs the episode's next job (intake until it is done, then delivery). If
+  a DVD file is recorded it asks first ("Run it without the DVD instead?").
+- **Run to delivery** with nothing recorded asks: Choose DVD… / Without a DVD (LaserDisc only) / Cancel, instead of
+  refusing.
+- Episode picker: a **No DVD (LaserDisc only)** box beside Begin download; each episode begun with it ticked is
+  recorded as having no DVD (one that already has a DVD recorded keeps it, and the log says so).
+
+Tests: test_ui (Run without a DVD: asks before replacing a recorded DVD, runs delivery or intake; Run to delivery asks
+when unset; the picker's box). Full suite 1098 passed.

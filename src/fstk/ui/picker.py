@@ -106,6 +106,9 @@ class EpisodePicker(QDialog):
         dlrow.addWidget(self.dl_label, 1)
         dlrow.addWidget(self.dl_choose)
         dlrow.addWidget(self.dl_default)
+        self.no_dvd = QCheckBox("No DVD (LaserDisc only)")
+        self.no_dvd.setObjectName("no_dvd")
+        dlrow.addWidget(self.no_dvd)
         dlrow.addWidget(self.begin_btn)
         self.set_download_base("")
         from fstk.ui.tips import apply_tips
@@ -129,6 +132,8 @@ class EpisodePicker(QDialog):
             "dl_default": "Download this episode into the app's default downloads folder (Settings → Folders).",
             "begin_btn": "Create the workspace if needed and start downloading the selected episode now "
                          "(intake, after the free-space check). Needs an episode selected.",
+            "no_dvd": "Record that the episodes you begin have no DVD: they take the LaserDisc-only route (no DVD "
+                      "alignment, no DVD 5.1 or subtitles). An episode that already has a DVD recorded keeps it.",
             "local_btn": "Use captures you already have in a folder or on a network share, instead of downloading.",
             "adopt_btn": "Take over an episode another computer handed off (shared workspace).",
         })
