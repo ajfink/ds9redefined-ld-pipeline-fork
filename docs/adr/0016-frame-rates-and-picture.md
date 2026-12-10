@@ -48,3 +48,16 @@ about thirty places (descriptors, trim, the audio budget, the encode and QC chec
   DVD route or in v38-era evidence readers.
 - Owed on real material: Orc's PAL decoder name and raster, the field order ld-decode gives PAL captures (top field
   first is assumed, as for NTSC), TFM's field matching on a real PAL film disc.
+
+## Addendum (CP182): letterbox crop and the disc's chapters
+- **Letterbox crop** is an option, off by default (owner: "the full frame" is the safe default). Episode › Crop the
+  letterbox bars records `mode.letterbox_crop` and a choice file `video-quality` reads. On, `geometry.letterbox` cuts
+  rows black on every sampled frame when each bar is 4–30 % of the height (rounded down: no picture row is lost) and
+  the ratio snaps to the nearest film ratio within 3 % (16:9, 1.85, 2.00, 2.20, 2.35, 2.40), with the SAR made to
+  show it. Never with a DVD (its own geometry rules).
+- **Chapters** come from the disc's own chapter numbers (`disc-chapters`, not Star Trek): read from the reference
+  capture's VBI, placed on the master through its frame map (time-code PADs out; refused unless the map has one entry
+  per master frame) and on the delivered picture through the encode's chain (`frame_probe`, shared with
+  `episode-splits`); `remux` writes them. The chapter in effect at the first delivered frame starts at 0. A joined
+  film keeps one chapter per side; the split episodes carry none.
+- PAL colour tags are checked as BT.470BG in the episode report.

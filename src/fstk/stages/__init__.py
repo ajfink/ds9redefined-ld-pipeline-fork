@@ -4,6 +4,7 @@ from . import (  # noqa: F401
     audioquality,
     avcorrection,
     cadence,
+    chapters,
     dvd,
     dvdaudio,
     dvdborrow,  # helpers only: no stage

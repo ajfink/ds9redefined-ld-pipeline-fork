@@ -592,6 +592,10 @@ class MainWindow(QMainWindow):
         self.splits_action = A("Episodes on this side…", self.open_splits,
                                "Several episodes on one side: where each starts (suggested at the black between "
                                "them), so the side is delivered as one file and then one file per episode.")
+        self.letterbox_action = A("Crop the letterbox bars", self.toggle_letterbox,
+                                  "A widescreen film in black bars: cut the bars and signal the film's ratio (1.85:1, "
+                                  "2.35:1, …). Off: the whole frame is kept, as on the disc.")
+        self.letterbox_action.setCheckable(True)
         self.sound_action = A("Sound…", self.choose_sound,
                               "This disc has digital and analogue sound: deliver one of them, or both as separate "
                               "tracks.")
@@ -661,7 +665,7 @@ class MainWindow(QMainWindow):
         m.addSeparator()
         m.addAction(quit_action)
         m = bar.addMenu("&Episode")
-        for a in (self.pick_button, self.add_folder_action, None, self.dvd_button, self.start_action, self.end_action, self.splits_action, self.sound_action, self.picture_action, self.efm_button,
+        for a in (self.pick_button, self.add_folder_action, None, self.dvd_button, self.start_action, self.end_action, self.splits_action, self.letterbox_action, self.sound_action, self.picture_action, self.efm_button,
                   self.delivery_button, None, self.release_action, self.join_action, self.leftovers_action,
                   self.handoff_button, self.bring_media_action, self.remove_button):
             m.addSeparator() if a is None else m.addAction(a)
@@ -907,7 +911,7 @@ class MainWindow(QMainWindow):
         if item is not None:
             self.episodes.setCurrentItem(item)
         menu = QMenu(self)
-        for a in (self.pick_button, None, self.dvd_button, self.start_action, self.end_action, self.splits_action, self.sound_action, self.picture_action, self.efm_button, self.delivery_button,
+        for a in (self.pick_button, None, self.dvd_button, self.start_action, self.end_action, self.splits_action, self.letterbox_action, self.sound_action, self.picture_action, self.efm_button, self.delivery_button,
                   None,
                   self.release_action, self.join_action, self.leftovers_action, self.handoff_button,
                   self.remove_button):
@@ -978,6 +982,13 @@ class MainWindow(QMainWindow):
             splits = self.services.splits_needed(episode)
         self.splits_action.setVisible(splits)
         self.splits_action.setEnabled(splits and not frozen)
+        letterbox_offered, letterbox_on = False, False
+        with contextlib.suppress(FstkError, OSError, ValueError):
+            letterbox_offered = self.services.programme_start_needed(episode)      # not Star Trek, no DVD
+            letterbox_on = self.services.letterbox_crop(episode)
+        self.letterbox_action.setVisible(letterbox_offered)
+        self.letterbox_action.setEnabled(letterbox_offered and not frozen)
+        self.letterbox_action.setChecked(letterbox_on)
         both = False
         with contextlib.suppress(FstkError, OSError, ValueError):
             view = self.services.sound_choice_view(episode)
@@ -1599,6 +1610,20 @@ class MainWindow(QMainWindow):
         dlg.plan_ready.connect(lambda path: self.run_from_window(path, "Side end chosen", dlg))
         dlg.open()
         return dlg
+
+    def toggle_letterbox(self, checked: bool | None = None) -> None:
+        """Episode › Crop the letterbox bars: recorded; the next Run to delivery measures the picture again."""
+        episode = self.episode
+        if not episode:
+            return
+        on = self.letterbox_action.isChecked() if checked is None else bool(checked)
+        try:
+            self.services.set_letterbox_crop(episode, on, actor=self.actor)
+        except (FstkError, OSError) as exc:
+            QMessageBox.warning(self, "Letterbox", str(exc))
+            return
+        self.set_banner(f"{episode.split(':')[-1]}: letterbox bars {'cut' if on else 'kept'} from the next delivery "
+                        "(Run to delivery measures the picture again).", "info")
 
     def open_splits(self):
         """Episode › Episodes on this side…: where each episode starts (ADR 0018)."""

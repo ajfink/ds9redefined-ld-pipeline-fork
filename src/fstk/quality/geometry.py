@@ -202,6 +202,44 @@ def ld_crop(ys: list[np.ndarray], *, even: int = 2, max_trim_frac: float = 0.12)
     return crop, detail
 
 
+# --------------------------------------------------------------------------- letterbox (ADR 0016 phase 2, B4)
+LETTERBOX_MAX = 0.30          # a letterbox bar is at most this share of the height (2.40:1 in 4:3 is 22 %)
+LETTERBOX_MIN = 0.04          # thinner than this is the LD's own border, not a letterbox
+LETTERBOX_SNAP = 0.03         # a letterboxed picture within 3 % of a standard ratio is that ratio
+LETTERBOX_DAR = {"16:9": Fraction(16, 9), "1.85:1": Fraction(185, 100), "2.00:1": Fraction(2, 1),
+                 "2.20:1": Fraction(220, 100), "2.35:1": Fraction(235, 100), "2.40:1": Fraction(240, 100)}
+
+
+def letterbox(ys: list[np.ndarray], crop: Crop, *, margin: float = 6.0, even: int = 2) -> tuple[Crop, dict]:
+    """``crop`` with the letterbox bars at the top and bottom cut too, when every sampled frame is black there.
+
+    A row is picture when its brightest content over *all* frames rises ``margin`` codes above black (pooling over
+    many frames keeps a dark scene from looking like a bar; subtitles burnt into a bar make it picture, so nothing is
+    cut there). The bars must be between ``LETTERBOX_MIN`` and ``LETTERBOX_MAX`` of the height, else nothing is cut.
+    Rounded *down* to ``even``, so no picture row is lost."""
+    h = ys[0].shape[0]
+    row_max = np.max([np.percentile(y, 99.5, axis=1) for y in ys], axis=0)
+    floor = float(np.median([np.percentile(y, 2) for y in ys]))
+    rows = np.flatnonzero(row_max > floor + margin)
+    if len(rows) == 0:
+        return crop, {"found": False, "why": "no picture rows"}
+    top, bottom = int(rows[0]), int(h - 1 - rows[-1])
+    top, bottom = top - top % even, bottom - bottom % even
+    detail = {"top": top, "bottom": bottom}
+    for name, bar in (("top", top), ("bottom", bottom)):
+        if not LETTERBOX_MIN * h <= bar <= LETTERBOX_MAX * h:
+            return crop, {**detail, "found": False,
+                          "why": f"the {name} band is {bar} rows ({bar / h:.0%}); a letterbox bar is "
+                                 f"{LETTERBOX_MIN:.0%}–{LETTERBOX_MAX:.0%} of the height"}
+    return Crop(crop.left, max(crop.top, top), crop.right, max(crop.bottom, bottom)), {**detail, "found": True}
+
+
+def snap_letterbox_dar(dar: Fraction) -> tuple[Fraction, str]:
+    """The nearest film ratio within ``LETTERBOX_SNAP``, else the measured one."""
+    name, std = min(LETTERBOX_DAR.items(), key=lambda kv: abs(float(dar / kv[1]) - 1.0))
+    return (std, name) if abs(float(dar / std) - 1.0) <= LETTERBOX_SNAP else (dar, "measured")
+
+
 # --------------------------------------------------------------------------- registration against the DVD
 NTSC_4FSC_PER_601 = 14318181.8 / 13.5e6   # LD (4fsc) pixels per DVD (BT.601) pixel, before measuring
 REG_MIN_CC = 0.95
@@ -276,7 +314,7 @@ def sar_for(dar: Fraction, width: int, height: int) -> Fraction:
 
 def lock_geometry(*, master_w: int, master_h: int, master_sar: Fraction, ld_crop: Crop,
                   dvd_dar: Fraction | None, registration: dict | None = None,
-                  dvd_sar: Fraction | None = None) -> dict:
+                  dvd_sar: Fraction | None = None, letterboxed: bool = False) -> dict:
     """Crop plus the display aspect to signal.
 
     With a DVD: its measured active-picture DAR (snapped to a standard when within tolerance) is the
@@ -299,6 +337,11 @@ def lock_geometry(*, master_w: int, master_h: int, master_sar: Fraction, ld_crop
     if dvd_dar is not None:
         dar, label = snap_dar(dvd_dar)
         sar, source = sar_for(dar, w, h), f"dvd ({label})"
+    elif letterboxed:
+        # the letterbox bars cut (an option, off by default): the picture's ratio snapped to a film ratio, the SAR
+        # made to show the cropped raster at exactly that ratio
+        dar, label = snap_letterbox_dar(Fraction(w, h) * master_sar)
+        sar, source = sar_for(dar, w, h), f"letterbox ({label})"
     else:
         sar = master_sar
         dar, label = snap_dar(Fraction(w, h) * sar)
@@ -307,10 +350,16 @@ def lock_geometry(*, master_w: int, master_h: int, master_sar: Fraction, ld_crop
             "dar": f"{dar.numerator}:{dar.denominator}", "dar_label": label, "source": source}
 
 
-def check_colour_tags(stream: dict, *, expect_dar: str | None = None, expect_sar: str | None = None) -> list[dict]:
-    """ffprobe stream dict vs the SMPTE 170M / limited-range recipe and the locked aspect."""
+#: PAL's colour as ffprobe reports it (ADR 0016): BT.470BG primaries, transfer and matrix
+EXPECTED_TAGS_PAL = {"color_primaries": "bt470bg", "color_transfer": "bt470bg", "color_space": "bt470bg",
+                     "color_range": "tv"}
+
+
+def check_colour_tags(stream: dict, *, expect_dar: str | None = None, expect_sar: str | None = None,
+                      pal: bool = False) -> list[dict]:
+    """ffprobe stream dict vs the SMPTE 170M (PAL: BT.470BG) / limited-range recipe and the locked aspect."""
     rows = []
-    for key, want in EXPECTED_TAGS.items():
+    for key, want in (EXPECTED_TAGS_PAL if pal else EXPECTED_TAGS).items():
         got = stream.get(key)
         rows.append({"check": key, "value": got, "expected": want, "status": "PASS" if got == want else "FAIL"})
     for key, want in (("sample_aspect_ratio", expect_sar), ("display_aspect_ratio", expect_dar)):

@@ -3622,3 +3622,22 @@ thumbnail picker.
 Tests: tests/integration/test_episode_splits.py (8: names, plan, suggestions, picture → output frame, forced key
 frames, lossy from lossless, the step through the engine with the IVTC probe, an approved side split into three
 files with exact pictures and samples (real FFmpeg)); the naming window. Full suite 1150 passed.
+
+## CP182 - letterbox crop (option) and the disc's own chapters (ADR 0016 addendum)
+
+Phase 2 step 6 (plan items B4 and B6).
+
+- `quality/geometry.py`: `letterbox()` (bars 4–30 % of the height, black on every sample, rounded down),
+  `snap_letterbox_dar()` (nearest film ratio within 3 %), `lock_geometry(letterboxed=)`; `check_colour_tags(pal=)`
+  (the episode report checked PAL files against SMPTE 170M: fixed).
+- `video-quality`: the letterbox crop when `mode.letterbox_crop` (new setting) is on and there is no DVD; its choice
+  file is an input. App: Episode › Crop the letterbox bars (checkable, not Star Trek, no DVD); services
+  `letterbox_crop`, `set_letterbox_crop`.
+- `media/vbi.py` (new): chapter codes, per-frame chapters from the JSON by pattern (memory-mapped), chapter starts
+  (a number must hold 3 frames), frame-map expansion. New stage `disc-chapters` (after video-trim, not Star Trek,
+  no DVD) → reports/disc-chapters.json; `remux` writes them (`chapters_at`, `remux_tracks_args(chapters=)`).
+- `stages/frame_probe.py` (new): master → output frames through the encode's chain, shared by episode-splits and
+  disc-chapters (-1 before the first delivered frame, None after the last).
+
+Tests: tests/integration/test_letterbox_and_chapters.py (10). test_engine's helper-module list adds frame_probe.
+Full suite 1160 passed (test_ui_cleanup's log-strip test failed once under -n 4 and passes alone and on rerun).

@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 
 from fstk.core.errors import ArtifactError, FstkError, GateError
-from fstk.core.fsio import atomic_write_json
+from fstk.core.fsio import atomic_write_bytes, atomic_write_json
 from fstk.core.timeutil import utc_now_iso
 from fstk.media.remux import (
     check_layout,
@@ -123,14 +123,25 @@ class Remux(Stage):
             version += 1
             out = ctx.root("out") / f"{stem}-r{version}.mkv"
         report = ctx.root("reports") / ("remux.json" if version == 1 else f"remux-r{version}.json")
-        return StepPlan(self.id, params, inputs=list(inputs.values()), outputs=[out, report],
+        chapters: list = []
+        extra: list[Path] = []
+        if m.artifact("disc_chapters"):
+            # the disc's own chapter numbers, placed on the delivered picture (disc-chapters)
+            from fstk.core.fsio import read_json
+
+            path = ctx.artifact_path("disc_chapters", m)
+            if path.is_file():
+                chapters = [(f"Chapter {c['chapter']}", float(c["start_s"]))
+                            for c in read_json(path).get("chapters") or []]
+                extra = [path]
+        return StepPlan(self.id, params, inputs=[*inputs.values(), *extra], outputs=[out, report],
                         summary=describe_audio(settings, has_51=want_51)
                         + (" · SDH subtitles" if want_srt else ""),
                         data={**{k: str(v) for k, v in inputs.items()}, "out": str(out), "report": str(report),
                               "tmp": str(out.with_name(out.stem + ".tmp" + out.suffix)),
                               "duration": m.require("video.duration_s"), "capture": m.require("audio.capture"),
                               "rates": {"system": m.get("video.system"), "picture": m.get("mode.picture")},
-                              "want_51": want_51, "want_srt": want_srt,
+                              "want_51": want_51, "want_srt": want_srt, "chapters": chapters,
                               "layout": [t.to_dict() for t in tracks],
                               "encoded_dir": str(ctx.root("audio") / "delivery" / out.stem)})
 
@@ -166,9 +177,18 @@ class Remux(Stage):
             delivered.append((target, track))
         ctx.check_cancel()
         ctx.report(0.8, "muxing")
+        chapter_file = None
+        if len(d.get("chapters") or []) > 1:
+            from fstk.media.remux import chapters_at
+
+            chapter_file = Path(d["encoded_dir"]) / "chapters.txt"
+            chapter_file.parent.mkdir(parents=True, exist_ok=True)
+            atomic_write_bytes(chapter_file, chapters_at([tuple(c) for c in d["chapters"]],
+                                                         float(d["duration"])).encode("utf-8"))
         args, pairs = remux_tracks_args(video=Path(d["video"]), audio=delivered,
                                         srt=Path(d["srt"]) if d.get("srt") else None, capture=d["capture"],
-                                        duration_s=d["duration"], out=Path(d["tmp"]), rates=_rates(d))
+                                        duration_s=d["duration"], out=Path(d["tmp"]), rates=_rates(d),
+                                        chapters=chapter_file)
         Path(d["tmp"]).parent.mkdir(parents=True, exist_ok=True)
         res = ff.run(args, name="remux", cancel=ctx.cancel)
         tmp = Path(d["tmp"])

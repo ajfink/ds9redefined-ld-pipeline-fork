@@ -132,13 +132,19 @@ def delivery_plan(manifest, *, job: str | None = None) -> dict[str, Any]:
     if splits:
         # several episodes on one side: where each starts, before the encode puts a key frame there (ADR 0018)
         add("episode-splits", "episode-splits", trim_done)
+    from fstk.stages.chapters import needs_disc_chapters
+
+    disc_chapters = needs_disc_chapters(ep, manifest)
+    if disc_chapters:
+        # not Star Trek: the disc's own chapter numbers for the file's chapters (ADR 0016 phase 2)
+        add("disc-chapters", "disc-chapters", trim_done)
     add("stretch-preview", "stretch-preview", trim_done)
     add("frame-fixes", "frame-fixes", trim_done)
     add("video-quality", "video-quality", ["frame-fixes"])
     add("encode", "encode-final", ["video-quality", *(["episode-splits"] if splits else [])], planned_gib=round(encode_gib, 2),
         estimate_basis=f"{out_frames} output frames × {ENCODE_BYTES_PER_OUTPUT_FRAME} B (v38 deliveries ≈ 72 KB/frame)")
     add("audio-quality", "audio-quality", [*audio_done])
-    add("remux", "remux", ["encode", "audio-quality"])
+    add("remux", "remux", ["encode", "audio-quality", *(["disc-chapters"] if disc_chapters else [])])
     add("qc", "qc-report", ["remux"])
     add("episode-report", "episode-report", ["qc", "stretch-preview"])
     link = (manifest.doc.get("sources") or {}).get("pair")

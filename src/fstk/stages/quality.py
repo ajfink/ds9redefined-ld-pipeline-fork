@@ -35,6 +35,8 @@ MAX_DEFECT_HEIGHT = 14
 SAMPLE_COUNT = 36
 GEOMETRY_SAMPLE_COUNT = 120   # frames kept for the crop measurement (top band, side edges); cheap: every frame is read
 METRIC_STRIDE = 24
+#: the person's letterbox choice (Episode › Crop the letterbox bars), an input so a change redoes the measurement
+LETTERBOX_FILE = "letterbox-choice.json"
 GRAIN_SAMPLE_FLOOR = 4
 
 
@@ -174,7 +176,9 @@ class VideoQuality(Stage):
         # cannot be proven complete, the encode reads the chain instead (same pictures) and the step must not fail
         # for the missing file (Legion 2026-12-03, S02E15: a restart mid-scan failed a finished 38-minute pass).
         optional = [outs[k] for k in ("lossless", "lossless_script") if k in outs]
-        return StepPlan(self.id, params, inputs=[base], space=space,
+        letterbox_file = ctx.root("reports") / LETTERBOX_FILE
+        extra = [letterbox_file] if letterbox_file.is_file() else []      # a changed choice redoes this step
+        return StepPlan(self.id, params, inputs=[base, *extra], space=space,
                         outputs=[p for p in outs.values() if p not in optional], optional_outputs=optional,
                         summary="measure + finish script" + (" + lossless intermediate" if lossless else ""),
                         data={"base": str(base), **{k: str(v) for k, v in outs.items()},
@@ -182,7 +186,7 @@ class VideoQuality(Stage):
                               "dvd": bool(m.get("mode.dvd_reference_available") is True and m.get("video.dvd_alignment")
                                           and m.artifact("dvd")),
                               "chroma_mode": str(params.get("chroma_denoise", "auto")),
-                              "lossless_on": lossless,
+                              "lossless_on": lossless, "letterbox": m.get("mode.letterbox_crop") is True,
                               "conceal": bool(params.get("conceal", True))})
 
     # ------------------------------------------------------------------ the pass
@@ -340,6 +344,11 @@ class VideoQuality(Stage):
 
         # ---- crop + aspect lock (owner 2026-11-30: the top band and the side bars, FINDING-LD-TOP-BAND-AND-SIDE-BARS)
         crop, crop_detail = geometry.ld_crop(geometry_ys)
+        letterboxed = False
+        if d.get("letterbox") and not dvd_luma:
+            # the person asked for the letterbox bars to be cut (off by default; ADR 0016 phase 2, B4)
+            crop, crop_detail["letterbox"] = geometry.letterbox(geometry_ys, crop)
+            letterboxed = bool(crop_detail["letterbox"].get("found"))
         report["geometry_detail"] = crop_detail
         src = ff.probe(Path(ctx.artifact_path("stack_master", m))).only("video")
         master_sar = Fraction(*[int(x) for x in (src.raw.get("sample_aspect_ratio") or "1:1").split(":")])
@@ -362,7 +371,7 @@ class VideoQuality(Stage):
                 report["geometry_dvd"]["flags"] = geometry_flags
         lock = geometry.lock_geometry(master_w=int(info["width"]), master_h=int(info["height"]),
                                       master_sar=master_sar, ld_crop=crop, dvd_dar=dvd_dar,
-                                      registration=registration, dvd_sar=dvd_sar)
+                                      registration=registration, dvd_sar=dvd_sar, letterboxed=letterboxed)
         report["geometry"] = lock
 
         # ---- hybrid cadence plan (advisory: lists video-origin stretches that 5->4 decimation would judder)

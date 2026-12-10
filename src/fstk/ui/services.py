@@ -640,6 +640,24 @@ class Services:
         atomic_write_json(path, plan)
         return path
 
+    def letterbox_crop(self, episode: str | EpisodeId) -> bool:
+        return self.workspace(episode).store.load().get("mode.letterbox_crop") is True
+
+    def set_letterbox_crop(self, episode: str | EpisodeId, on: bool, *, actor: str) -> None:
+        """Cut (or keep) the letterbox bars: recorded, and written to the file video-quality reads, so the next
+        delivery measures the picture again (and everything after it is redone)."""
+        from fstk.core.fsio import atomic_write_json
+        from fstk.core.timeutil import utc_now_iso
+        from fstk.stages.quality import LETTERBOX_FILE
+
+        ws = self.workspace(episode)
+        with ws.store.transaction(by=actor, reason="letterbox bars " + ("cut" if on else "kept")) as m:
+            m.set("mode.letterbox_crop", bool(on), by=actor, note="Episode › Crop the letterbox bars")
+        folder = self.profile.root("reports", ws.episode)
+        folder.mkdir(parents=True, exist_ok=True)
+        atomic_write_json(folder / LETTERBOX_FILE, {"schema": "fstk-letterbox-choice-v1", "crop": bool(on),
+                                                    "by": actor, "utc": utc_now_iso()})
+
     def splits_needed(self, episode: str | EpisodeId) -> bool:
         """Several episodes on this side: the person keeps or picks where each starts (ADR 0018)."""
         from fstk.stages.splits import needs_splits

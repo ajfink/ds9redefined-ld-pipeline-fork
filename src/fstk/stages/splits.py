@@ -33,7 +33,6 @@ THUMB_DIR = "episode-splits"
 INDEX = "index.json"
 WINDOW_S = 120                 # thumbnails per change: one per second, a minute either side of the suggestion
 MIN_BLACK_S = 0.3              # a break between episodes is at least this much black or blank
-PROBE_REACH = 12               # output frames probed either side of a chosen picture's estimated output frame
 
 
 def episodes_on_side(manifest) -> int:
@@ -97,12 +96,11 @@ def window(center: int, frames: int, rate: Fraction) -> list[int]:
 
 def output_frame_for(master_frame: int, probe_map: dict[int, int]) -> int:
     """The first output frame that shows ``master_frame`` or a later one."""
-    after = [k for k, m in probe_map.items() if m >= master_frame]
-    if not after:
+    from .frame_probe import first_output_at
+
+    k = first_output_at(master_frame, probe_map)
+    if k is None:
         raise GateError(f"the encode chain does not reach master frame {master_frame} near there")
-    k = min(after)
-    if k - 1 not in probe_map and k > 0:
-        raise GateError(f"the probe did not cover the frames before output frame {k}")
     return k
 
 
@@ -142,11 +140,10 @@ class EpisodeSplits(Stage):
             if len(points) != count or points != sorted(set(points)):
                 raise GateError(f"give {count} increasing master frame(s), one where each episode after the first "
                                 "starts")
+        from .frame_probe import trim_report
+
         script = ctx.artifact_path("encode_script", m)
-        trim = next((read_json(p) for p in sorted(reports.glob("video-trim-*.json"), reverse=True)
-                     if read_json(p).get("script") == str(script)), None)
-        if trim is None or "script_args" not in trim:
-            raise GateError("the trim report of the current encode script is missing: run video-trim again")
+        trim = trim_report(ctx, m)
         near = params.get("near")
         summary = (f"record where each of {count + 1} episodes starts" if points is not None or accept else
                    f"keep where each of {count + 1} episodes starts" if recorded and choice_file.is_file() else
@@ -158,8 +155,7 @@ class EpisodeSplits(Stage):
                               "thumbs": str(thumbs), "master": str(ctx.artifact_path("stack_master", m)),
                               "stack_frames": int(m.require("stack.frames")), "master_rate": rates.master_text,
                               "output_rate": rates.output_text, "frames": int(m.require("video.frames")),
-                              "trim": trim, "probe_json": str(ctx.root("probe") / "episode-splits-probe.json"),
-                              "probe_script": str(ctx.root("scripts") / "episode-splits-probe.vpy")})
+                              "trim": trim})
 
     def run(self, ctx, plan):
         d, m = plan.data, ctx.manifest
@@ -191,31 +187,15 @@ class EpisodeSplits(Stage):
 
     def _to_output(self, ctx, d, masters: list[int]) -> list[int]:
         """Chosen master frames → output frames, through the encode's own chain (exact for IVTC)."""
-        from fstk.media.cadence_map import ivtc_vpy_script
+        from .frame_probe import output_frames
 
-        args = dict(d["trim"]["script_args"])
-        picture = args.get("picture", "ivtc")
-        per = Fraction(d["output_rate"]) / Fraction(d["master_rate"])
-        if picture != "ivtc":                           # no decimation: the map is arithmetic
-            per = int(per)
-            return [max(0, (mf - int(args["pad"])) * per - int(args["trim_start"])) for mf in masters]
-        estimates = [int((mf - int(args["pad"])) * per) - int(args["trim_start"]) for mf in masters]
-        indices = sorted({i for e in estimates for i in range(e - PROBE_REACH, e + PROBE_REACH + 1) if i >= 0})
-        script = ivtc_vpy_script(args["source"], int(args["pad"]), int(args["trim_start"]), int(args["trim_end"]),
-                                 [tuple(r) for r in args["ranges"]], args["repair"],
-                                 expected_frames=int(args["expected_frames"]), probe_json=d["probe_json"],
-                                 chroma=args["chroma"], video_cycles={int(k): v for k, v in
-                                                                      (args.get("video_cycles") or {}).items()},
-                                 picture=picture, probe_indices=indices)
-        Path(d["probe_script"]).parent.mkdir(parents=True, exist_ok=True)
-        Path(d["probe_json"]).parent.mkdir(parents=True, exist_ok=True)
-        atomic_write_bytes(d["probe_script"], script.encode())
         ctx.report(0.5, "finding the chosen pictures in the encode's frames")
-        ctx.tool("vapoursynth").info(Path(d["probe_script"]))
-        if not Path(d["probe_json"]).is_file():
-            raise ArtifactError("the probe did not write its frame map")
-        probe = {int(k): int(v) for k, v in read_json(d["probe_json"])["map"].items()}
-        return [output_frame_for(mf, probe) for mf in masters]
+        got = output_frames(ctx, d["trim"], masters, master_rate=Fraction(d["master_rate"]),
+                            output_rate=Fraction(d["output_rate"]), name="episode-splits")
+        missing = [mf for mf, k in zip(masters, got, strict=True) if k is None or k < 0]
+        if missing:
+            raise GateError(f"master frame(s) {missing} are outside the delivered programme")
+        return [int(k) for k in got]
 
     def thumbnails(self, ctx, d) -> dict:
         from PIL import Image

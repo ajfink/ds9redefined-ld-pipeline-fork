@@ -36,6 +36,19 @@ def _colour(rates) -> list[str]:
     return ["-color_primaries", prim, "-color_trc", trc, "-colorspace", mat]
 
 
+def chapters_at(starts: list[tuple[str, float]], total_s: float) -> str:
+    """An FFMETADATA1 document with a chapter at each (title, start in seconds), each to the next (ms timebase)."""
+    def esc(text: str) -> str:
+        return "".join("\\" + c if c in "=;#\\\n" else c for c in text)
+
+    lines = [";FFMETADATA1"]
+    for n, (name, start) in enumerate(starts):
+        end = starts[n + 1][1] if n + 1 < len(starts) else total_s
+        lines += ["[CHAPTER]", "TIMEBASE=1/1000", f"START={round(start * 1000)}", f"END={round(end * 1000)}",
+                  f"title={esc(name)}"]
+    return "\n".join(lines) + "\n"
+
+
 def remux_args(*, video: Path, ld_audio: Path, fiveone: Path | None, srt: Path | None, capture: str,
                duration_s: float, out: Path, rates=None) -> tuple[list[str], list[tuple[str, int, str, str]]]:
     """Return FFmpeg args and the (label, input_index, source_selector, output_selector) identity pairs."""
@@ -72,8 +85,10 @@ def transcode_args(src: Path, track, out: Path) -> list[str]:
 
 
 def remux_tracks_args(*, video: Path, audio: list[tuple[Path, object]], srt: Path | None, capture: str,
-                      duration_s: float, out: Path, rates=None) -> tuple[list[str], list[tuple[str, int, str, str]]]:
-    """Like :func:`remux_args` for any delivered audio list ``[(file, AudioTrack), ...]`` (first is default)."""
+                      duration_s: float, out: Path, rates=None,
+                      chapters: Path | None = None) -> tuple[list[str], list[tuple[str, int, str, str]]]:
+    """Like :func:`remux_args` for any delivered audio list ``[(file, AudioTrack), ...]`` (first is default).
+    ``chapters``: an FFMETADATA file whose chapters the file carries (the disc's own, ADR 0016 phase 2)."""
     inputs = ["-i", str(video)]
     maps = ["-map", "0:v:0"]
     meta: list[str] = []
@@ -91,7 +106,11 @@ def remux_tracks_args(*, video: Path, audio: list[tuple[Path, object]], srt: Pat
         maps += ["-map", f"{len(audio) + 1}:s:0"]
         meta += ["-metadata:s:s:0", "title=English SDH (retimed)", "-metadata:s:s:0", "language=eng",
                  "-disposition:s:0", "0"]
-    args = ["-y", "-loglevel", "warning", *inputs, *maps,
+    chap: list[str] = []
+    if chapters is not None:
+        chap = ["-map_chapters", str(len(inputs) // 2)]
+        inputs += ["-i", str(chapters)]
+    args = ["-y", "-loglevel", "warning", *inputs, *maps, *chap,
             "-c", "copy", "-map_metadata", "1",
             "-metadata:s:v:0", video_title(capture, rates),
             "-disposition:v:0", "default", *meta, *_colour(rates),
