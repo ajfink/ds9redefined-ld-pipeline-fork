@@ -1917,6 +1917,67 @@ class MainWindow(QMainWindow):
             dlg.accept()
         self.raise_()
         self.activateWindow()
+        if self._supersede(path, what):
+            return
+        if self.start_plan(path):
+            self.set_banner(f"{what} — the work has started. Follow it on the Progress tab.", "good")
+        else:
+            self.set_banner(f"{what} — queued: it starts as soon as the current run ends.", "info")
+
+    def _supersede(self, path: str, what: str) -> bool:
+        """The episode already has work running or waiting with another plan: the queue would keep that and drop this
+        one, so the person's choice would do nothing (Legion 2026-12-10, Programme start… while the delivery ran).
+        Waiting: it takes this plan. Running: with the person's yes it is stopped and this plan starts when it has
+        stopped. True when handled here."""
+        from fstk.core.fsio import read_json
+        from fstk.workflow.queue import HELD, QUEUED, RUNNING
+
+        try:
+            plan = read_json(path)
+            item = self.services.queue_item(plan["episode"])
+        except (FstkError, OSError, ValueError, KeyError):
+            return False
+        if item is None or item.status not in (RUNNING, QUEUED, HELD) or str(item.plan) == str(path):
+            return False
+        if item.status in (QUEUED, HELD):
+            try:
+                self.queue_runner.store.replace_plan(item.id, path, plan["job"])
+            except FstkError:
+                return False
+            self.queue_panel.refresh()
+            self.set_banner(f"{what} — {item.episode}'s waiting {item.kind} will run with it.", "info")
+            return True
+        if QMessageBox.question(
+                self, "Stop the running work?",
+                f"{item.episode}'s {item.kind} is running ({item.step or 'working'}). {what} needs it to run again "
+                "with your choice.\n\nStop it now and start again with your choice? Finished steps are kept.",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.Yes) != QMessageBox.StandardButton.Yes:
+            self.set_banner(f"{what} — not started: {item.episode}'s {item.kind} is still running. Choose again "
+                            "when it has stopped.", "warn")
+            return True
+        self.queue_runner.cancel(item.id)
+        self.set_banner(f"{what} — stopping {item.episode}'s {item.kind}; your choice starts as soon as it has "
+                        "stopped.", "info")
+        self._after_stop(item.id, path, what, tries=0)
+        return True
+
+    def _after_stop(self, item_id: str, path: str, what: str, tries: int) -> None:
+        from fstk.workflow.queue import RUNNING
+
+        try:
+            running = self.queue_runner.store.get(item_id).status == RUNNING
+        except FstkError:
+            running = False
+        if running and tries < 1200:                       # up to ten minutes for the step to stop
+            QTimer.singleShot(500, lambda: self._after_stop(item_id, path, what, tries + 1))
+            return
+        if running:
+            self.set_banner(f"{what} — the running work did not stop; stop it on the Queue tab, then choose again.",
+                            "warn")
+            return
+        with contextlib.suppress(FstkError):
+            self.queue_runner.store.remove(item_id)        # the stopped job: the new plan carries its finished steps
         if self.start_plan(path):
             self.set_banner(f"{what} — the work has started. Follow it on the Progress tab.", "good")
         else:

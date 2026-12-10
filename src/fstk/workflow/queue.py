@@ -287,6 +287,19 @@ class QueueStore:
             self.save()
             return it, True
 
+    def replace_plan(self, item_id: str, plan: str | Path, job: str) -> Item:
+        """A waiting item takes a newer plan for its episode (a choice made in a review window while it waited), so
+        the choice is not dropped as a duplicate (Legion 2026-12-10)."""
+        with self.lock:
+            it = next((i for i in self.items if i.id == item_id), None)
+            if it is None:
+                raise FstkError(f"no queue item {item_id}")
+            if it.status not in (QUEUED, HELD):
+                raise FstkError(f"{it.episode}'s {it.kind} is {it.status}; only a waiting item takes a new plan")
+            it.plan, it.job, it.detail = str(plan), job, "takes the newer plan"
+            self.save()
+            return it
+
     def _add_one(self, episode: str, kind: str, group: str) -> Item:
         with self.lock:
             dup = next((i for i in self.items if i.episode == episode and i.kind == kind

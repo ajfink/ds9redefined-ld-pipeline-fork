@@ -251,3 +251,45 @@ def test_a_choice_made_without_the_pictures_gets_them_on_the_next_run(tmp_path):
     assert st["start"]["status"] == "passed" and len(ff.asked) == 120
     view = services.programme_start_view(FILM)
     assert len(view["thumbs"]) == 120 and view["chosen"]["start"] == "all"
+
+
+def test_a_choice_made_while_the_episode_waits_or_runs_is_not_dropped(tmp_path, monkeypatch):
+    """Legion 2026-12-10: Programme start… while S04E15's delivery was running did nothing; the queue kept the
+    running job and dropped the new plan. A waiting item now takes the new plan; a running one is stopped (with the
+    person's yes) and the new plan starts once it has stopped."""
+    from types import SimpleNamespace
+
+    from fstk.ui import app as app_mod
+    from fstk.ui.app import MainWindow
+    from fstk.ui.services import Services
+    from fstk.workflow.queue import RUNNING
+
+    prof, ws = _setup(tmp_path, TREK)
+    services = Services(prof)
+    store = services.queue_store()
+    doc = json.loads(Path(services.write_delivery_plan(TREK)).read_text())
+    doc["job"] = "delivery-ds9-s04e15-older"
+    old = ws.state_dir / "plans" / "delivery-ds9-s04e15-older.plan.json"
+    old.write_text(json.dumps(doc))
+    item, _ = store.add_plan(str(TREK), old, doc["job"])
+    new = services.write_programme_start_plan(TREK, None)
+    banners, started, cancelled = [], [], []
+    fake = SimpleNamespace(services=services, set_banner=lambda t, k: banners.append(t),
+                           queue_panel=SimpleNamespace(refresh=lambda: None),
+                           queue_runner=SimpleNamespace(store=store, cancel=cancelled.append),
+                           start_plan=lambda p: started.append(p) or True)
+    fake._after_stop = lambda *a, **k: MainWindow._after_stop(fake, *a, **k)
+    assert MainWindow._supersede(fake, str(new), "Finding where the programme starts")
+    assert store.get(item.id).plan == str(new) and started == []          # the waiting item runs the choice
+    assert not MainWindow._supersede(fake, str(new), "again")               # same plan: nothing to do
+    store.get(item.id).status = RUNNING
+    newer = Path(str(new).replace(".plan.json", "-newer.plan.json"))
+    newer.write_text(Path(new).read_text())
+    monkeypatch.setattr(app_mod.QMessageBox, "question", lambda *a, **k: app_mod.QMessageBox.StandardButton.Yes)
+    calls = []
+    monkeypatch.setattr(app_mod.QTimer, "singleShot", lambda ms, fn: calls.append(fn))
+    assert MainWindow._supersede(fake, str(newer), "Including everything")
+    assert cancelled == [item.id] and started == [] and calls               # waits for the step to stop
+    store.get(item.id).status = "stopped"
+    calls.pop()()
+    assert started == [str(newer)] and all(i.id != item.id for i in store.items)

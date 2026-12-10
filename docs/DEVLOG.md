@@ -3765,3 +3765,28 @@ nothing opened.
   opens with them, so the choice can be changed. When Star Trek's own rule finds the start, nothing opens.
 
 Tests: test_programme_start + 1. Full suite 1180 passed.
+
+## CP190 — A choice made while the episode runs is no longer dropped; dark scenes are not missing pictures (2026-12-10)
+
+**Legion, S04E15:** Programme start… and the restart did "nothing". The menu wrote a new delivery plan, but S04E15's
+delivery was already running, and the queue keeps the running item and returns it rather than adding a second
+one. So the new plan (and with it the thumbnails) never ran; the log only said "already in the queue". The
+restarted old job then trimmed from the "Include everything" choice recorded at 15:04 (master frame 0). The fade-up
+rule did not find the start.
+
+- `ui/app.py` `_supersede` (every review window's work goes through `run_from_window`): when the episode's queue
+  item is waiting with another plan, it takes the new plan (`QueueStore.replace_plan`). When it is running, the
+  person is asked to stop it. On yes it is cancelled and, once it has stopped, removed and the new plan started;
+  finished steps are carried over. On no, the banner says nothing was started.
+
+**Mac, S03E03:** QC flagged frame 48826 as a picture missing from every capture; the owner says it is programme
+material, a dark scene.
+
+- `qc/gates.split_dark_programme`: each single black frame's luma and its two neighbours' are read from the
+  deliverable. A frame whose neighbours are within `DARK_SCENE_STEP` (12 codes of mean luma) is a dark programme
+  frame: noted in the gate's detail, not counted, no review interval. Black between ordinary pictures is still
+  flagged. Grain was tried first and rejected: the encode rings a flat black frame cut in hard (std ≈ 5 codes).
+  When the frames cannot be read, all stay flagged.
+
+Tests: test_programme_start + 1 (a waiting item takes the plan; a running one is stopped with a yes and the plan
+starts after); test_qc_stage + 2 (black in a dark scene passes; the neighbour rule). Full suite 1183 passed.

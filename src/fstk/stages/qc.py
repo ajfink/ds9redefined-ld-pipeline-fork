@@ -30,6 +30,7 @@ Gates (v38 numbering in brackets):
 """
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 
 from fstk.core.errors import FstkError, GateError
@@ -132,6 +133,23 @@ class QcReport(Stage):
                         data={"key": key, "deliverable": str(deliverable), "json": str(json_out),
                               "md": str(md_out), "run": run})
 
+    @staticmethod
+    def _dark_programme(ctx, ff, deliverable: Path, blips: list[dict]) -> tuple[list[dict], list[dict]]:
+        """Split the single black frames into pictures missing from every capture (black between ordinary pictures)
+        and dark programme frames (in a dark scene, the neighbours nearly as dark), from the delivered luma. When the frames cannot be read, all stay flagged."""
+        from fstk.qc.gates import split_dark_programme
+
+        try:
+            v = ff.probe(deliverable).only("video").raw
+            want = sorted({i for h in blips[:50] for i in (h["frame"] - 1, h["frame"], h["frame"] + 1) if i >= 0})
+            luma = ff.luma_frames(deliverable, want, int(v["width"]), int(v["height"]), cancel=ctx.cancel)
+        except (FstkError, OSError, ValueError, KeyError) as exc:
+            logging.getLogger("fstk.qc").info("single black frames: could not read their luma (%s); all stay flagged",
+                                              exc)
+            return blips, []
+        missing, dark = split_dark_programme(blips[:50], luma)
+        return missing + blips[50:], dark
+
     # -- gates
     def _decode_gates(self, ctx, m, deliverable: Path, evidence: dict, review: list) -> tuple[list[Gate], dict]:
         ff = ctx.tool("ffmpeg")
@@ -156,11 +174,18 @@ class QcReport(Stage):
             found = single_black_frames(scan.events, end_s=scan.frames / fps, fps=fps)
             blips = [h for h in found if not h.get("at_end")]
             ending = [h for h in found if h.get("at_end")]
+            dark: list[dict] = []
+            if blips and not scan.errors:
+                blips, dark = self._dark_programme(ctx, ff, deliverable, blips)
             measured["single_black_frames"] = len(blips)
+            measured["dark_programme_frames"] = [h["frame"] for h in dark]
             review += black_review_intervals(blips)
             detail = (f"blackdetect events={len(scan.events)}; single black frames={len(blips)}"
                       + (f"; {len(ending)} more in the last {END_GRACE_S:.0f} s (end of the programme, not counted: "
-                         f"frame{'s' if len(ending) > 1 else ''} {[h['frame'] for h in ending]})" if ending else ""))
+                         f"frame{'s' if len(ending) > 1 else ''} {[h['frame'] for h in ending]})" if ending else "")
+                      + (f"; {len(dark)} dark programme frame(s) not counted (in a dark scene, the neighbours nearly as "
+                         f"dark): "
+                         f"{[h['frame'] for h in dark[:20]]}" if dark else ""))
             if scan.errors:
                 gates.append(Gate(name, "FAIL", f"{len(scan.errors)} decoder error line(s): {scan.errors[:3]}; {detail}"))
             elif blips:

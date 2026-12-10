@@ -25,11 +25,14 @@ SOURCE_INPUTS = ["-f", "lavfi", "-i", "testsrc2=size=768x484:rate=24000/1001",
 BLEND = "[1:v]format=yuv420p[c];[0:v][c]blend=all_mode=average"
 
 
-def build(path, *, black_frame=None, audio=None):
-    """x265 Main10 768×484 video + LD FLAC (a generated tone, or a stream copy of ``audio``)."""
+def build(path, *, black_frame=None, audio=None, dark_scene=False):
+    """x265 Main10 768×484 video + LD FLAC (a generated tone, or a stream copy of ``audio``). ``dark_scene``: the
+    black frame sits in a dark scene (its neighbours dimmed to just above black), as programme material does."""
     vf = "format=yuv420p10le"
     if black_frame is not None:
-        vf = f"drawbox=enable='eq(n,{black_frame})':color=black:t=fill," + vf
+        dim = (f"lutyuv=y='16+(val-16)/8':u=128:v=128:enable='between(n,{black_frame - 24},{black_frame + 24})',"
+               if dark_scene else "")
+        vf = f"{dim}drawbox=enable='eq(n,{black_frame})':color=black:t=fill," + vf
     if audio is None:
         audio_in = ["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100"]
         audio_codec = ["-c:a", "flac", "-sample_fmt", "s16", "-ac", "2", "-t", f"{DURATION:.6f}"]
@@ -111,6 +114,38 @@ def test_single_black_frame_warns_with_a_review_interval(env):
     assert gate["status"] == "WARN", json.dumps(rep["results"], indent=1)[:3000]
     assert [iv["id"] for iv in rep["review_intervals"]] == [f"black-f{BLACK}"]
     assert rep["review_intervals"][0]["start_s"] < BLACK / (24000 / 1001)
+
+
+def test_a_black_frame_in_a_dark_scene_is_not_a_missing_picture(env):
+    """Mac 2026-12-10: S03E03 frame 48826 was a dark scene, flagged as a picture missing from every capture. Black
+    among dark pictures is programme material; only black between ordinary pictures is flagged."""
+    prof, out = env
+    d = out / "S01E20-23.976-padfixed.mkv"
+    build(d, black_frame=BLACK, dark_scene=True)
+    setup(prof, out, d)
+    run(prof, "q3")
+    rep = _report(prof)
+    gate = next(r for r in rep["results"] if r["gate"] == "full decode + single black frames")
+    assert gate["status"] == "PASS", json.dumps(rep["results"], indent=1)[:3000]
+    assert f"dark programme frame(s) not counted (in a dark scene, the neighbours nearly as dark): [{BLACK}]" \
+        in gate["detail"]
+    assert rep["review_intervals"] == []
+
+
+def test_split_dark_programme_by_its_neighbours():
+    import numpy as np
+
+    from fstk.qc.gates import split_dark_programme
+
+    def pic(v):
+        return np.full((4, 4), float(v))
+
+    blips = [{"frame": 10}, {"frame": 20}, {"frame": 30}]
+    luma = {9: pic(90), 10: pic(16), 11: pic(95), 19: pic(22), 20: pic(17), 21: pic(25), 30: pic(16), 31: pic(18)}
+    missing, dark = split_dark_programme(blips, luma)
+    assert [h["frame"] for h in missing] == [10, 30] and [h["frame"] for h in dark] == [20]
+    assert dark[0]["neighbour_step"] == 8.0 and missing[0]["neighbour_step"] == 79.0
+    assert "neighbour_step" not in missing[1]             # a neighbour could not be read: stays flagged
 
 
 def _no_dvd_episode(prof, out):

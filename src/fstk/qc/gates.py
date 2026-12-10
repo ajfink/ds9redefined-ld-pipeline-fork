@@ -125,6 +125,29 @@ def single_black_frames(events: list[tuple[float, float, float]], *, end_s: floa
     return out
 
 
+#: A picture missing from every capture is black between two ordinary pictures; a dark programme frame sits in a
+#: dark scene, its neighbours nearly as dark (Mac 2026-12-10: S03E03 frame 48826, a dark scene, was flagged as
+#: missing). Grain alone does not tell them apart: the encode rings a flat black frame cut in hard (std ≈ 5 codes).
+#: The largest difference, in 8-bit luma codes, between the frame's mean and either neighbour's for a dark scene.
+DARK_SCENE_STEP = 12.0
+
+
+def split_dark_programme(blips: list[dict], luma: dict) -> tuple[list[dict], list[dict]]:
+    """(missing pictures, dark programme frames). ``luma``: decoded luma planes by frame index for each blip and its
+    two neighbours. A blip without both neighbours stays missing."""
+    missing, dark = [], []
+    for h in blips:
+        f = h["frame"]
+        if not all(i in luma for i in (f - 1, f, f + 1)):
+            missing.append(h)
+            continue
+        mean = float(luma[f].mean())
+        step = max(abs(float(luma[i].mean()) - mean) for i in (f - 1, f + 1))
+        row = {**h, "luma_mean": round(mean, 2), "neighbour_step": round(step, 2)}
+        (dark if step <= DARK_SCENE_STEP else missing).append(row)
+    return missing, dark
+
+
 # --------------------------------------------------------------------------- stream inventory
 def expected_raster(crop: dict | None, master: tuple[int, int] = STACK_RASTER) -> tuple[int, int]:
     """The delivered picture size: the stack raster less the crop video-quality recorded (none: uncropped).
