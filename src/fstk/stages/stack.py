@@ -203,7 +203,7 @@ class StackReference(Stage):
                               "master": str(master), "report": str(report), "scratch": str(stack_dir / "scratch"),
                               "recorded_reference": m.get("stack.reference"),
                               "recorded_frames": m.get("stack.frames"),
-                              "labels": m.capture_labels})
+                              "labels": m.capture_labels, "system": m.get("video.system")})
 
     def run(self, ctx, plan):
         orc = ctx.tool("orc")
@@ -213,7 +213,7 @@ class StackReference(Stage):
             return self._single(ctx, plan, orc, labels[0], paths[labels[0]])
         recorded = plan.data["recorded_reference"]
         first = recorded if recorded in labels else sorted(labels)[0]
-        template = bundled_template()
+        template = bundled_template(plan.data.get("system"))
         scratch = Path(plan.data["scratch"])
         passes = []
         decision = None
@@ -322,7 +322,7 @@ class StackReference(Stage):
         recorded_frames = plan.data.get("recorded_frames")
         scratch = Path(plan.data["scratch"])
         project = scratch / "single.orcprj"
-        text = build_single_project(bundled_template(), label, path, Path(plan.data["master"]),
+        text = build_single_project(bundled_template(plan.data.get("system")), label, path, Path(plan.data["master"]),
                                     f"{ctx.episode.code} single capture {label}")
         atomic_write_bytes(project, text.encode("utf-8"))
         ctx.report(0.05, f"one capture ({label}), nothing to stack: Orc measures its frame map")

@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import io
 import math
+from fractions import Fraction
 from pathlib import Path
 
 from fstk.core.errors import ArtifactError, GateError
@@ -40,13 +41,17 @@ def needs_choice(episode, manifest) -> bool:
     return episode.series not in TREK and manifest.get("mode.dvd_reference_available") is False
 
 
-def second_frame(second: int) -> int:
-    """The first master frame at or after ``second`` (29.97 frames a second)."""
-    return math.ceil(second * FPS_NUM / FPS_DEN)
+def second_frame(second: int, master: Fraction = Fraction(FPS_NUM, FPS_DEN)) -> int:
+    """The first master frame at or after ``second`` (29.97 frames a second; 25 for PAL, ADR 0016)."""
+    return math.ceil(second * master)
 
 
-def choice_frame(start) -> int:
-    return 0 if start == "all" else second_frame(int(start))
+def choice_frame(start, master: Fraction = Fraction(FPS_NUM, FPS_DEN)) -> int:
+    return 0 if start == "all" else second_frame(int(start), master)
+
+
+def _master(d: dict) -> Fraction:
+    return Fraction(d.get("master_rate") or f"{FPS_NUM}/{FPS_DEN}")
 
 
 def parse_start(value) -> str | int:
@@ -81,6 +86,9 @@ class ProgrammeStart(Stage):
 
     def plan(self, ctx, params):
         m = ctx.manifest
+        from fstk.media.rates import project_rates
+
+        rates = project_rates(m)
         start = parse_start(params["start"]) if params.get("start") not in (None, "") else None
         reports, thumbs = ctx.root("reports"), ctx.root("evidence") / THUMB_DIR
         master = ctx.artifact_path("stack_master", m)
@@ -95,11 +103,13 @@ class ProgrammeStart(Stage):
         elif start is None:
             summary = f"make {THUMBS} thumbnails of the first two minutes for you to choose where the programme starts"
         else:
-            summary = f"record the programme start: {describe({'start': start, 'master_frame': choice_frame(start)})}"
+            summary = (f"record the programme start: "
+                       f"{describe({'start': start, 'master_frame': choice_frame(start, rates.master)})}")
         return StepPlan(self.id, params, inputs=[master], outputs=[choice_file] if start is not None or recorded else [],
                         input_scope={str(master): "head-tail"}, summary=summary,
                         data={"start": start, "chosen_utc": when, "master": str(master), "choice_file": str(choice_file),
-                              "thumbs": str(thumbs), "frames": int(m.require("stack.frames"))})
+                              "thumbs": str(thumbs), "frames": int(m.require("stack.frames")),
+                              "master_rate": rates.master_text})
 
     def run(self, ctx, plan):
         d, m = plan.data, ctx.manifest
@@ -113,7 +123,7 @@ class ProgrammeStart(Stage):
             raise GateError("choose where the programme starts: pick one of the 120 thumbnails of the first two "
                             "minutes, or Include everything (Episode › Programme start…)")
         start = d["start"]
-        frame = choice_frame(start)
+        frame = choice_frame(start, _master(d))
         if frame >= d["frames"]:
             raise GateError(f"the master has {d['frames']} frames; second {start} (frame {frame}) is past its end")
         now = utc_now_iso()
@@ -134,8 +144,9 @@ class ProgrammeStart(Stage):
 
         folder = Path(d["thumbs"])
         folder.mkdir(parents=True, exist_ok=True)
-        seconds = [s for s in range(THUMBS) if second_frame(s) < d["frames"]]
-        frames = {s: second_frame(s) for s in seconds}
+        rate = _master(d)
+        seconds = [s for s in range(THUMBS) if second_frame(s, rate) < d["frames"]]
+        frames = {s: second_frame(s, rate) for s in seconds}
         ctx.report(0.05, f"making {len(seconds)} thumbnails of the first two minutes")
         got = ctx.tool("ffmpeg").frames_by_index(d["master"], list(frames.values()), THUMB_W, THUMB_H,
                                                   cancel=ctx.cancel, frame_count=d["frames"])

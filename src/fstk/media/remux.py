@@ -22,8 +22,22 @@ from typing import Any
 from fstk.core.errors import ArtifactError
 
 
+def video_title(capture: str, rates=None) -> str:
+    """The video stream's title (ADR 0016: the picture's treatment and rate; NTSC film unchanged)."""
+    if rates is None or rates.ivtc:
+        return f"title=LaserDisc {capture}, 3:2 pulldown removed, 23.976p"
+    return f"title=LaserDisc {capture}, {rates.treatment}, {rates.label}"
+
+
+def _colour(rates) -> list[str]:
+    from fstk.media.encode import colour_for
+
+    prim, trc, mat = colour_for(rates)       # an interlaced encode's field order is copied with the stream
+    return ["-color_primaries", prim, "-color_trc", trc, "-colorspace", mat]
+
+
 def remux_args(*, video: Path, ld_audio: Path, fiveone: Path | None, srt: Path | None, capture: str,
-               duration_s: float, out: Path) -> tuple[list[str], list[tuple[str, int, str, str]]]:
+               duration_s: float, out: Path, rates=None) -> tuple[list[str], list[tuple[str, int, str, str]]]:
     """Return FFmpeg args and the (label, input_index, source_selector, output_selector) identity pairs."""
     inputs = ["-i", str(video), "-i", str(ld_audio)]
     maps = ["-map", "0:v:0", "-map", "1:a:0"]
@@ -45,9 +59,8 @@ def remux_args(*, video: Path, ld_audio: Path, fiveone: Path | None, srt: Path |
                  "-disposition:s:0", "0"]
     args = ["-y", "-loglevel", "warning", *inputs, *maps,
             "-c", "copy", "-map_metadata", "1",
-            "-metadata:s:v:0", f"title=LaserDisc {capture}, 3:2 pulldown removed, 23.976p",
-            "-disposition:v:0", "default", *meta,
-            "-color_primaries", "smpte170m", "-color_trc", "smpte170m", "-colorspace", "smpte170m",
+            "-metadata:s:v:0", video_title(capture, rates),
+            "-disposition:v:0", "default", *meta, *_colour(rates),
             "-color_range", "tv", "-max_interleave_delta", "0", "-t", str(duration_s), str(out)]
     return args, pairs
 
@@ -59,7 +72,7 @@ def transcode_args(src: Path, track, out: Path) -> list[str]:
 
 
 def remux_tracks_args(*, video: Path, audio: list[tuple[Path, object]], srt: Path | None, capture: str,
-                      duration_s: float, out: Path) -> tuple[list[str], list[tuple[str, int, str, str]]]:
+                      duration_s: float, out: Path, rates=None) -> tuple[list[str], list[tuple[str, int, str, str]]]:
     """Like :func:`remux_args` for any delivered audio list ``[(file, AudioTrack), ...]`` (first is default)."""
     inputs = ["-i", str(video)]
     maps = ["-map", "0:v:0"]
@@ -80,9 +93,8 @@ def remux_tracks_args(*, video: Path, audio: list[tuple[Path, object]], srt: Pat
                  "-disposition:s:0", "0"]
     args = ["-y", "-loglevel", "warning", *inputs, *maps,
             "-c", "copy", "-map_metadata", "1",
-            "-metadata:s:v:0", f"title=LaserDisc {capture}, 3:2 pulldown removed, 23.976p",
-            "-disposition:v:0", "default", *meta,
-            "-color_primaries", "smpte170m", "-color_trc", "smpte170m", "-colorspace", "smpte170m",
+            "-metadata:s:v:0", video_title(capture, rates),
+            "-disposition:v:0", "default", *meta, *_colour(rates),
             "-color_range", "tv", "-max_interleave_delta", "0", "-t", str(duration_s), str(out)]
     return args, pairs
 

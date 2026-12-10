@@ -17,6 +17,22 @@ from fstk.core.errors import ArtifactError
 X265_PARAMS = ("colorprim=smpte170m:transfer=smpte170m:colormatrix=smpte170m:"
                "range=limited:log-level=error:info=0")
 OUTPUT_RATE = Fraction(24000, 1001)
+#: Colour signalling (primaries, transfer, matrix) by system (ADR 0016). NTSC is v38's SMPTE 170M; PAL is BT.470BG
+#: (the matrix is the same BT.601 one; the primaries and transfer are PAL's).
+COLOUR = {"NTSC": ("smpte170m", "smpte170m", "smpte170m"), "PAL": ("bt470bg", "gamma28", "bt470bg")}
+
+
+def colour_for(rates) -> tuple[str, str, str]:
+    return COLOUR["PAL" if rates is not None and rates.pal else "NTSC"]
+
+
+def x265_params(rates=None) -> str:
+    prim, trc, mat = colour_for(rates)
+    if (prim, trc, mat) == COLOUR["NTSC"]:
+        return X265_PARAMS
+    x265_trc = {"gamma28": "bt470bg"}.get(trc, trc)      # x265 names BT.470BG's transfer bt470bg
+    return (f"colorprim={prim}:transfer={x265_trc}:colormatrix={mat}:"
+            "range=limited:log-level=error:info=0")
 DURATION_TOLERANCE_S = 0.002
 
 #: Chroma of the delivered video. The stack master is ``yuv422p10le``, so **422 keeps the master's
@@ -59,12 +75,14 @@ DEFAULT_PRESET = "slow"
 
 def final_encode_args(*, aspect: str, frames: int, duration_s: float, capture: str, out: str,
                       chroma: str | None = None, preset: str | None = None, settings=None,
-                      pass_no: int | None = None, stats: str | None = None) -> list[str]:
+                      pass_no: int | None = None, stats: str | None = None, rates=None) -> list[str]:
     """FFmpeg arguments after the ``-f yuv4mpegpipe -i -`` input.
 
     ``settings`` (``fstk.config.output.OutputSettings``) picks the encoder and quality; without it the
     v38 recipe is used (x265 CRF 14 / slow / tune grain). ``chroma``/``preset`` override the settings
-    (per-episode chroma decision; smoke-run presets). Pass 1 of a two-pass encode writes nowhere."""
+    (per-episode chroma decision; smoke-run presets). Pass 1 of a two-pass encode writes nowhere.
+    ``rates`` (``fstk.media.rates.Rates``, ADR 0016; default NTSC film) sets the stream title; an interlaced
+    output is stored as whole frames flagged top field first, so players deinterlace it."""
     from fstk.config.output import DEFAULTS, OutputSettings, video_args
 
     if frames <= 0 or duration_s <= 0:
@@ -83,12 +101,18 @@ def final_encode_args(*, aspect: str, frames: int, duration_s: float, capture: s
     if enc.presets and str(video["preset"]) not in enc.presets:
         raise ArtifactError(f"unknown {enc.label} preset {video['preset']!r}")
     settings = OutputSettings(video, settings.audio, settings.overridden)
-    codec = video_args(settings, base_params=X265_PARAMS, pass_no=pass_no, stats=stats)
+    prim, trc, mat = colour_for(rates)
+    codec = video_args(settings, base_params=x265_params(rates), pass_no=pass_no, stats=stats,
+                       colour=(prim, trc, mat))
     target = ["-f", "null", "-"] if pass_no == 1 else [out]
-    title = ["-metadata:s:v:0", f"title=LaserDisc {capture}, measured IVTC, 23.976p"]
+    if rates is None or rates.ivtc:
+        title = ["-metadata:s:v:0", f"title=LaserDisc {capture}, measured IVTC, 23.976p"]
+    else:
+        title = ["-metadata:s:v:0", f"title=LaserDisc {capture}, {rates.treatment}, {rates.label}"]
+    fields = ["-field_order", "tt"] if rates is not None and rates.interlaced else []
     return ["-map", "0:v:0", "-an", "-sn", "-aspect", aspect, *codec,
-            "-color_primaries", "smpte170m", "-color_trc", "smpte170m",
-            "-colorspace", "smpte170m", "-color_range", "tv",
+            "-color_primaries", prim, "-color_trc", trc,
+            "-colorspace", mat, "-color_range", "tv", *fields,
             "-frames:v", str(frames), "-t", str(duration_s),
             *([] if pass_no == 1 else title),
             "-max_muxing_queue_size", "8192", *target]
@@ -97,7 +121,8 @@ def final_encode_args(*, aspect: str, frames: int, duration_s: float, capture: s
 def check_encoded_stream(stream: dict[str, Any], *, probe_frames: int, decoded_frames: int | None,
                          decode_errors: list[str], duration_s: float | None, expected_frames: int,
                          expected_duration_s: float, expected_raster: tuple[int, int] | None,
-                         chroma: str | None = None, expected: dict[str, Any] | None = None) -> list[str]:
+                         chroma: str | None = None, expected: dict[str, Any] | None = None,
+                         rate: str = "24000/1001") -> list[str]:
     """v38 ``validate_encoded_video`` checks, returned as issues (empty = pass)."""
     issues = []
     if probe_frames != expected_frames:
@@ -112,8 +137,9 @@ def check_encoded_stream(stream: dict[str, Any], *, probe_frames: int, decoded_f
         issues.append(f"encoded profile is {stream.get('profile')!r}, expected {spec['profile']}")
     if stream.get("pix_fmt") != spec["pix_fmt"]:
         issues.append(f"encoded pixel format is {stream.get('pix_fmt')!r}, expected {spec['pix_fmt']}")
-    if stream.get("r_frame_rate") not in ("24000/1001",):
-        issues.append(f"encoded rate is {stream.get('r_frame_rate')!r}, expected 24000/1001")
+    want_rate = rate if "/" in rate else f"{rate}/1"
+    if stream.get("r_frame_rate") not in (want_rate,):
+        issues.append(f"encoded rate is {stream.get('r_frame_rate')!r}, expected {want_rate}")
     if decoded_frames != expected_frames:
         issues.append(f"full FFmpeg null decode counted {decoded_frames}; expected {expected_frames}")
     if decode_errors:

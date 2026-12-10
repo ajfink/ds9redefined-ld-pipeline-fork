@@ -104,9 +104,11 @@ def no_dvd_programme_start(flat: np.ndarray) -> tuple[int, list[str]]:
     return found[0], notes
 
 
-def decide(probe: dict, *, flat: np.ndarray, origin: int, tail_cut: int | None, exact: bool = False) -> TrimDecision:
+def decide(probe: dict, *, flat: np.ndarray, origin: int, tail_cut: int | None, exact: bool = False,
+           master_fps: float = FPS) -> TrimDecision:
     """``probe``: the IVTC probe JSON (``frames``, ``map`` output frame → master frame). ``exact``: ``origin`` is the
-    person's chosen start (programme-start): the output starts there, with no fade-up search and no black lead."""
+    person's chosen start (programme-start): the output starts there, with no fade-up search and no black lead.
+    ``master_fps``: the master's rate (ADR 0016; 25 for PAL), for ``delta_s``."""
     mapping = {int(k): int(v) for k, v in probe["map"].items()}
     n = int(probe["frames"])
     notes = []
@@ -141,6 +143,6 @@ def decide(probe: dict, *, flat: np.ndarray, origin: int, tail_cut: int | None, 
     frames = n - head - tail
     if frames <= 0:
         raise ValueError("trims leave no frames")
-    return TrimDecision(head_trim=head, tail_trim=tail, frames=frames, delta_s=mapping[head] / FPS,
+    return TrimDecision(head_trim=head, tail_trim=tail, frames=frames, delta_s=mapping[head] / master_fps,
                         head_master_frame=mapping[head], fade_up_master_frame=fade, tail_last_master_frame=last_m,
                         full_frames=n, notes=notes)

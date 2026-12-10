@@ -32,6 +32,12 @@ def series_display_name(episode, identity: dict | None = None) -> str:
     return SERIES_FILE_NAMES.get(episode.series) or _safe((identity or {}).get("series_name")) or episode.series
 
 
+def _rates(d):
+    from fstk.media.rates import rates_for
+
+    return rates_for(**(d.get("rates") or {}))
+
+
 def final_stem(episode, title: str | None, identity: dict | None = None) -> str:
     """The delivered file's name without ".mkv". A series episode: "<Series> - <SxxEyy> - <Title> - LD"; a film
     (ADR 0015): "<Title> (<Year>) - LD". Characters Windows or macOS refuse in a file name are dropped (":" becomes
@@ -106,6 +112,7 @@ class Remux(Stage):
                         data={**{k: str(v) for k, v in inputs.items()}, "out": str(out), "report": str(report),
                               "tmp": str(out.with_name(out.stem + ".tmp" + out.suffix)),
                               "duration": m.require("video.duration_s"), "capture": m.require("audio.capture"),
+                              "rates": {"system": m.get("video.system"), "picture": m.get("mode.picture")},
                               "want_51": want_51, "want_srt": want_srt,
                               "layout": [t.to_dict() for t in tracks],
                               "encoded_dir": str(ctx.root("audio") / "delivery" / out.stem)})
@@ -144,7 +151,7 @@ class Remux(Stage):
         ctx.report(0.8, "muxing")
         args, pairs = remux_tracks_args(video=Path(d["video"]), audio=delivered,
                                         srt=Path(d["srt"]) if d.get("srt") else None, capture=d["capture"],
-                                        duration_s=d["duration"], out=Path(d["tmp"]))
+                                        duration_s=d["duration"], out=Path(d["tmp"]), rates=_rates(d))
         Path(d["tmp"]).parent.mkdir(parents=True, exist_ok=True)
         res = ff.run(args, name="remux", cancel=ctx.cancel)
         tmp = Path(d["tmp"])

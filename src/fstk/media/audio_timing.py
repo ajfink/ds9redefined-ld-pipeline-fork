@@ -68,7 +68,7 @@ def wav_info(path: Path) -> dict:
         raise PipelineError(f"cannot read exact PCM WAV sample count from {path}: {e}") from e
 
 
-def summarize_timing(sample_rate: int, sample_count: int, stack_frames: int) -> dict:
+def summarize_timing(sample_rate: int, sample_count: int, stack_frames: int, *, master_fps: float = FPS) -> dict:
     """The no-DVD duration model: the native EFM audio spans the same disc time as the stack.
 
     The stack has no inserted frames (ADR 0004 removed Orc's CLV time-code PADs), so the audio's
@@ -78,8 +78,8 @@ def summarize_timing(sample_rate: int, sample_count: int, stack_frames: int) -> 
     if sample_rate <= 0 or sample_count <= 0 or stack_frames <= 0:
         raise PipelineError("sample rate, sample count, and stack frame count must be positive")
     raw_duration = sample_count / sample_rate
-    stack_duration = stack_frames / FPS
-    raw_equiv_frames = raw_duration * FPS
+    stack_duration = stack_frames / master_fps
+    raw_equiv_frames = raw_duration * master_fps
     rate = sample_rate * raw_duration / stack_duration
     intermediate_rate = round(INTERMEDIATE_FACTOR * rate)
     effective_rate = intermediate_rate / INTERMEDIATE_FACTOR

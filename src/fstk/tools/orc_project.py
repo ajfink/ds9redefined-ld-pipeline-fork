@@ -337,10 +337,38 @@ def map_frame_count(ranges: str) -> int:
     return total
 
 
-def bundled_template() -> str:
+#: Orc's chroma decoder for each system (ADR 0016). The template is NTSC (ntsc3d, phase compensation on); a PAL
+#: project uses the PAL Transform 3D decoder, ld-chroma-decoder's best PAL decoder. First real-Orc PAL run owed.
+PAL_DECODER = "transform3d"
+
+
+def template_for_system(text: str, system: str | None) -> str:
+    """The stack template for the captures' video system; NTSC (or unknown) returns the template unchanged."""
+    system = (system or "NTSC").upper()
+    if system == "NTSC":
+        return text
+    if system == "PAL-M":           # NTSC rates and decoder; only the format line differs
+        return re.sub(r"(?m)^(  video_format:\s*)NTSC\s*$", r"\1PAL-M", text)
+    if system != "PAL":
+        raise PipelineError(f"no Orc template for video system {system!r}")
+    out, n = re.subn(r"(?m)^(  video_format:\s*)NTSC\s*$", r"\1PAL", text)
+    if n != 1:
+        raise PipelineError("the stack template does not say video_format: NTSC once")
+    out, n = re.subn(r"(?m)^(        decoder_type:\n          type: string\n          value: )ntsc3d$",
+                     rf"\g<1>{PAL_DECODER}", out)
+    if n != 1:
+        raise PipelineError("the stack template's video sink has no ntsc3d decoder to replace")
+    # NTSC-only option: off for PAL
+    out = re.sub(r"(?m)^(        ntsc_phase_comp:\n          type: bool\n          value: )true$", r"\1false", out)
+    return out
+
+
+def bundled_template(system: str | None = None) -> str:
+    """The packaged stack template, for ``system`` (``video.system``; unset = NTSC, the template as it is)."""
     from importlib.resources import files
 
-    return files("fstk.templates").joinpath("stack_template.orcprj").read_text(encoding="utf-8")
+    text = files("fstk.templates").joinpath("stack_template.orcprj").read_text(encoding="utf-8")
+    return template_for_system(text, system)
 
 
 # ------------------------------------------------------------------------------ CLV time-code pads

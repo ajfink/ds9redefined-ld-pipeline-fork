@@ -76,7 +76,9 @@ def delivery_plan(manifest, *, job: str | None = None) -> dict[str, Any]:
     if not stack_frames:
         raise FstkError("run intake first: stack.frames is not measured")
     master_gib = stack_frames * MASTER_BYTES_PER_STACK_FRAME / 2**30
-    out_frames = manifest.get("video.frames") or int(stack_frames * 0.8)
+    from fstk.media.rates import project_rates
+
+    out_frames = manifest.get("video.frames") or int(stack_frames * project_rates(manifest).per_master)
     encode_gib = out_frames * ENCODE_BYTES_PER_OUTPUT_FRAME / 2**30
     steps: list[dict[str, Any]] = []
 

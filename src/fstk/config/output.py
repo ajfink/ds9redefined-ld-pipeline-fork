@@ -286,7 +286,7 @@ def effective(profile, manifest=None) -> OutputSettings:
 
 # ------------------------------------------------------------------------------------------ recipes
 def video_args(settings: OutputSettings, *, base_params: str, pass_no: int | None = None,
-               stats: str | None = None) -> list[str]:
+               stats: str | None = None, colour: tuple[str, str, str] | None = None) -> list[str]:
     """Codec part of the FFmpeg output arguments (``-c:v`` … up to, not including, colour/frames/output)."""
     v, enc = settings.video, settings.encoder
     pix = enc.probe[v["chroma"]][1]
@@ -306,7 +306,9 @@ def video_args(settings: OutputSettings, *, base_params: str, pass_no: int | Non
         args += ["-profile:v", profile, "-preset", str(v["preset"])]
         if v["tune"] != "none":
             args += ["-tune", v["tune"]]
-        x264 = "colorprim=smpte170m:transfer=smpte170m:colormatrix=smpte170m:fullrange=off"
+        prim, trc, mat = colour or ("smpte170m", "smpte170m", "smpte170m")
+        trc = "bt470bg" if trc == "gamma28" else trc          # x264's name for BT.470BG's transfer
+        x264 = f"colorprim={prim}:transfer={trc}:colormatrix={mat}:fullrange=off"
         x264 += "".join(f":{k}={val}" if val else f":{k}" for k, val in extra.items())
         args += ["-x264-params", x264]
         if v["mode"] == "bitrate" and pass_no:

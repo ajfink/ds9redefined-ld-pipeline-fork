@@ -179,12 +179,36 @@ def folder_disagrees(scan: dict, episode) -> str | None:
     return None
 
 
+def capture_system(folder: Path, scan: dict) -> str | None:
+    """The captures' video system from their ld-decode JSONs (ADR 0016). Captures that disagree are refused; a JSON
+    that does not say is left unmeasured (NTSC is then assumed, as before CP178, and the notes say so)."""
+    from fstk.media.rates import system_from_json
+
+    found: dict[str, str] = {}
+    for cap in scan["captures"]:
+        name = cap.get("json_file")
+        if not name:
+            continue
+        try:
+            sys_ = system_from_json(folder / name)
+        except OSError as exc:
+            raise GateError(f"cannot read {name}: {exc}") from None
+        if sys_:
+            found[cap["label"]] = sys_
+    kinds = set(found.values())
+    if len(kinds) > 1:
+        raise GateError("the captures are not all the same video system: "
+                        + ", ".join(f"{k} {v}" for k, v in sorted(found.items())))
+    return next(iter(kinds), None)
+
+
 @register
 class CaptureInventory(Stage):
     id = "capture-inventory"
     title = "Inventory captures"
     description = "Pair TBC/JSON/EFM files, derive capture labels, confirm identity, record the inventory."
     requires = (Custom("capture-folder", _folder_present),)
+    writes = ("video.system",)
     writes_sources = ("captures", "source_provenance")
     resource = "prep"
 
@@ -201,10 +225,11 @@ class CaptureInventory(Stage):
         files = [folder / c[f"{k}_file"] for c in scan["captures"] for k in ("tbc", "json", "efm", "analogue")
                  if c.get(f"{k}_file")]
         report = ctx.root("reports") / "capture-inventory.json"
+        system = capture_system(folder, scan)
         return StepPlan(self.id, params, inputs=files, outputs=[report],
                         input_scope={str(p): SCOPE_HEAD_TAIL for p in files},
                         summary=f"{len(scan['captures'])} captures in {folder}",
-                        data={"folder": str(folder), "scan": scan, "report": str(report)})
+                        data={"folder": str(folder), "scan": scan, "report": str(report), "system": system})
 
     def run(self, ctx, plan):
         m = ctx.manifest
@@ -238,6 +263,9 @@ class CaptureInventory(Stage):
         atomic_write_json(plan.data["report"], {**inventory, "fstk_mode": mode,
                                                 "download_manifest_cross_checked": bool(md5_by_name)})
         out = StepOutput(report=Path(plan.data["report"]))
+        system = plan.data.get("system")
+        if system:
+            out.measure("video.system", system, note="ld-decode's JSON of every capture (ADR 0016)")
         out.sources_update = {"captures": captures, "source_provenance": {
             "mode": mode, "source_dir": str(folder), "inventory_report": plan.data["report"],
             "archive_id_hint": scan.get("archive_id_hint", ""), "fingerprint_policy": "balanced",

@@ -159,7 +159,8 @@ def _source_formats(ctx, manifest) -> tuple[tuple[str, str, str], str]:
                 return project_formats(p.read_text(encoding="utf-8-sig")), f"stack project {p.name}"
         except GateError:
             pass
-    return project_formats(bundled_template()), "bundled stack template"
+    system = manifest.get("video.system")
+    return project_formats(bundled_template(system)), f"bundled stack template ({system or 'NTSC'})"
 
 
 _FIELD_COUNT = re.compile(rb'"numberOfSequentialFields"\s*:\s*(\d+)')

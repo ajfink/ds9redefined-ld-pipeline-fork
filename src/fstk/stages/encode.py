@@ -124,6 +124,7 @@ class EncodeFinal(Stage):
                               "report": str(report), "frames": m.require("video.frames"),
                               "duration": m.require("video.duration_s"), "capture": m.require("audio.capture"),
                               "locked_dar": m.get("quality.dar"),
+                              "rates": {"system": m.get("video.system"), "picture": m.get("mode.picture")},
                               "chroma": video["chroma"], "settings": settings.to_dict(),
                               "description": describe_video(settings),
                               # anything but the settings' preset is a recorded override (smoke runs only)
@@ -145,8 +146,11 @@ class EncodeFinal(Stage):
 
         sd = d["settings"]
         settings = OutputSettings(sd["video"], sd["audio"], tuple(sd.get("overridden") or ()))
+        from fstk.media.rates import rates_for
+
+        rates = rates_for(**(d.get("rates") or {}))
         common = dict(aspect=aspect, frames=d["frames"], duration_s=d["duration"], capture=d["capture"],
-                      out=d["tmp"], settings=settings)
+                      out=d["tmp"], settings=settings, rates=rates)
         served: dict[str, int] = {}
         tmp = Path(d["tmp"])
         out_path = Path(d["out"])
@@ -214,7 +218,7 @@ class EncodeFinal(Stage):
                                         expected_frames=d["frames"], expected_duration_s=d["duration"],
                                         expected_raster=(int(info.get("width", src.raw["width"])),
                                                          int(info.get("height", src.raw["height"]))),
-                                        chroma=d["chroma"], expected=expected)
+                                        chroma=d["chroma"], expected=expected, rate=rates.output_text)
 
         issues = check_stream()
         notes: list[str] = []

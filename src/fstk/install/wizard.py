@@ -19,8 +19,15 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from fstk.config.profile import (KNOWN_TOOLS, SCHEMA, Profile, backup_path, current_os, default_profile_path,
-                                 restore_backup)
+from fstk.config.profile import (
+    KNOWN_TOOLS,
+    SCHEMA,
+    Profile,
+    backup_path,
+    current_os,
+    default_profile_path,
+    restore_backup,
+)
 from fstk.core.errors import ConfigError
 from fstk.core.timeutil import utc_now_iso
 from fstk.install import kit as kit_mod

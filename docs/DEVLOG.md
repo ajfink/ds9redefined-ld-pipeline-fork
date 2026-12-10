@@ -3515,3 +3515,37 @@ without it stopped with "choose the DVD first".
 
 Tests: test_ui (Run without a DVD: asks before replacing a recorded DVD, runs delivery or intake; Run to delivery asks
 when unset; the picker's box). Full suite 1098 passed.
+
+## CP178 - frame rates from the project, and PAL (ADR 0016; owner, 2026-12-10)
+
+Phase 2 steps 1 and 2 of PLAN-ANY-LASERDISC.md. Owner decisions: the plan's order; PAL keeps its original rate
+("Keep the original framerates"); video-native defaults to 59.94p with 29.97i as the option; Phase 2 and Phase 3
+built now, tested afterwards; "Be mindful not to break existing functionality."
+
+- `media/rates.py` (new): `Rates` and `project_rates(manifest)` from two new fields, `video.system` (measurement,
+  NTSC/PAL/PAL-M, read by `capture-inventory` from ld-decode's JSON at either end; captures that disagree are refused)
+  and `mode.picture` (choice: film/video/interlaced). Both unset = NTSC film, exactly as before.
+- Orc: `bundled_template(system)`; PAL is `video_format: PAL`, decoder `transform3d`, NTSC phase compensation off
+  (stack-reference, single capture, EFM decode formats).
+- `cadence-evidence`, PAL: no TFM; an empty repair map (a note line, since an empty artifact counts as missing), no
+  video-origin stretches, `video.repair_frames` 0; the TFM measurements stay unset.
+- Encode script: `ivtc_vpy_script(picture=…)`, chains `ivtc` (unchanged, byte-identical), `match` (PAL film: TFM PP=6,
+  no decimation), `bob` (QTGMC double rate) and `interlaced`; their probe map is arithmetic.
+- `video-trim`: chain, head probe and the vspipe rate check from the rates; `video.delta_s` and `video.duration_s`
+  from the master and output rates; the DVD route refuses anything but NTSC film ("choose no DVD").
+- No-DVD sound: duration model, AudioSkip and the exact sample budget from the rates (`summarize_timing(master_fps)`,
+  `expected_skip(…, master_fps)`, `target_samples(frames, rates)`), and the QC DVD-free check likewise.
+- Encode/remux: stream titles ("fields matched, original speed, 25p", "every field a frame, 59.94p"), BT.470BG colour
+  for PAL (x265, x264 and the container), interlaced output flagged top field first; the encode check expects the
+  project's rate. QC: rate and label, single-black-frame timing, and the PAL raster read from the stack master.
+- Programme start (thumbnails per second), frame-fix preview clips, the frame-fix tab's moments and the delivery
+  plan's size estimate use the rates.
+- ruff's import order in install/wizard.py (the committed file did not pass `ruff check` here).
+
+Tests: tests/unit/test_rates_and_pal.py (24): the rate table, unset = NTSC film, the system from a large JSON and
+the older flag, mixed systems refused, the PAL Orc template (three lines), the IVTC script unchanged and the three
+other chains, the 25 fps trim decision, sample budgets and skips, encode/remux titles and colour, programme-start
+seconds, the PAL cadence step (no TFM run), a PAL video-trim through the engine (25p script, exact delta), the DVD
+route refused, the plan estimate. Full suite 1122 passed.
+
+Owed on real material: a PAL capture through Orc (decoder name, raster, field order) and TFM on a PAL film disc.

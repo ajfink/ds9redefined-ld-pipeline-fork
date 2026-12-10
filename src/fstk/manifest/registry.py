@@ -131,6 +131,10 @@ FIELDS: tuple[FieldDef, ...] = (
     _F("mode.lossless_intermediate", "setting", "bool",
        "Video quality renders the finished chain once to a lossless FFV1 file that the encode reads (the app's "
        "setting when this episode's intake last started; later changes to the setting do not affect it)"),
+    _F("mode.picture", "choice", "str",
+       "How the picture is delivered (ADR 0016; unset = film): film = 3:2 pulldown removed (NTSC, 23.976p) or "
+       "fields matched (PAL, 25p); video = every field a frame (59.94p / 50p); interlaced = as on the disc "
+       "(29.97i / 25i)", choices=("film", "video", "interlaced")),
     _F("mode.format", "setting", "str", "Episode format", v38="format", choices=("one_part", "two_part")),
     _F("mode.record_status", "setting", "str", "Manifest lifecycle status", v38="record_status"),
     _F("mode.pad_report_label", "setting", "str", "Key used in shared PAD reports", v38="pad_report_label"),
@@ -185,7 +189,9 @@ FIELDS: tuple[FieldDef, ...] = (
     _F("audio.dvd_free_approved", "choice", "bool", "No-DVD audio timing promoted by the operator",
        v38="audio.dvd_free_approved"),
     # ---------------------------------------------------------------- video / cadence
-    _F("video.frames", "measurement", "int", "Output (23.976) frame count", "frames", "video.frames", 1),
+    _F("video.system", "measurement", "str", "Video system of the captures, from ld-decode's JSON (ADR 0016; "
+       "unset = NTSC)", choices=("NTSC", "PAL", "PAL-M")),
+    _F("video.frames", "measurement", "int", "Output frame count (23.976p for NTSC film; ADR 0016)", "frames", "video.frames", 1),
     _F("video.duration_s", "measurement", "number", "Output duration", "s", "video.duration_s", 0),
     _F("video.head_trim", "measurement", "int", "Output frames trimmed at head", "frames", "video.head_trim", 0),
     _F("video.tail_trim", "measurement", "int", "Output frames trimmed at tail", "frames", "video.tail_trim", 0),

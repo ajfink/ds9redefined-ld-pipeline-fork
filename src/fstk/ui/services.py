@@ -39,6 +39,12 @@ def apply_app_prefs(profile) -> None:
         logging.getLogger("fstk").setLevel(getattr(logging, str(prefs["log_level"]), logging.INFO))
 
 
+def _output_fps(manifest) -> float:
+    from fstk.media.rates import project_rates
+
+    return project_rates(manifest).output_fps
+
+
 @dataclass(frozen=True)
 class ValueRow:
     key: str
@@ -1395,7 +1401,7 @@ class Services:
         found = sorted(d.glob("episode-quality-*.json")) if d.is_dir() else []
         if found:
             for mo in json.loads(found[-1].read_text(encoding="utf-8")).get("moments", []):
-                moments.append({**mo, "frame": round(float(mo["time_s"]) * 24000 / 1001)})
+                moments.append({**mo, "frame": round(float(mo["time_s"]) * _output_fps(m))})
         return {"moments": moments, "fixes": list(m.get("video.manual_fixes") or []),
                 "frames": m.get("video.frames"),
                 "dvd": bool(m.get("mode.dvd_reference_available") is True and m.get("video.dvd_alignment")

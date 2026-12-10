@@ -42,6 +42,12 @@ def resolve_chain(ctx, m) -> Path:
     return base
 
 
+def _output_rate(m) -> str:
+    from fstk.media.rates import project_rates
+
+    return project_rates(m).output_text
+
+
 def _pre_fix_chain(ctx, m) -> Path:
     """The chain operator fixes are applied to: the encode script."""
     return ctx.artifact_path("encode_script", m)
@@ -253,7 +259,8 @@ class FixPreview(Stage):
         return StepPlan(self.id, params, inputs=[base], outputs=[report], summary=f"preview {fix.action} {fix.first}..{fix.last}",
                         data={"fix": fix.as_dict(), "base": str(base), "work": str(work), "report": str(report),
                               "frames": int(m.require("video.frames")), "head": int(m.require("video.head_trim")),
-                              "pad": int(m.require("audio.pad_frames")), "dvd": _dvd_ok(m)})
+                              "pad": int(m.require("audio.pad_frames")), "dvd": _dvd_ok(m),
+                              "rate": _output_rate(m)})
 
     def run(self, ctx, plan):
         d = plan.data
@@ -286,7 +293,8 @@ class FixPreview(Stage):
                 s = work / f"clip-{name}.vpy"
                 atomic_write_bytes(s, _clip_script(chain, a, b).encode())
                 clip = work / f"clip-{name}.mkv"
-                res = vs.encode(s, ["-c:v", "libx264", "-preset", "medium", "-crf", "12", "-r", "24000/1001", str(clip)],
+                res = vs.encode(s, ["-c:v", "libx264", "-preset", "medium", "-crf", "12", "-r", d.get("rate") or "24000/1001",
+                                    str(clip)],
                                 name=f"fix-preview-{name}", cancel=ctx.cancel)
                 if res.returncode != 0 or not clip.is_file():
                     raise ArtifactError(f"preview clip ({name}) failed: {res.describe()}")

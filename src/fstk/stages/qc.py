@@ -39,7 +39,7 @@ from fstk.core.timeutil import utc_now_iso, utc_stamp
 from fstk.qc.dvdfree import check_dvd_free
 from fstk.qc.gates import (
     END_GRACE_S,
-    F24,
+    STACK_RASTER,
     STANDING_WARNINGS,
     Gate,
     allowed_skips,
@@ -150,7 +150,10 @@ class QcReport(Stage):
         if scan.frames is None:
             gates.append(Gate(name, "ERROR", f"decode produced no frame count (exit {scan.returncode})"))
         else:
-            found = single_black_frames(scan.events, end_s=scan.frames / F24)
+            from fstk.media.rates import project_rates
+
+            fps = project_rates(m).output_fps
+            found = single_black_frames(scan.events, end_s=scan.frames / fps, fps=fps)
             blips = [h for h in found if not h.get("at_end")]
             ending = [h for h in found if h.get("at_end")]
             measured["single_black_frames"] = len(blips)
@@ -235,6 +238,17 @@ class QcReport(Stage):
                                "metrics": {"av_ms": r["av_ms"], "corr": r["corr"]}})
             return Gate(name, "FAIL", detail, result)
         return Gate(name, "WARN" if left_out else "PASS", detail, result)
+
+    @staticmethod
+    def _master_raster(ctx, m, rates) -> tuple[int, int]:
+        """Orc's NTSC raster (768×484) as before; for PAL the stack master's own, measured (ADR 0016)."""
+        if not rates.pal:
+            return STACK_RASTER
+        try:
+            v = ctx.tool("ffmpeg").probe(ctx.artifact_path("stack_master", m)).only("video").raw
+            return int(v["width"]), int(v["height"])
+        except (FstkError, OSError, KeyError, ValueError) as exc:
+            raise GateError(f"cannot read the PAL stack master's raster: {exc}") from None
 
     def _dvd_free_gate(self, ctx, m, deliverable: Path) -> Gate:
         name = "DVD-free sync"
@@ -423,10 +437,14 @@ class QcReport(Stage):
         info = ff.probe(deliverable)
         raw = [s.raw for s in info.streams]
         encoding = m.get("deliverable.video_encoding") or None
+        from fstk.media.rates import project_rates
+
+        rates = project_rates(m)
         inventory = stream_inventory(raw, info.format, tracks, duration,
                                      (encoding or {}).get("chroma") or m.get("mode.chroma_output"),
                                      video_expected=encoding, audio_layout=layout,
-                                     raster=expected_raster(m.get("quality.crop")))
+                                     raster=expected_raster(m.get("quality.crop"), self._master_raster(ctx, m, rates)),
+                                     rate=rates.output_text, rate_label=rates.label[:-1])
         gates.append(inventory)
         audio_count = sum(1 for s in raw if s.get("codec_type") == "audio")
         ctx.report(0.7, "audio seekability")

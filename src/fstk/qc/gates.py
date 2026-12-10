@@ -111,13 +111,13 @@ def av_check_chunks(duration_s: float, black: list[tuple[float, float, float]], 
 END_GRACE_S = 3.0
 
 
-def single_black_frames(events: list[tuple[float, float, float]], *, end_s: float | None = None
-                        ) -> list[dict]:
+def single_black_frames(events: list[tuple[float, float, float]], *, end_s: float | None = None,
+                        fps: float = F24) -> list[dict]:
     """Black that lasts about one frame. Real fades and breaks last longer; a single black frame is a picture
     missing from every capture (the stacker had nothing to show), for the reviewer to see and fix with
     Frame fixes (ADR 0004: the stack master no longer has PAD frames, so none are expected).
     With ``end_s`` (the episode's length), one in the last ``END_GRACE_S`` is marked ``at_end`` and is no error."""
-    out = [{"frame": round(a * F24), "start_s": round(a, 3), "end_s": round(b, 3), "duration_s": d}
+    out = [{"frame": round(a * fps), "start_s": round(a, 3), "end_s": round(b, 3), "duration_s": d}
            for a, b, d in events if d <= BLIP_MAX_S]
     if end_s is not None:
         for h in out:
@@ -126,10 +126,11 @@ def single_black_frames(events: list[tuple[float, float, float]], *, end_s: floa
 
 
 # --------------------------------------------------------------------------- stream inventory
-def expected_raster(crop: dict | None) -> tuple[int, int]:
-    """The delivered picture size: the stack raster less the crop video-quality recorded (none: uncropped)."""
+def expected_raster(crop: dict | None, master: tuple[int, int] = STACK_RASTER) -> tuple[int, int]:
+    """The delivered picture size: the stack raster less the crop video-quality recorded (none: uncropped).
+    ``master``: the stack master's raster (Orc's NTSC raster unless measured otherwise, ADR 0016)."""
     c = crop or {}
-    w, h = STACK_RASTER
+    w, h = master
     return (w - int(c.get("left") or 0) - int(c.get("right") or 0),
             h - int(c.get("top") or 0) - int(c.get("bottom") or 0))
 
@@ -147,7 +148,8 @@ def stream_seconds(s: dict) -> float | None:
 
 def stream_inventory(streams: list[dict], fmt: dict, tracks: list[str], duration_s: float,
                      chroma: str | None = None, *, video_expected: dict | None = None,
-                     audio_layout: list[dict] | None = None, raster: tuple[int, int] = STACK_RASTER) -> Gate:
+                     audio_layout: list[dict] | None = None, raster: tuple[int, int] = STACK_RASTER,
+                     rate: str = "24000/1001", rate_label: str = "23.976") -> Gate:
     """``video_expected``/``audio_layout`` are what the encode and remux recorded from the output settings;
     without them (v38-era and older deliverables) the original x265 + FLAC expectations apply. ``raster`` is
     the finished picture size (``expected_raster``).
@@ -181,7 +183,7 @@ def stream_inventory(streams: list[dict], fmt: dict, tracks: list[str], duration
             problems.append(f"profile={v.get('profile')}")
         if v.get("pix_fmt") != spec["pix_fmt"]:
             problems.append(f"pix_fmt={v.get('pix_fmt')}")
-        if v.get("r_frame_rate") not in ("24000/1001", "23.976"):
+        if v.get("r_frame_rate") not in ((rate if "/" in rate else f"{rate}/1"), rate_label):
             problems.append(f"rate={v.get('r_frame_rate')}")
         if (v.get("width"), v.get("height")) != tuple(raster):
             problems.append(f"raster={v.get('width')}x{v.get('height')}")
@@ -250,7 +252,7 @@ def stream_inventory(streams: list[dict], fmt: dict, tracks: list[str], duration
     if problems:
         return Gate("stream inventory", "FAIL", "; ".join(problems), summary)
     return Gate("stream inventory", "PASS",
-                f"1 video {(video_expected or {}).get('codec_name', 'hevc')} {raster[0]}x{raster[1]} 23.976, {len(aud)} audio "
+                f"1 video {(video_expected or {}).get('codec_name', 'hevc')} {raster[0]}x{raster[1]} {rate_label}, {len(aud)} audio "
                 f"(LD default), {len(sub)} subtitle, "
                 f"{dur:.6f}s, {fmt.get('size')} bytes", summary)
 

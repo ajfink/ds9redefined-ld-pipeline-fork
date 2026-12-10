@@ -37,6 +37,12 @@ TAIL_PROBE = 3000             # output frames probed at the tail
 def _route(ctx, manifest):
     dvd = manifest.get("mode.dvd_reference_available")
     if dvd is True:
+        from fstk.media.rates import project_rates
+
+        r = project_rates(manifest)
+        if not r.ivtc:
+            return False, (f"the DVD route is for NTSC film only; this project is {r.system} {r.picture} "
+                           f"({r.label}): choose no DVD")
         rec = manifest.get("video.dvd_alignment") or {}
         ok = (bool(rec.get("acts")) and rec.get("origin_master_frame") is not None
               and bool(manifest.artifact("master_descriptors")) and bool(manifest.artifact("alignment_report")))
@@ -83,8 +89,15 @@ class VideoTrim(Stage):
 
     def plan(self, ctx, params):
         m = ctx.manifest
+        from fstk.media.cadence_map import picture_chain
+        from fstk.media.rates import project_rates
+
+        rates = project_rates(m)
+        chain = picture_chain(rates)
         repair = params.get("repair")
         ranges = parse_ranges(ctx.artifact_path("di_map", m).read_text(encoding="utf-8"))
+        if chain != "ivtc":
+            ranges, repair = [], "none"     # no pulldown removal: nothing to repair (ADR 0016)
         if repair is None:
             repair = "qtgmc" if ranges else "none"
         if repair not in ("qtgmc", "pp2", "none"):
@@ -106,7 +119,7 @@ class VideoTrim(Stage):
             inputs.append(ctx.root("reports") / CHOICE_FILE)
             chosen = read_json(inputs[-1])
         video_cycles, hybrid_info = {}, None
-        if m.artifact("hybrid_plan"):
+        if m.artifact("hybrid_plan") and chain == "ivtc":
             from fstk.media import hybrid
             doc = read_json(ctx.artifact_path("hybrid_plan", m))
             try:
@@ -119,16 +132,21 @@ class VideoTrim(Stage):
             inputs.append(ctx.artifact_path("hybrid_plan", m))
         return StepPlan(self.id, params, inputs=inputs, outputs=[files["script"], files["probe_json"], files["report"]],
                         input_scope={str(inputs[0]): "head-tail"},
-                        summary=f"probe the IVTC frame map, trim, write the encode script (repair {repair})",
+                        summary=(f"probe the IVTC frame map, trim, write the encode script (repair {repair})"
+                                 if chain == "ivtc" else f"trim and write the encode script ({rates.label}, {chain})"),
                         data={**{k: str(v) for k, v in files.items()}, "repair": repair, "ranges": ranges, "dvd": dvd,
                               "master": str(inputs[0]), "pad": int(m.require("audio.pad_frames")),
                               "chroma": m.get("mode.chroma_output") or DEFAULT_CHROMA,
                               "stack_frames": int(m.require("stack.frames")),
                               "video_cycles": {str(k): v for k, v in video_cycles.items()}, "hybrid": hybrid_info,
-                              "chosen_start": chosen})
+                              "chosen_start": chosen, "picture": chain,
+                              "rates": {"system": rates.system, "picture": rates.picture}})
 
     def _origin(self, ctx, d, m) -> tuple[int, np.ndarray, int | None, list[str]]:
         """(programme start master frame, flat mask, LD-only tail start, notes) for the episode's route."""
+        from fstk.media.rates import rates_for
+
+        r = rates_for(**(d.get("rates") or {}))
         if d["dvd"]:
             rec = m.require("video.dvd_alignment")
             desc = np.load(ctx.artifact_path("master_descriptors", m), mmap_mode="r")
@@ -145,7 +163,7 @@ class VideoTrim(Stage):
 
             ctx.report(0.02, "reading the first two minutes of the master (no DVD)")
             head = ctx.tool("ffmpeg").gray_thumbnails(Path(d["master"]), al.W, al.H, cancel=ctx.cancel,
-                                                      max_frames=int(120 * al.FPS))
+                                                      max_frames=int(120 * r.master_fps))
             return int(chosen["master_frame"]), al.flat_rows(head, al.DEFAULTS["flat_std"]), None, [
                 f"programme start chosen by {chosen.get('by') or 'the person'}: {describe(chosen)}"]
         from fstk.media import opening_pack as packs
@@ -177,13 +195,18 @@ class VideoTrim(Stage):
 
     def run(self, ctx, plan):
         d, m = plan.data, ctx.manifest
+        from fstk.media.rates import rates_for
+
+        rates = rates_for(**(d.get("rates") or {}))
+        chain = d.get("picture") or "ivtc"
         vs = ctx.tool("vapoursynth")
         origin, flat, tail_cut, route_notes = self._origin(ctx, d, m)
-        expected_head = max(0, (origin - d["pad"]) * 4 // 5)
+        expected_head = max(0, int((origin - d["pad"]) * rates.per_master))
         vc = {int(k): v for k, v in (d.get("video_cycles") or {}).items()}
         script = ivtc_vpy_script(d["master"], d["pad"], 0, 0, [tuple(r) for r in d["ranges"]], d["repair"],
                                  probe_json=d["probe_json"], probe_head=expected_head + HEAD_PROBE_MARGIN,
-                                 probe_tail=tail_probe(len(flat), tail_cut), chroma=d["chroma"], video_cycles=vc)
+                                 probe_tail=tail_probe(len(flat), tail_cut), chroma=d["chroma"], video_cycles=vc,
+                                 picture=chain)
         Path(d["probe_script"]).parent.mkdir(parents=True, exist_ok=True)
         atomic_write_bytes(d["probe_script"], script.encode())
         ctx.report(0.05, "probing the IVTC frame map (head and tail)")
@@ -194,18 +217,21 @@ class VideoTrim(Stage):
         if probe.get("frames") != info["frames"]:
             raise ArtifactError(f"probe frame count {probe.get('frames')} != vspipe {info['frames']}")
         try:
-            dec = decide(probe, flat=flat, origin=origin, tail_cut=tail_cut, exact=bool(d.get("chosen_start")))
+            dec = decide(probe, flat=flat, origin=origin, tail_cut=tail_cut, exact=bool(d.get("chosen_start")),
+                         master_fps=rates.master_fps)
         except ValueError as exc:
             raise GateError(f"trim decision: {exc}") from None
         dec.notes = route_notes + dec.notes
         final = ivtc_vpy_script(d["master"], d["pad"], dec.head_trim, dec.tail_trim, [tuple(r) for r in d["ranges"]],
-                                d["repair"], expected_frames=dec.frames, chroma=d["chroma"], video_cycles=vc)
+                                d["repair"], expected_frames=dec.frames, chroma=d["chroma"], video_cycles=vc,
+                                picture=chain)
         atomic_write_bytes(d["script"], final.encode())
         ctx.report(0.6, "confirming the trimmed script")
         info2 = vs.info(Path(d["script"]))
-        if info2["frames"] != dec.frames or (info2["fps_num"], info2["fps_den"]) != (24000, 1001):
+        want = (rates.output.numerator, rates.output.denominator)
+        if info2["frames"] != dec.frames or (info2["fps_num"], info2["fps_den"]) != want:
             raise ArtifactError(f"trimmed script gives {info2['frames']} frames at {info2['fps_num']}/{info2['fps_den']}; "
-                                f"expected {dec.frames} at 24000/1001")
+                                f"expected {dec.frames} at {rates.output_text}")
         fade_out = None
         for k, mf in sorted((int(a), int(b)) for a, b in probe["map"].items()):
             if mf >= dec.fade_up_master_frame:
@@ -214,7 +240,7 @@ class VideoTrim(Stage):
         report = {"schema": "fstk-video-trim-v1", "episode": str(ctx.episode), "created_utc": utc_now_iso(),
                   "decision": dec.summary(), "origin_master_frame": origin, "route": "dvd" if d["dvd"] else "no-dvd", "tail_ld_only_from": tail_cut,
                   "repair": d["repair"], "repair_ranges": len(d["ranges"]), "video_stretches": d.get("hybrid"), "probe": d["probe_json"],
-                  "script": d["script"], "vspipe_info": info2,
+                  "script": d["script"], "vspipe_info": info2, "picture": chain, "output_rate": rates.output_text,
                   "v38_priors": "delta_s 49.5–52.4 s and tail_trim 0 across 12 completed v38 episodes"}
         atomic_write_json(d["report"], report)
         out = StepOutput(report=Path(d["report"]))
@@ -222,7 +248,7 @@ class VideoTrim(Stage):
         out.measure("video.head_trim", dec.head_trim, note=why)
         out.measure("video.tail_trim", dec.tail_trim, note="; ".join(dec.notes) or "LD and DVD end together")
         out.measure("video.frames", dec.frames, note="vspipe --info on the trimmed encode script")
-        out.measure("video.duration_s", dec.frames * 1001 / 24000)
+        out.measure("video.duration_s", rates.output_seconds(dec.frames))
         out.measure("video.delta_s", dec.delta_s, note=f"exact: master frame {dec.head_master_frame} via the IVTC probe")
         if fade_out is not None:
             out.measure("video.fade_up_output", int(fade_out))

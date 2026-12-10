@@ -31,13 +31,23 @@ def exact_audio_samples(stream: dict) -> int:
     return exact.numerator
 
 
-def target_samples(frames: int) -> int:
-    return round(frames * FPS_DEN * SAMPLE_RATE / FPS_NUM)
+def target_samples(frames: int, rates=None) -> int:
+    """Samples of 44.1 kHz audio for ``frames`` output frames at the project's output rate (ADR 0016; default
+    NTSC film, 24000/1001)."""
+    if rates is None:
+        return round(frames * FPS_DEN * SAMPLE_RATE / FPS_NUM)
+    return round(Fraction(frames) * SAMPLE_RATE / rates.output)
 
 
-def expected_skip(delta_s: float, pad_frames: int) -> float:
+def expected_skip(delta_s: float, pad_frames: int, master_fps: float = MASTER_FPS) -> float:
     """AudioSkip from capture-pad geometry: WAV sample 0 sits ``pad_frames`` master frames in."""
-    return float(delta_s) - int(pad_frames) / MASTER_FPS
+    return float(delta_s) - int(pad_frames) / master_fps
+
+
+def _rates(values: dict[str, Any]):
+    from fstk.media.rates import rates_for
+
+    return rates_for(values.get("video.system"), values.get("mode.picture"))
 
 
 def ld_correction(values: dict[str, Any]) -> tuple[float, float]:
@@ -95,7 +105,8 @@ def check_dvd_free(values: dict[str, Any], report: dict, *, native_sha256: str, 
         issues.append("video.frames, video.delta_s, audio.pad_frames and audio.skip_s are required")
         return issues
     offset_ms, drift_ppm = ld_correction(v)
-    want_skip = corrected_skip(expected_skip(delta, pad), offset_ms, drift_ppm)
+    rates = _rates(v)
+    want_skip = corrected_skip(expected_skip(delta, pad, rates.master_fps), offset_ms, drift_ppm)
     if abs(float(skip) - want_skip) > 0.5 / SAMPLE_RATE:
         issues.append(f"audio.skip_s {float(skip):.9f} disagrees with capture-pad geometry {want_skip:.9f}s "
                       f"(A/V correction {offset_ms:+.1f} ms, {drift_ppm:+.1f} ppm) by more than half a sample")
@@ -116,7 +127,7 @@ def check_dvd_free(values: dict[str, Any], report: dict, *, native_sha256: str, 
             or int(delivered_stream.get("channels") or 0) != 2):
         issues.append(f"delivered LD track has an unexpected format: {delivered_stream.get('codec_name')} "
                       f"{delivered_stream.get('sample_rate')} Hz {delivered_stream.get('channels')} ch")
-    want = target_samples(int(frames))
+    want = target_samples(int(frames), rates)
     try:
         actual = exact_audio_samples(synced_stream)
     except ValueError as exc:

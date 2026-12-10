@@ -13,9 +13,9 @@ validated substitute, ported unchanged:
   The duration-derived rate is still recorded, for information only.
 * **Origin from capture-pad geometry.** WAV sample 0 sits ``audio.pad_frames`` master frames into the
   stack (Orc's alignment map for the selected capture), so ``AudioSkip = video.delta_s −
-  pad_frames / (30000/1001)``.
+  pad_frames / master rate`` (30000/1001, or 25 for PAL: ADR 0016).
 * **Exact sample budget.** The synced FLAC is trimmed/padded to exactly
-  ``round(video.frames × 1001 × 44100 / 24000)`` samples.
+  ``round(video.frames × 44100 / output rate)`` samples (24000/1001 for NTSC film).
 
 The stage runs only when the operator recorded the no-DVD choice (``mode.dvd_reference_available``
 false and ``mode.no_dvd_proceed_approved`` true) and the deliverable is LD stereo only. The DVD and
@@ -108,7 +108,11 @@ class DvdFreeAudio(Stage):
         audio = wav_info(source)
         if audio["sample_rate"] != BASE_RATE or audio["channels"] != 2 or audio["sample_width_bytes"] != 2:
             raise GateError(f"expected native 44.1 kHz/16-bit stereo {src['kind']} WAV, got {audio}")
-        timing = summarize_timing(BASE_RATE, audio["frames"], int(m.require("stack.frames")))
+        from fstk.media.rates import project_rates
+
+        rates = project_rates(m)
+        timing = summarize_timing(BASE_RATE, audio["frames"], int(m.require("stack.frames")),
+                                  master_fps=rates.master_fps)
         residual = float(timing["audio_minus_projected_content_frames"])
         if abs(residual) > NO_DVD_TOLERANCE_FRAMES:
             raise GateError(f"{src['kind']} sound: duration endpoint residual {residual:+.3f} frames exceeds the "
@@ -117,13 +121,13 @@ class DvdFreeAudio(Stage):
         rate = timing["duration_candidate_effective_rate_hz"]
         if not BASE_RATE * 0.98 <= rate <= BASE_RATE * 1.02:
             raise GateError(f"{src['kind']} sound: duration rate {rate:.3f} Hz is outside the 2 % sanity range")
-        base_skip = expected_skip(m.require("video.delta_s"), int(src["pad"]))
+        base_skip = expected_skip(m.require("video.delta_s"), int(src["pad"]), rates.master_fps)
         if base_skip < 0:
             raise GateError(f"DVD-free AudioSkip is negative ({base_skip:.6f}s); inspect the origin convention")
         skip = corrected_skip(base_skip, offset_ms, drift_ppm)   # may go negative: lead silence
         return {"role": src["role"], "kind": src["kind"], "key": src["key"], "source": str(source), "audio": audio,
                 "timing": timing, "residual": residual, "skip": skip, "start": start_sample(skip),
-                "pad_frames": int(src["pad"]), "target": target_samples(frames)}
+                "pad_frames": int(src["pad"]), "target": target_samples(frames, rates)}
 
     def plan(self, ctx, params):
         m = ctx.manifest

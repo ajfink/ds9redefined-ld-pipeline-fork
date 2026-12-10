@@ -101,16 +101,20 @@ class CadenceEvidence(Stage):
                  "sheet": ctx.root("reports") / "cadence-sheet.png"}
         motion = params.get("motion_trace")
         inputs = [master] + ([Path(motion)] if motion else [])
+        pal = (m.get("video.system") or "NTSC") == "PAL"
         return StepPlan(self.id, params, inputs=inputs,
-                        outputs=[files["log"], files["di_map"], files["hybrid"], files["report"], files["sheet"]],
-                        summary=f"TFM over {expected} frames (pad {pad})",
+                        outputs=([] if pal else [files["log"]]) + [files["di_map"], files["hybrid"], files["report"],
+                                                                   files["sheet"]],
+                        summary="PAL: no 3:2 pulldown to measure" if pal else f"TFM over {expected} frames (pad {pad})",
                         data={k: str(v) for k, v in files.items()} | {
                             "master": str(master), "pad": pad, "expected": expected,
-                            "motion": motion})
+                            "motion": motion, "system": m.get("video.system")})
 
     def run(self, ctx, plan):
-        vs = ctx.tool("vapoursynth")
         d = plan.data
+        if (d.get("system") or "NTSC") == "PAL":
+            return self._no_pulldown(ctx, d)
+        vs = ctx.tool("vapoursynth")
         log = Path(d["log"])
         log.parent.mkdir(parents=True, exist_ok=True)  # TFM does not create its log folder
         if log.exists():
@@ -169,6 +173,40 @@ class CadenceEvidence(Stage):
         out.measure("video.hybrid_seconds", float(plan_doc["summary"]["video_seconds"]),
                     note=f"{plan_doc['summary']['video_segments']} video-origin stretch(es) converted at 23.976p; "
                          f"{plan_doc['summary']['plate_segments']} film plate(s) under a video overlay kept as film")
+        return out
+
+    def _no_pulldown(self, ctx, d) -> StepOutput:
+        """PAL (ADR 0016): film is carried two fields a frame, so there is no 3:2 pulldown to measure or remove. The
+        step records that, with an empty repair map and no video-origin stretches; the encode matches fields
+        (``video-trim``) and nothing is decimated. The TFM measurements stay unset: they were not made."""
+        ctx.report(0.5, "PAL: no 3:2 pulldown to measure")
+        for key in ("di_map", "hybrid", "report", "sheet"):
+            Path(d[key]).parent.mkdir(parents=True, exist_ok=True)
+        # a note, not an empty file (an empty artifact counts as missing); it holds no range
+        atomic_write_bytes(d["di_map"], b"# PAL: no 3:2 pulldown, nothing to repair\n")
+        segments: list = []
+        plan_doc = {"schema": "fstk-hybrid-plan-v1", "created_utc": utc_now_iso(), "frame_space": "post-pad source frames",
+                    "segments": [], "plate_tests": {}, "summary": hybrid.summary(segments)}
+        atomic_write_json(d["hybrid"], plan_doc)
+        headline = "PAL: film is carried two fields a frame; there is no 3:2 pulldown to remove"
+        cvis.render_note(Path(d["sheet"]), f"Film cadence — {ctx.episode}", headline)
+        atomic_write_json(d["report"], {"schema": "fstk-cadence-v1", "created_utc": utc_now_iso(),
+                                        "episode": str(ctx.episode), "source_pad": d["pad"], "system": "PAL",
+                                        "skipped": headline, "decoded_frames": d["expected"],
+                                        "repair_ranges": [], "hybrid": plan_doc["summary"],
+                                        "analysis": {"frame_count": d["expected"]}, "auto_accept_issues": [],
+                                        "review_summary": headline})
+        out = StepOutput(report=Path(d["report"]))
+        out.needs_review = False
+        out.notes.append(headline)
+        out.measure("video.repair_frames", 0, note="PAL: no IVTC repair map")
+        out.measure("video.repair_pct", 0.0)
+        out.measure("video.hybrid_seconds", 0.0, note="PAL: no video-origin stretches to convert")
+        probe = ctx.root("probe")
+        out.artifacts["di_map"] = {"root": "probe", "name": Path(d["di_map"]).relative_to(probe).as_posix()}
+        out.artifacts["cadence_summary"] = {"root": "reports", "name": "cadence.json"}
+        out.artifacts["hybrid_plan"] = {"root": "probe", "name": Path(d["hybrid"]).relative_to(probe).as_posix()}
+        out.artifacts["cadence_sheet"] = {"root": "reports", "name": Path(d["sheet"]).name}
         return out
 
     def _pictures(self, ctx, d, analysis: dict, mics: list[int], *, held: bool) -> dict:
