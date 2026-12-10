@@ -992,7 +992,7 @@ class MainWindow(QMainWindow):
         self.splits_action.setEnabled(splits and not frozen)
         letterbox_offered, letterbox_on = False, False
         with contextlib.suppress(FstkError, OSError, ValueError):
-            letterbox_offered = self.services.programme_start_needed(episode)      # not Star Trek, no DVD
+            letterbox_offered = self.services.letterbox_offered(episode)      # not Star Trek, no DVD
             letterbox_on = self.services.letterbox_crop(episode)
         rf = {"rf": False}
         with contextlib.suppress(FstkError, OSError, ValueError):

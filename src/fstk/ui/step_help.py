@@ -118,10 +118,12 @@ STEP_HELP: dict[str, tuple[str, str, str]] = {
         "Which sound the delivered file carries, and the track titles.",
         "Waits for your choice only when the disc has both (Episode › Sound…, or the banner's buttons)."),
     "programme-start": (
-        "For a disc that is not Star Trek and has no DVD: makes one picture per second of the first two minutes, so "
-        "you can pick where the programme starts, or include everything.",
+        "Without a DVD: makes one picture per second of the first two minutes, so you can pick where the programme "
+        "starts, or include everything. Star Trek first tries the DVD opening pack and the fade-up from black, and "
+        "asks only when neither finds the start.",
         "Your choice, which the video trim starts the output at.",
-        "Waits for your choice (Episode › Programme start…, or Include everything in the banner)."),
+        "Waits for your choice (Episode › Programme start…, or Include everything in the banner); Star Trek passes "
+        "on its own when its rule finds the start."),
     "video-trim": (
         "Builds the exact film-frame map (IVTC), finds where the programme starts and ends, and writes the "
         "script the final encode runs.",

@@ -3710,3 +3710,28 @@ The CP185 healing ran only when a delivery plan was written. On the Legion the o
 
 Tests: test_dvd_choice + 1 (a job started on an old-style "no DVD" episode records the approval and the trim is not
 blocked by it). Full suite 1176 passed.
+
+## CP187 — Star Trek without a DVD: when the start rule finds nothing, the person chooses (2026-12-10)
+
+Legion, DS9 S04E15 without a DVD: video-trim blocked with "no-DVD programme start: no fade-up from black between 30
+and 90 s". There is no DVD opening pack for any S04 episode, and this LD has no fade-up in that window, so the Star
+Trek route had no start and nothing to fall back on.
+
+- `stages/trim.py`: the Star Trek no-DVD start (opening pack, then the fade-up rule) is now `automatic_start`. When it
+  finds nothing, the trim's block says to choose the start (Episode › Programme start…).
+- `stages/programme_start.py`: `offers_choice` (any project without a DVD). For Star Trek the step tries
+  `automatic_start` first and passes without making thumbnails when it finds the start; otherwise it makes the 120
+  thumbnails and waits, with the rule's reason in the message. A choice recorded for a Star Trek episode wins over
+  the rule (the trim reads the choice file when it exists). Not Star Trek is unchanged (`needs_choice`, always asks).
+- `workflow/plans.py`: the delivery has programme-start for every no-DVD project. Services `programme_start_needed`
+  uses `offers_choice`, so Episode › Programme start… shows for Star Trek without a DVD; the letterbox crop offer
+  keeps the old rule (new `letterbox_offered`).
+- Looked ahead through the rest of the no-DVD delivery against S04E15's manifest (L1 EFM, pad 0, no
+  deliverable.tracks): dvd-free-audio (endpoint residual +0.10 frames against ±2), stretch-preview (hybrid_plan is
+  there), frame-fixes / video-quality (DVD use gated on an aligned DVD), audio-quality and remux (mux_tracks ["ld"]
+  from dvd-free-audio), qc (absolute A/V skipped, DVD-free sync gate) and episode-report found no further DVD-only
+  requirement.
+
+Tests: test_programme_start + 2 (Star Trek passes on its own rule with no thumbnails; with no fade-up it asks, the
+trim alone points to Programme start…, and a chosen second starts the output there); the delivery-plan orders updated.
+Full suite 1178 passed.

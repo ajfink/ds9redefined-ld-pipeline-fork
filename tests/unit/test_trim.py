@@ -134,7 +134,7 @@ def test_delivery_plan_orders_every_stage_for_each_route():
     assert 35 < render["planned_gib"] < 42 and "415 KB" in render["estimate_basis"]
     m.set("mode.dvd_reference_available", False, by="op")
     assert [s["stage"] for s in delivery_plan(m)["steps"]] == [
-        "stack-render", "cadence-evidence", "video-trim", "dvd-free-audio", "stretch-preview", "frame-fixes", "video-quality", "encode-final", "audio-quality", "remux", "qc-report", "episode-report"]
+        "stack-render", "cadence-evidence", "programme-start", "video-trim", "dvd-free-audio", "stretch-preview", "frame-fixes", "video-quality", "encode-final", "audio-quality", "remux", "qc-report", "episode-report"]
 
 
 def test_no_dvd_programme_start_uses_the_v38_prior():

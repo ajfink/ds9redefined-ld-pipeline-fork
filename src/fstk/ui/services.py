@@ -527,7 +527,15 @@ class Services:
         return path
 
     def programme_start_needed(self, episode: str | EpisodeId) -> bool:
-        """The person chooses where this project's programme starts (not Star Trek, no DVD)."""
+        """The person can choose where this project's programme starts (no DVD; for Star Trek it is asked only when
+        the opening pack and the fade-up rule find no start)."""
+        from fstk.stages.programme_start import offers_choice
+
+        ws = self.workspace(episode)
+        return offers_choice(ws.episode, ws.store.load())
+
+    def letterbox_offered(self, episode: str | EpisodeId) -> bool:
+        """The letterbox crop is offered: not Star Trek, no DVD."""
         from fstk.stages.programme_start import needs_choice
 
         ws = self.workspace(episode)

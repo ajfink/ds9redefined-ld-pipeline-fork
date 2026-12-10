@@ -1,6 +1,7 @@
 """"Where does the programme start?": 120 thumbnails, one per second of the first two minutes, or Include everything.
 
-For projects that are not Star Trek and have no DVD (``stages/programme_start.py``; owner, 2026-12-10). Picking a
+For projects without a DVD (``stages/programme_start.py``; owner, 2026-12-10); Star Trek only when its own rule
+finds no start, or to choose another. Picking a
 thumbnail (double-click, or select and "Start here") or "Include everything" writes the delivery plan with that
 choice (``Services.write_programme_start_plan``) and emits ``plan_ready`` with its path; the main window runs it,
 so the delivery carries on from there.

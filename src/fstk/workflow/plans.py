@@ -108,7 +108,7 @@ def delivery_plan(manifest, *, job: str | None = None) -> dict[str, Any]:
         trim_done = ["video-trim"]
     else:
         from fstk.stages.picture import needs_picture_step
-        from fstk.stages.programme_start import needs_choice
+        from fstk.stages.programme_start import offers_choice
 
         before_trim = ["cadence"]
         if needs_picture_step(ep, manifest):
@@ -121,8 +121,9 @@ def delivery_plan(manifest, *, job: str | None = None) -> dict[str, Any]:
             # a film on several sides: where this side ends before the next (ADR 0017)
             add("programme-end", "programme-end", ["stack-render"])
             before_trim = [*before_trim, "programme-end"]
-        if needs_choice(ep, manifest):
-            # not Star Trek: the person picks the start from thumbnails of the first two minutes (owner 2026-12-10)
+        if offers_choice(ep, manifest):
+            # no DVD: the person picks the start from thumbnails of the first two minutes (owner 2026-12-10); Star
+            # Trek only when the opening pack and the fade-up rule find no start (DS9 S04E15)
             add("programme-start", "programme-start", ["stack-render"])
             add("video-trim", "video-trim", [*before_trim, "programme-start"])
         else:

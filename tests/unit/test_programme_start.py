@@ -53,8 +53,8 @@ def _setup(tmp_path, episode=FILM):
     return prof, ws
 
 
-def _run(prof, steps, ff, job):
-    plan = {"schema": PLAN_SCHEMA, "episode": str(FILM), "job": job, "steps": steps}
+def _run(prof, steps, ff, job, episode=FILM):
+    plan = {"schema": PLAN_SCHEMA, "episode": str(episode), "job": job, "steps": steps}
     return Engine(prof, plan, actor="op", tool_overrides={"vapoursynth": FakeVS(), "ffmpeg": ff}).run()["steps"]
 
 
@@ -76,6 +76,10 @@ def test_only_a_disc_that_is_not_star_trek_and_has_no_dvd_chooses_its_start():
     ds9 = Manifest.new(EpisodeId.parse("DS9:S02E08"), title="t")
     ds9.set("mode.dvd_reference_available", False, by="op")
     ds9.set("stack.frames", 83335, by="t")
+    # Star Trek without a DVD has the step too: it asks only when the opening pack and the fade-up rule find no
+    # start (DS9 S04E15, 2026-12-10)
+    assert "programme-start" in [s["stage"] for s in delivery_plan(ds9)["steps"]]
+    ds9.set("mode.dvd_reference_available", True, by="op")
     assert "programme-start" not in [s["stage"] for s in delivery_plan(ds9)["steps"]]
 
 
@@ -159,3 +163,47 @@ def test_the_window_lists_the_thumbnails_and_records_the_choice(tmp_path):
     plan = json.loads(Path(got[0]).read_text())
     step = next(s for s in plan["steps"] if s["stage"] == "programme-start")
     assert step["params"]["start"] == 42 and step["params"]["chosen_utc"] and plan["job"].startswith("delivery-")
+
+
+TREK = EpisodeId.parse("DS9:S04E15")
+
+
+class NoFadeFF(ThumbFF):
+    """A master with no fade-up from black in its first two minutes (DS9 S04E15 without a DVD): picture throughout."""
+
+    def gray_thumbnails(self, path, w, h, *, cancel=None, max_frames=None):
+        return np.random.default_rng(3).integers(0, 255, (max_frames, w * h)).astype(np.uint8)
+
+
+def test_star_trek_without_a_dvd_passes_on_its_own_rule_and_asks_nothing(tmp_path, monkeypatch):
+    from fstk.media import opening_pack
+
+    monkeypatch.setattr(opening_pack, "PACK_ROOT", tmp_path / "no-packs")
+    prof, ws = _setup(tmp_path, TREK)
+    ff = ThumbFF()
+    st = _run(prof, [{**START, "params": {}}, TRIM], ff, "t1", TREK)
+    assert st["start"]["status"] == "passed" and st["trim"]["status"] == "passed", st["trim"].get("issues")
+    assert ff.asked == []                                   # no thumbnails made
+    assert not (prof.root("reports", TREK) / CHOICE_FILE).is_file()
+    head = ws.store.load().get("video.head_trim")
+    assert master_of(head) >= 1511 > master_of(head - 1)    # the fade-up rule's start, as before
+
+
+def test_star_trek_without_a_dvd_or_a_fade_up_asks_where_the_programme_starts(tmp_path, monkeypatch):
+    from fstk.media import opening_pack
+
+    monkeypatch.setattr(opening_pack, "PACK_ROOT", tmp_path / "no-packs")
+    prof, ws = _setup(tmp_path, TREK)
+    ff = NoFadeFF()
+    st = _run(prof, [{**START, "params": {}}, TRIM], ff, "t2", TREK)
+    issue = st["start"]["issues"][0]
+    assert st["start"]["status"] == "blocked" and "no fade-up from black" in issue
+    assert "choose where the programme starts" in issue and len(ff.asked) == 120
+    assert st["trim"]["status"] != "passed"
+    # video-trim alone (an older plan without the step) says where to choose, rather than only that it failed
+    st = _run(prof, [TRIM | {"after": []}], NoFadeFF(), "t3", TREK)
+    assert st["trim"]["status"] == "blocked" and "Programme start" in st["trim"]["issues"][0]
+    st = _run(prof, [{**START, "params": {"start": 50}}, TRIM], NoFadeFF(), "t4", TREK)
+    assert st["trim"]["status"] == "passed", st["trim"].get("issues")
+    head = ws.store.load().get("video.head_trim")
+    assert master_of(head) >= 1499 > master_of(head - 1)

@@ -54,6 +54,36 @@ def _route(ctx, manifest):
     return False, "record mode.dvd_reference_available first"
 
 
+def automatic_start(ctx, master: Path) -> tuple[int, np.ndarray, list[str]]:
+    """Star Trek without a DVD: (programme start master frame, flat mask of the head read, notes), from the DVD
+    opening pack when one is packaged for the episode, else the fade-up rule. GateError when neither finds it."""
+    from fstk.media import opening_pack as packs
+
+    pack = packs.find_pack(ctx.episode.series, ctx.episode.code)
+    seconds = PACK_SEARCH_S + 30 if pack else 120
+    ctx.report(0.02, f"reading the first {seconds / 60:.1f} minutes of the master (no DVD)")
+    head = ctx.tool("ffmpeg").gray_thumbnails(master, al.W, al.H, cancel=ctx.cancel, max_frames=int(seconds * al.FPS))
+    flat = al.flat_rows(head, al.DEFAULTS["flat_std"])
+    pack_note: list[str] = []
+    if pack is not None:
+        # the DVD's opening pictures from the packaged pack: the programme start is identified, not estimated
+        op = packs.find_start(head, pack, search_s=PACK_SEARCH_S)
+        if op.get("found"):
+            return int(op["master_frame"]), flat, [
+                f"programme start from the DVD opening pack {pack.meta['series']} {pack.meta['code']}: LD frame "
+                f"{op['master_frame']} matches DVD frame {op['dvd_frame']} (NCC {op['ncc']}, next best "
+                f"{op['runner_up_ncc']})"]
+        best = max(op.get("tried") or [{}], key=lambda t: t.get("ncc", -1))
+        pack_note = [f"the DVD opening pack for {ctx.episode.code} did not match this LD clearly (best NCC "
+                     f"{best.get('ncc')} at LD frame {best.get('master_frame')}, next best "
+                     f"{best.get('runner_up_ncc')}); the fade-up rule was used"]
+    try:
+        start, notes = no_dvd_programme_start(flat[:int(120 * al.FPS)])
+    except ValueError as exc:
+        raise GateError(f"no-DVD programme start: {exc}") from None
+    return start, flat, [*pack_note, *notes]
+
+
 def _start_chosen(ctx, manifest):
     """Not Star Trek and no DVD: the person chose where the programme starts (programme-start)."""
     from fstk.stages.programme_start import CHOICE_FILE, needs_choice
@@ -151,13 +181,14 @@ class VideoTrim(Stage):
         inputs = [ctx.artifact_path(k, m) for k in keys]
         from fstk.stages.picture import CHOICE_FILE as PICTURE_FILE
         from fstk.stages.picture import needs_picture_step
-        from fstk.stages.programme_start import CHOICE_FILE, needs_choice
+        from fstk.stages.programme_start import CHOICE_FILE, needs_choice, offers_choice
 
         if needs_picture_step(ctx.episode, m):
             inputs.append(ctx.root("reports") / PICTURE_FILE)      # a new choice makes the trim out of date
         chosen = None
-        if needs_choice(ctx.episode, m):
-            # the person's choice (a file, so a new choice makes this step out of date)
+        if needs_choice(ctx.episode, m) or (offers_choice(ctx.episode, m) and (ctx.root("reports") / CHOICE_FILE).is_file()):
+            # the person's choice (a file, so a new choice makes this step out of date); Star Trek without a DVD
+            # has one only when its own rule found no start, or the person chose another
             inputs.append(ctx.root("reports") / CHOICE_FILE)
             chosen = read_json(inputs[-1])
         from fstk.stages.programme_end import CHOICE_FILE as END_FILE
@@ -232,32 +263,11 @@ class VideoTrim(Stage):
                 tail_cut = int(end["master_frame"])
                 notes.append(f"another side follows: this side ends before master frame {tail_cut} (chosen)")
             return start, flat, tail_cut, notes
-        from fstk.media import opening_pack as packs
-
-        pack = packs.find_pack(ctx.episode.series, ctx.episode.code)
-        seconds = PACK_SEARCH_S + 30 if pack else 120
-        ctx.report(0.02, f"reading the first {seconds / 60:.1f} minutes of the master (no DVD)")
-        head = ctx.tool("ffmpeg").gray_thumbnails(Path(d["master"]), al.W, al.H, cancel=ctx.cancel,
-                                                  max_frames=int(seconds * al.FPS))
-        flat = al.flat_rows(head, al.DEFAULTS["flat_std"])
-        pack_note: list[str] = []
-        if pack is not None:
-            # the DVD's opening pictures from the packaged pack: the programme start is identified, not estimated
-            op = packs.find_start(head, pack, search_s=PACK_SEARCH_S)
-            if op.get("found"):
-                return int(op["master_frame"]), flat, None, [
-                    f"programme start from the DVD opening pack {pack.meta['series']} {pack.meta['code']}: LD frame "
-                    f"{op['master_frame']} matches DVD frame {op['dvd_frame']} (NCC {op['ncc']}, next best "
-                    f"{op['runner_up_ncc']})"]
-            best = max(op.get("tried") or [{}], key=lambda t: t.get("ncc", -1))
-            pack_note = [f"the DVD opening pack for {ctx.episode.code} did not match this LD clearly (best NCC "
-                         f"{best.get('ncc')} at LD frame {best.get('master_frame')}, next best "
-                         f"{best.get('runner_up_ncc')}); the fade-up rule was used"]
         try:
-            start, notes = no_dvd_programme_start(flat[:int(120 * al.FPS)])
-        except ValueError as exc:
-            raise GateError(f"no-DVD programme start: {exc}") from None
-        return start, flat, None, [*pack_note, *notes]
+            start, flat, notes = automatic_start(ctx, Path(d["master"]))
+        except GateError as exc:
+            raise GateError(f"{exc}: choose where the programme starts (Episode › Programme start…)") from None
+        return start, flat, None, notes
 
     def run(self, ctx, plan):
         d, m = plan.data, ctx.manifest

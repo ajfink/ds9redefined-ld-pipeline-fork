@@ -11,6 +11,10 @@ don't want to."
 * The choice comes as the step's parameter ``start``: ``"all"`` (keep everything from the first frame) or a whole
   second 0–119. It is recorded in ``video.programme_start`` and in ``CHOICE_FILE``, which ``video-trim`` reads as an
   input, so changing the choice makes the trim out of date by itself.
+* Star Trek without a DVD (owner 2026-12-10, DS9 S04E15): the step first tries the route's own rule (the DVD opening
+  pack, then the fade-up from black, ``stages.trim.automatic_start``). When that finds the start the step passes and
+  nothing is asked; when it does not (no pack for the episode and no fade-up between 30 and 90 s) the thumbnails are
+  made and the person chooses, as for any other disc. A choice recorded for a Star Trek episode wins over the rule.
 * Run again with no parameter once a choice is recorded, the step passes with that choice. A choice carries when it
   was made (``chosen_utc``): an older job resumed later never puts back a choice that a newer one replaced.
 """
@@ -39,6 +43,12 @@ TREK = ("DS9", "VOY", "TNG")
 def needs_choice(episode, manifest) -> bool:
     """The project's start is the person's choice: not Star Trek (ADR 0015) and no DVD reference."""
     return episode.series not in TREK and manifest.get("mode.dvd_reference_available") is False
+
+
+def offers_choice(episode, manifest) -> bool:
+    """The programme-start step is in the delivery: any project without a DVD reference. Not Star Trek it always
+    asks (``needs_choice``); Star Trek asks only when its own rule finds no start."""
+    return manifest.get("mode.dvd_reference_available") is False
 
 
 def second_frame(second: int, master: Fraction = Fraction(FPS_NUM, FPS_DEN)) -> int:
@@ -83,8 +93,9 @@ def describe(choice: dict) -> str:
 class ProgrammeStart(Stage):
     id = "programme-start"
     title = "Where the programme starts"
-    description = ("Not Star Trek, no DVD: 120 thumbnails, one per second of the first two minutes, for the person to "
-                   "pick where the programme starts, or 'Include everything'.")
+    description = ("No DVD: 120 thumbnails, one per second of the first two minutes, for the person to pick where the "
+                   "programme starts, or 'Include everything'. Star Trek asks only when the opening pack and the "
+                   "fade-up rule find no start.")
     requires = (ArtifactExists("stack_master"), ValueSet("stack.frames"))
     writes = ("video.programme_start",)
     resource = "compute"
@@ -114,7 +125,8 @@ class ProgrammeStart(Stage):
                         input_scope={str(master): "head-tail"}, summary=summary,
                         data={"start": start, "chosen_utc": when, "master": str(master), "choice_file": str(choice_file),
                               "thumbs": str(thumbs), "frames": int(m.require("stack.frames")),
-                              "master_rate": rates.master_text})
+                              "master_rate": rates.master_text,
+                              "automatic_first": not needs_choice(ctx.episode, m)})
 
     def run(self, ctx, plan):
         d, m = plan.data, ctx.manifest
@@ -124,8 +136,22 @@ class ProgrammeStart(Stage):
                 out = StepOutput()
                 out.notes.append(f"programme start already chosen: {describe(recorded)}")
                 return out
+            why = ""
+            if d.get("automatic_first"):
+                # Star Trek without a DVD: the opening pack or the fade-up rule; ask only when neither finds it
+                from .trim import automatic_start
+
+                try:
+                    start, _flat, notes = automatic_start(ctx, Path(d["master"]))
+                except GateError as exc:
+                    why = f"{exc}; "
+                else:
+                    out = StepOutput()
+                    out.notes += [f"programme start found by the Star Trek rule at master frame {start}", *notes,
+                                  "to choose another start: Episode › Programme start…"]
+                    return out
             self.thumbnails(ctx, d)
-            raise GateError("choose where the programme starts: pick one of the 120 thumbnails of the first two "
+            raise GateError(f"{why}choose where the programme starts: pick one of the 120 thumbnails of the first two "
                             "minutes, or Include everything (Episode › Programme start…)")
         start = d["start"]
         frame = choice_frame(start, _master(d))
