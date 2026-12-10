@@ -87,6 +87,9 @@ def check_dvd_free(values: dict[str, Any], report: dict, *, native_sha256: str, 
     if synced_sha256 != synced.get("output_sha256"):
         issues.append("synced LD audio hash differs from the timing report")
     frames, delta, pad = v.get("video.frames"), v.get("video.delta_s"), v.get("audio.pad_frames")
+    sound = v.get("audio.sound_tracks") or {}
+    if sound.get("main") in (sound.get("pads") or {}):
+        pad = sound["pads"][sound["main"]]       # the main LD sound's own capture lead-in (CP176)
     skip = v.get("audio.skip_s")
     if not frames or delta is None or pad is None or skip is None:
         issues.append("video.frames, video.delta_s, audio.pad_frames and audio.skip_s are required")

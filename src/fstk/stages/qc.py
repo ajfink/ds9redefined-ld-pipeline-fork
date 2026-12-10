@@ -239,7 +239,10 @@ class QcReport(Stage):
     def _dvd_free_gate(self, ctx, m, deliverable: Path) -> Gate:
         name = "DVD-free sync"
         try:
-            for key in ("audio_timing_report", "ld_native", "ld_corrected", "ld_synced"):
+            from fstk.stages.dvdfree import sound_sources
+
+            native = sound_sources(m)[0]["key"]           # the main LD sound's native WAV (EFM or analogue, CP176)
+            for key in ("audio_timing_report", native, "ld_corrected", "ld_synced"):
                 if not m.artifact(key) or not ctx.artifact_path(key, m).is_file():
                     return Gate(name, "ERROR", f"artifact {key} is missing; run the dvd-free-audio stage")
             report = read_json(ctx.artifact_path("audio_timing_report", m))
@@ -247,10 +250,11 @@ class QcReport(Stage):
             keys = ("mode.dvd_reference_available", "mode.no_dvd_proceed_approved", "deliverable.tracks",
                     "audio.dvd_free_approved", "audio.rate_method", "audio.origin_verified_by_duration",
                     "audio.duration_candidate_rate_hz", "audio.endpoint_tolerance_frames", "video.frames",
-                    "video.delta_s", "audio.pad_frames", "audio.skip_s", "audio.av_correction")
+                    "video.delta_s", "audio.pad_frames", "audio.skip_s", "audio.av_correction",
+                    "audio.sound_tracks")
             issues = check_dvd_free(
                 {k: m.get(k) for k in keys}, report,
-                native_sha256=sha256_file(ctx.artifact_path("ld_native", m)),
+                native_sha256=sha256_file(ctx.artifact_path(native, m)),
                 corrected_sha256=sha256_file(ctx.artifact_path("ld_corrected", m)),
                 synced_sha256=sha256_file(ctx.artifact_path("ld_synced", m)),
                 synced_stream=ff.probe(ctx.artifact_path("ld_synced", m)).only("audio").raw,
@@ -353,6 +357,15 @@ class QcReport(Stage):
                 gates.append(Gate("DVD 5.1 hash", "PASS" if ok else "FAIL",
                                   f"out={a} src={b}" + (f" manifest={rec}" if rec else "")))
                 hashes["fiveone"] = a
+            second = next((i for i, t in enumerate(m.get("deliverable.audio_layout") or [])
+                           if t["role"] == "ld2"), None)
+            if second is not None:                    # a second LD sound (CP176), delivered as built
+                src = delivered.get("ld2") or source("ld2_synced")
+                a = ff.packet_md5(deliverable, f"0:a:{second}")
+                b = ff.packet_md5(src, "0:a:0") if src else None
+                gates.append(Gate("second LD audio hash", "PASS" if a == b else ("FAIL" if b else "ERROR"),
+                                  f"out={a} src={b}" if b else "the second LD track's source is missing"))
+                hashes["ld2"] = a
             compat = next((i for i, t in enumerate(m.get("deliverable.audio_layout") or [])
                            if t["role"] == "compat"), None)
             if compat is not None:

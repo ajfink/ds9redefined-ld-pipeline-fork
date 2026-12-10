@@ -550,6 +550,36 @@ class Services:
         atomic_write_json(path, plan)
         return path
 
+    def sound_choice_view(self, episode: str | EpisodeId) -> dict[str, Any]:
+        """What the sound choice offers: ``available`` (digital/analogue), the analogue capture, the choice on record."""
+        from fstk.stages.soundtracks import captures_with_analogue, has_digital, needs_sound_step
+
+        m = self.workspace(episode).store.load()
+        available = (["digital"] if has_digital(m) else []) + (["analogue"] if captures_with_analogue(m) else [])
+        return {"offered": needs_sound_step(m.episode, m), "available": available,
+                "chosen": m.get("audio.sound_tracks", None)}
+
+    def write_sound_plan(self, episode: str | EpisodeId, choice: str) -> Path:
+        """The delivery plan with the person's sound choice (digital, analogue or all) on its ``sound`` step."""
+        from fstk.core.fsio import atomic_write_json
+        from fstk.core.timeutil import utc_now_iso
+        from fstk.stages.soundtracks import parse_choice
+        from fstk.workflow.engine import validate_plan
+        from fstk.workflow.plans import delivery_plan
+
+        choice = parse_choice(choice)
+        self.localize_adopted(episode)
+        ws = self.workspace(episode)
+        plan = delivery_plan(ws.store.load())
+        steps = [s for s in plan["steps"] if s["stage"] == "sound-tracks"]
+        if not steps:
+            raise FstkError(f"{ws.episode}: there is no sound to choose (one kind of sound, or a DVD episode)")
+        steps[0]["params"] = {"choice": choice, "chosen_utc": utc_now_iso()}
+        validate_plan(plan)
+        path = ws.state_dir / "plans" / f"{plan['job']}.plan.json"
+        atomic_write_json(path, plan)
+        return path
+
     def resumable_job(self, episode: str | EpisodeId, plan: dict[str, Any]) -> Path | None:
         """The saved plan of an unfinished job with exactly these steps, to resume instead of starting over.
 

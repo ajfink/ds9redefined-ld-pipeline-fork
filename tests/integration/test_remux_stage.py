@@ -115,3 +115,24 @@ def test_delivered_file_names_follow_the_owners_convention():
         assert is_final_output(name, "S02E08"), name
     assert not is_final_output("Deep Space 9 - S02E09 - Rivals - LD.mkv", "S02E08")
     assert not is_final_output("S02E08-23.976-padfixed-video.mkv", "S02E08")
+
+
+def test_a_second_ld_sound_is_muxed_after_the_main_one_with_its_measured_title(env):
+    """CP176: a disc with digital and analogue sound, both delivered: the second LD track is non-default, after the
+    main one, delivered as built (packet identity), titled as sound-tracks measured it."""
+    prof, ws, _ = env
+    ff("-f", "lavfi", "-i", "sine=frequency=330:sample_rate=44100", "-t", "1.9", "-ac", "2", "-c:a", "flac",
+       str(prof.root("audio", EP) / "S01E20-LD2-synced.flac"))
+    with ws.store.transaction(by="op", reason="second sound") as m:
+        m.set("deliverable.mux_tracks", ["ld", "ld2", "51", "srt"], by="op")
+        m.set_artifact("ld2_synced", root="audio", name="S01E20-LD2-synced.flac")
+        m.set("audio.sound_tracks", {"choice": "all", "main": "digital", "extra": "analogue",
+                                     "titles": {"ld": "LD digital stereo", "ld2": "LD analogue mono"}}, by="op")
+    st = run(env, "m-ld2")["steps"]["mux"]
+    assert st["status"] == "passed", st.get("issues")
+    report = json.loads((prof.root("reports", EP) / "remux.json").read_text())
+    assert [r["stream"] for r in report["identity"]][:3] == ["video", "LD audio", "second LD audio"]
+    assert all(r["match"] for r in report["identity"])
+    layout = ws.store.load().get("deliverable.audio_layout")
+    assert [(t["role"], t["title"], t["default"]) for t in layout[:2]] == [("ld", "LD digital stereo", True),
+                                                                          ("ld2", "LD analogue mono", False)]

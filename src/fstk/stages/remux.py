@@ -74,6 +74,9 @@ class Remux(Stage):
         want_51, want_srt = tracks_from_settings(m.require("deliverable.mux_tracks"))
         ld_key = ld_audio_key(m)
         inputs = {"video": ctx.artifact_path("padfixed_video", m), "ld": ctx.artifact_path(ld_key, m)}
+        second_ld = "ld2" in m.require("deliverable.mux_tracks")
+        if second_ld:
+            inputs["ld2"] = ctx.artifact_path("ld2_synced", m)
         if want_51:
             inputs["fiveone"] = ctx.artifact_path("retimed_51", m)
         if want_srt:
@@ -87,7 +90,8 @@ class Remux(Stage):
             settings = effective(ctx.profile, m)
         except FstkError as exc:
             raise GateError(str(exc)) from None
-        tracks = audio_tracks(settings, has_51=want_51)
+        tracks = audio_tracks(settings, has_51=want_51, second_ld=second_ld,
+                              titles=(m.get("audio.sound_tracks") or {}).get("titles"))
         # A/V-check reruns make new versions; nothing is ever overwritten.
         stem = final_stem(ctx.episode, m.title, m.doc["sources"].get("identity"))
         version = 1
@@ -112,6 +116,8 @@ class Remux(Stage):
         d = plan.data
         ff = ctx.tool("ffmpeg")
         sources = {"ld": Path(d["ld"]), "compat": Path(d["ld"])}
+        if d.get("ld2"):
+            sources["ld2"] = Path(d["ld2"])
         if d.get("fiveone"):
             sources["51"] = Path(d["fiveone"])
         delivered: list[tuple[Path, AudioTrack]] = []

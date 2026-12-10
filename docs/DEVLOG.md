@@ -3463,3 +3463,38 @@ Not yet run against real Orc: the three-node project is new to Orc. First field 
 
 Tests: tests/unit/test_single_capture.py (7: the project's nodes, its PADs stripped, reference, render, evidence,
 a one-capture folder, Star Trek's single-capture items). Full suite 1088 passed.
+
+## CP176 - analogue sound, and the choice of one sound or both as separate tracks (owner, 2026-12-10)
+
+Phase 1 step 5 of PLAN-ANY-LASERDISC.md. Owner: "Options should be to select one of the tracks if there are multiple
+or to include them all as separate tracks in the output." This completes phase 1; phases 2 and 3 are saved.
+
+- Inventory: ld-decode's analogue sound beside a capture (`<name>.pcm`, raw 16-bit LE stereo 44.1 kHz; a same-named
+  .wav/.flac too; `x.efm.pcm`, older ld-decode's decoded digital sound, never) is recorded as the capture's
+  `analogue` file (ported local_source; capture-inventory fingerprints it).
+- New stage `sound-tracks` (stages/soundtracks.py, plan step "sound"), on the no-DVD route for a project that is
+  not Star Trek or whose captures carry analogue sound (a Star Trek episode with only digital sound: unchanged, no
+  step, its "LD 2.0 (original Dolby Surround)" title). One kind of sound: it is the track. Both: the step stops
+  ("choose the sound") until `choice` is digital, analogue or all (both; digital first), with `chosen_utc` as for
+  the programme start. Analogue sound comes from the EFM-chosen capture if it has it, else the stack reference,
+  else the first with it, and is made into a 44.1 kHz 16-bit stereo WAV (`ld_analogue_native`); its origin is its
+  capture's lead-in in the Orc alignment map. Titles from 12 measured 5-s windows: "LD digital stereo", "LD
+  analogue mono", "LD analogue (left channel only)". Recorded in `audio.sound_tracks` (new choice field). With no
+  digital sound it also records `audio.capture` and `audio.pad_frames` and runs before cadence-evidence (both
+  depend on where picture and sound start).
+- `dvd-free-audio`: builds each chosen sound with the same native-rate recipe, ±2-frame duration check and exact
+  sample budget, each with its own capture's AudioSkip (`sound_sources`); the second as `ld2_synced`;
+  `deliverable.mux_tracks` ["ld", "ld2"]. Without a sound choice: exactly as before.
+- Remux: "ld2" is delivered after the main LD track, non-default, in the stereo codec, titled as measured
+  (`audio_tracks(..., titles, second_ld)`); packet identity covers it ("second LD audio"). QC: the DVD-free gate
+  checks the main sound's native WAV and its own lead-in; a "second LD audio hash" gate. `deliverable.tracks`
+  registry check allows "ld2".
+- App: the banner "This disc has digital and analogue sound" with Digital / Analogue / Both as separate tracks;
+  Episode › Sound… (shown only when a disc has both). Step help, overview (Audio), timing default.
+
+Tests: tests/integration/test_sound_tracks.py (7, real FFmpeg: the .pcm found and .efm.pcm not, channel layouts and
+titles, plan placement and Star Trek unchanged, analogue-only through dvd-free-audio, mono title, both: wait then
+two exact-length tracks that pass the DVD-free QC check, the second track's place); remux with a second LD track.
+Full suite 1094 passed (plus the known flaky lossless-segments test, which passes alone).
+
+Untested on real discs: no non-Trek capture has run yet (the plan's test corpus).

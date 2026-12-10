@@ -19,6 +19,7 @@ from . import (  # noqa: F401
     quality,
     remux,
     retime,
+    soundtracks,
     stack,
     stretchpreview,
     trim,

@@ -14,7 +14,7 @@ GROUPS: list[tuple[str, frozenset[str]]] = [
     ("Download", frozenset({"download"})),
     ("Stack", frozenset({"inventory", "stack-reference", "stack-render"})),
     ("Align", frozenset({"dvd-probe", "dvd-alignment", "cadence", "programme-start", "video-trim"})),
-    ("Audio", frozenset({"efm-decode", "efm-select", "ld-audio", "retime", "audio-quality"})),
+    ("Audio", frozenset({"efm-decode", "efm-select", "sound", "ld-audio", "retime", "audio-quality"})),
     ("Video", frozenset({"stretch-preview", "frame-fixes", "video-quality"})),
     ("Encode", frozenset({"encode"})),
     ("QC", frozenset({"remux", "qc", "episode-report", "pair-join"})),

@@ -586,6 +586,9 @@ class MainWindow(QMainWindow):
         self.start_action = A("Programme start…", self.open_programme_start,
                               "Where this disc's programme starts: one thumbnail per second of the first two minutes, "
                               "or Include everything (discs that are not Star Trek and have no DVD).")
+        self.sound_action = A("Sound…", self.choose_sound,
+                              "This disc has digital and analogue sound: deliver one of them, or both as separate "
+                              "tracks.")
         self.efm_button = A("EFM capture choice…", self.open_efm_review,
                             "Review the decoded EFM audio of this episode's captures and choose which one to use.")
         self.delivery_button = A("Delivery A/V check…", self.open_delivery_review,
@@ -645,7 +648,7 @@ class MainWindow(QMainWindow):
         m.addSeparator()
         m.addAction(quit_action)
         m = bar.addMenu("&Episode")
-        for a in (self.pick_button, self.add_folder_action, None, self.dvd_button, self.start_action, self.efm_button,
+        for a in (self.pick_button, self.add_folder_action, None, self.dvd_button, self.start_action, self.sound_action, self.efm_button,
                   self.delivery_button, None, self.release_action, self.join_action, self.leftovers_action,
                   self.handoff_button, self.bring_media_action, self.remove_button):
             m.addSeparator() if a is None else m.addAction(a)
@@ -891,7 +894,7 @@ class MainWindow(QMainWindow):
         if item is not None:
             self.episodes.setCurrentItem(item)
         menu = QMenu(self)
-        for a in (self.pick_button, None, self.dvd_button, self.start_action, self.efm_button, self.delivery_button,
+        for a in (self.pick_button, None, self.dvd_button, self.start_action, self.sound_action, self.efm_button, self.delivery_button,
                   None,
                   self.release_action, self.join_action, self.leftovers_action, self.handoff_button,
                   self.remove_button):
@@ -949,6 +952,12 @@ class MainWindow(QMainWindow):
             chooses = self.services.programme_start_needed(episode)
         self.start_action.setVisible(chooses)
         self.start_action.setEnabled(chooses and not frozen)
+        both = False
+        with contextlib.suppress(FstkError, OSError, ValueError):
+            view = self.services.sound_choice_view(episode)
+            both = view["offered"] and len(view["available"]) > 1
+        self.sound_action.setVisible(both)
+        self.sound_action.setEnabled(both and not frozen)
 
     def refresh_reviews(self, episode: str | None = None) -> None:
         """Rebuild the Reviews list from the saved runs (also when a queue run reaches or passes a review: on the
@@ -1381,6 +1390,12 @@ class MainWindow(QMainWindow):
                            "include everything.", "info")
                 actions = [("Choose the start…", self.open_programme_start),
                            ("Include everything", lambda e=episode: self.include_everything(e))]
+            elif worst.id == "sound" and worst.status == "blocked" and "choose the sound" in (worst.detail or ""):
+                msg, tn = ("This disc has digital and analogue sound: deliver one, or both as separate tracks.",
+                           "info")
+                actions = [("Digital", lambda e=episode: self.set_sound(e, "digital")),
+                           ("Analogue", lambda e=episode: self.set_sound(e, "analogue")),
+                           ("Both as separate tracks", lambda e=episode: self.set_sound(e, "all"))]
             elif self.progress_panel.can_restart(worst.id, worst.status):
                 actions.append(("Restart from here", lambda sid=worst.id: self.restart_step(sid)))
             else:                                       # the steps before it need doing again first
@@ -1535,6 +1550,33 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Programme start not recorded", str(exc))
             return
         self.run_from_window(str(path), "Including everything from the first frame")
+
+    def choose_sound(self) -> None:
+        """Episode › Sound…: digital, analogue, or both as separate tracks."""
+        episode = self.episode
+        if not episode:
+            return
+        box = QMessageBox(self)
+        box.setWindowTitle(f"{episode} — sound")
+        box.setText("This disc has digital and analogue sound. Which should the delivered file carry?")
+        box.setInformativeText("Both: the digital sound is the main (default) track, the analogue sound a second one.")
+        picks = {box.addButton("Digital", QMessageBox.ButtonRole.AcceptRole): "digital",
+                 box.addButton("Analogue", QMessageBox.ButtonRole.AcceptRole): "analogue",
+                 box.addButton("Both as separate tracks", QMessageBox.ButtonRole.AcceptRole): "all"}
+        box.addButton(QMessageBox.StandardButton.Cancel)
+        box.exec()
+        choice = picks.get(box.clickedButton())
+        if choice:
+            self.set_sound(episode, choice)
+
+    def set_sound(self, episode: str, choice: str) -> None:
+        try:
+            path = self.services.write_sound_plan(episode, choice)
+        except FstkError as exc:
+            QMessageBox.warning(self, "Sound choice not recorded", str(exc))
+            return
+        what = {"digital": "Digital sound", "analogue": "Analogue sound", "all": "Both sounds as separate tracks"}
+        self.run_from_window(str(path), f"{what[choice]} chosen")
 
     def open_delivery_review(self):
         from fstk.ui.reviews import DeliveryReview

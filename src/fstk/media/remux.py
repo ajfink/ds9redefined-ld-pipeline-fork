@@ -70,7 +70,8 @@ def remux_tracks_args(*, video: Path, audio: list[tuple[Path, object]], srt: Pat
         maps += ["-map", f"{n + 1}:a:0"]
         meta += [f"-metadata:s:a:{n}", f"title={track.title}", f"-metadata:s:a:{n}", "language=eng",
                  f"-disposition:a:{n}", "default" if track.default else "0"]
-        label = {"ld": "LD audio", "51": "DVD 5.1", "compat": "compatibility audio"}.get(track.role, track.title)
+        label = {"ld": "LD audio", "ld2": "second LD audio", "51": "DVD 5.1",
+                 "compat": "compatibility audio"}.get(track.role, track.title)
         pairs.append((label, n + 1, "0:a:0", f"0:a:{n}"))
     if srt is not None:
         inputs += ["-i", str(srt)]

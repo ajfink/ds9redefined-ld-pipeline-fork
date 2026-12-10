@@ -85,7 +85,13 @@ def delivery_plan(manifest, *, job: str | None = None) -> dict[str, Any]:
 
     add("stack-render", "stack-render", [], planned_gib=round(master_gib, 2),
         estimate_basis=f"{stack_frames} stack frames × {MASTER_BYTES_PER_STACK_FRAME} B (S01E20 FFV1 measured 415 KB/frame, ProRes 287 KB)")
-    add("cadence", "cadence-evidence", ["stack-render"])
+    from fstk.stages.soundtracks import has_digital, needs_sound_step
+
+    sound = needs_sound_step(ep, manifest)
+    if sound:
+        # which disc sound to deliver (CP176); with no digital sound it also sets where picture and sound start
+        add("sound", "sound-tracks", ["stack-render"])
+    add("cadence", "cadence-evidence", ["stack-render"] + (["sound"] if sound and not has_digital(manifest) else []))
     if dvd:
         add("dvd-probe", "dvd-probe", [])
         add("dvd-alignment", "dvd-alignment", ["stack-render", "dvd-probe"])
@@ -103,7 +109,7 @@ def delivery_plan(manifest, *, job: str | None = None) -> dict[str, Any]:
             add("video-trim", "video-trim", ["cadence", "programme-start"])
         else:
             add("video-trim", "video-trim", ["cadence"])
-        add("ld-audio", "dvd-free-audio", ["video-trim"])
+        add("ld-audio", "dvd-free-audio", ["video-trim"] + (["sound"] if sound else []))
         audio_done = ["ld-audio"]
         trim_done = ["video-trim"]
     add("stretch-preview", "stretch-preview", trim_done)

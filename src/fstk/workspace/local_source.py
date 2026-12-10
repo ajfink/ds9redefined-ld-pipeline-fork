@@ -129,8 +129,12 @@ def inspect_local_source(path_value: str | Path) -> dict[str, Any]:
             raise LocalSourceError(f"multiple EFM candidates for capture {label}: {[p.name for p in efm_candidates]}")
         if efm_candidates and efm_candidates[0].is_symlink():
             raise LocalSourceError(f"EFM source is a symbolic link: {efm_candidates[0].name}")
+        analogue = next((p for p in (source_dir / f"{stem}{sfx}" for sfx in (".pcm", ".wav", ".flac"))
+                         if p.is_file() and not p.is_symlink()), None)
         candidates.append({"label": label, "tbc": tbc, "json": sidecar,
-                           "efm": efm_candidates[0] if efm_candidates else None})
+                           "efm": efm_candidates[0] if efm_candidates else None,
+                           # ld-decode's analogue sound beside the capture (CP176; x.efm.pcm is digital, never this)
+                           "analogue": analogue})
 
     for candidate in (source_dir.name, selected_file.name if selected_file else ""):
         codes.update(code.upper() for code in EPISODE_RE.findall(candidate))
@@ -149,21 +153,21 @@ def inspect_local_source(path_value: str | Path) -> dict[str, Any]:
         raise LocalSourceError("TNG combined/extra items are not supported for single-episode local intake")
 
     if selected_file and selected_file.name.casefold() != "download-manifest.csv":
-        selected_capture_files = {p.resolve() for row in candidates for p in (row["tbc"], row["json"], row["efm"])
-                                  if p is not None}
+        selected_capture_files = {p.resolve() for row in candidates
+                                  for p in (row["tbc"], row["json"], row["efm"], row["analogue"]) if p is not None}
         if selected_file.resolve() not in selected_capture_files:
             raise LocalSourceError(f"selected file is not part of the detected TBC capture set: {selected_file}")
 
     captures = []
     for row in candidates:
         record = {"label": row["label"]}
-        for key in ("tbc", "json", "efm"):
+        for key in ("tbc", "json", "efm", "analogue"):
             path = row[key]
             record[f"{key}_file"] = path.name if path else ""
             record[f"{key}_bytes"] = path.stat().st_size if path else None
         captures.append(record)
 
-    known = {p.name.casefold() for row in candidates for p in (row["tbc"], row["json"], row["efm"])
+    known = {p.name.casefold() for row in candidates for p in (row["tbc"], row["json"], row["efm"], row["analogue"])
              if p is not None}
     if csv_path.is_file():
         known.add(csv_path.name.casefold())
@@ -219,7 +223,7 @@ def build_local_source_report(scan: dict[str, Any], *, policy: str = "balanced")
     captured = []
     for capture in scan["captures"]:
         row = {"label": capture["label"], "files": {}}
-        for key in ("tbc", "json", "efm"):
+        for key in ("tbc", "json", "efm", "analogue"):
             name = capture.get(f"{key}_file")
             if not name:
                 continue

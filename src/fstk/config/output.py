@@ -384,10 +384,18 @@ LD_TITLE = "LD 2.0 (original Dolby Surround)"
 FIVEONE_TITLE = "DVD 5.1 (retimed)"
 
 
-def audio_tracks(settings: OutputSettings, *, has_51: bool) -> list[AudioTrack]:
-    """Delivered audio, in order: LD stereo (default) · DVD 5.1 (when the episode has it) · compatibility."""
+def audio_tracks(settings: OutputSettings, *, has_51: bool, titles: dict | None = None,
+                 second_ld: bool = False) -> list[AudioTrack]:
+    """Delivered audio, in order: LD stereo (default) · a second LD sound (``second_ld``: the disc's other sound,
+    CP176) · DVD 5.1 (when the episode has it) · compatibility. ``titles``: ``{"ld": …, "ld2": …}`` measured by
+    ``sound-tracks``; without them the LD track is "LD 2.0 (original Dolby Surround)" (Star Trek)."""
     a = settings.audio
-    out = [AudioTrack("ld", AUDIO_CODECS[a["stereo_codec"]], 2, int(a["stereo_bitrate"] or 0), LD_TITLE, True)]
+    titles = titles or {}
+    stereo = AUDIO_CODECS[a["stereo_codec"]]
+    out = [AudioTrack("ld", stereo, 2, int(a["stereo_bitrate"] or 0), titles.get("ld") or LD_TITLE, True)]
+    if second_ld:
+        out.append(AudioTrack("ld2", stereo, 2, int(a["stereo_bitrate"] or 0), titles.get("ld2") or "LD 2.0 (second)",
+                              False))
     if has_51 and a["include_51"]:
         out.append(AudioTrack("51", AUDIO_CODECS[a["fiveone_codec"]], 6, int(a["fiveone_bitrate"] or 0),
                               FIVEONE_TITLE, False))

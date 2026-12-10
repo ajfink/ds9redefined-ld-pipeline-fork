@@ -48,8 +48,34 @@ from fstk.qc.dvdfree import (
     target_samples,
 )
 
-from .base import ArtifactExists, Custom, SpaceNeed, Stage, StepOutput, StepPlan, ValueIs, ValueSet, register
+from .base import Custom, SpaceNeed, Stage, StepOutput, StepPlan, ValueIs, ValueSet, register
 from .ldaudio_build import build_corrected_and_synced
+
+NATIVE = {"digital": "ld_native", "analogue": "ld_analogue_native"}
+
+
+def sound_sources(manifest) -> list[dict]:
+    """The LD sound tracks to build, main first: ``[{role, kind, key, pad}]``. Without a ``sound-tracks`` choice
+    (Star Trek with only digital sound) the EFM WAV of ``audio.capture`` at ``audio.pad_frames``, as before."""
+    rec = manifest.get("audio.sound_tracks")
+    if not rec:
+        return [{"role": "ld", "kind": "digital", "key": "ld_native",
+                 "pad": manifest.get("audio.pad_frames")}]
+    out = [{"role": "ld", "kind": rec["main"], "key": NATIVE[rec["main"]], "pad": rec["pads"].get(rec["main"])}]
+    if rec.get("extra"):
+        out.append({"role": "ld2", "kind": rec["extra"], "key": NATIVE[rec["extra"]],
+                    "pad": rec["pads"].get(rec["extra"])})
+    return out
+
+
+def _ld_sound(ctx, manifest):
+    srcs = sound_sources(manifest)
+    missing = [s["key"] for s in srcs if not manifest.artifact(s["key"])] + \
+              [f"{s['kind']} lead-in" for s in srcs if s["pad"] is None]
+    if not manifest.get("audio.sound_tracks") and not manifest.is_set("audio.capture"):
+        missing.append("audio.capture")
+    ok = not missing
+    return ok, (" + ".join(f"{s['kind']} sound" for s in srcs) if ok else f"missing: {', '.join(missing)}")
 
 
 def _ld_only(ctx, manifest):
@@ -65,56 +91,70 @@ class DvdFreeAudio(Stage):
     description = ("Operator-chosen no-DVD route: native 44.1 kHz rate, ±2-frame audio vs stack duration "
                    "check, AudioSkip from capture-pad geometry, exact output sample budget.")
     requires = (ValueIs("mode.dvd_reference_available", False), ValueIs("mode.no_dvd_proceed_approved", True),
-                Custom("ld-only", _ld_only), ValueSet("audio.capture"), ValueSet("audio.pad_frames"),
+                Custom("ld-only", _ld_only), Custom("ld sound", _ld_sound), ValueSet("audio.pad_frames"),
                 ValueSet("stack.reference"), ValueSet("stack.frames"), ValueSet("video.frames"),
-                ValueSet("video.head_trim"), ValueSet("video.delta_s"), ArtifactExists("ld_native"))
+                ValueSet("video.head_trim"), ValueSet("video.delta_s"))
     writes = ("audio.rate_method", "audio.duration_candidate_rate_hz",
               "audio.asetrate", "audio.resampler", "audio.skip_s", "audio.skip_method", "audio.wav0_master_frame",
               "audio.endpoint_residual_frames", "audio.endpoint_tolerance_frames", "audio.origin_verified_by_duration",
               "audio.absolute_av_reference_available", "audio.dvd_free_approved", "audio.corrected_duration_s",
               "deliverable.ld_audio_source", "deliverable.tracks", "deliverable.mux_tracks")
-    writes_artifacts = ("ld_corrected", "ld_synced", "audio_timing_report")
+    writes_artifacts = ("ld_corrected", "ld_synced", "ld2_synced", "audio_timing_report")
     resource = "compute"
 
-    def plan(self, ctx, params):
-        m = ctx.manifest
-        source = ctx.artifact_path("ld_native", m)
+    def _track(self, ctx, m, src: dict, *, frames: int, offset_ms: float, drift_ppm: float) -> dict:
+        """One LD sound's recipe: native rate, the ±2-frame duration check, AudioSkip from its capture's lead-in."""
+        source = ctx.artifact_path(src["key"], m)
         audio = wav_info(source)
         if audio["sample_rate"] != BASE_RATE or audio["channels"] != 2 or audio["sample_width_bytes"] != 2:
-            raise GateError(f"expected native 44.1 kHz/16-bit stereo EFM WAV, got {audio}")
-        frames, head_trim = int(m.require("video.frames")), int(m.require("video.head_trim"))
-        pad_frames = int(m.require("audio.pad_frames"))
+            raise GateError(f"expected native 44.1 kHz/16-bit stereo {src['kind']} WAV, got {audio}")
         timing = summarize_timing(BASE_RATE, audio["frames"], int(m.require("stack.frames")))
         residual = float(timing["audio_minus_projected_content_frames"])
         if abs(residual) > NO_DVD_TOLERANCE_FRAMES:
-            raise GateError(f"duration endpoint residual {residual:+.3f} frames exceeds the "
+            raise GateError(f"{src['kind']} sound: duration endpoint residual {residual:+.3f} frames exceeds the "
                             f"±{NO_DVD_TOLERANCE_FRAMES:.1f}-frame no-DVD limit; the duration model is not "
                             "trusted for this episode (nothing was written)")
         rate = timing["duration_candidate_effective_rate_hz"]
         if not BASE_RATE * 0.98 <= rate <= BASE_RATE * 1.02:
-            raise GateError(f"duration rate {rate:.3f} Hz is outside the 2 % sanity range")
-        offset_ms, drift_ppm = ld_correction({"audio.av_correction": m.get("audio.av_correction")})
-        # a reviewer-driven correction delays the audio by offset + drift·t: stretch by (1 + drift)
-        applied_rate = BASE_RATE / (1.0 + drift_ppm * 1e-6)   # disc clock; exact (media/resample.py)
-        base_skip = expected_skip(m.require("video.delta_s"), pad_frames)
+            raise GateError(f"{src['kind']} sound: duration rate {rate:.3f} Hz is outside the 2 % sanity range")
+        base_skip = expected_skip(m.require("video.delta_s"), int(src["pad"]))
         if base_skip < 0:
             raise GateError(f"DVD-free AudioSkip is negative ({base_skip:.6f}s); inspect the origin convention")
         skip = corrected_skip(base_skip, offset_ms, drift_ppm)   # may go negative: lead silence
-        start, target = start_sample(skip), target_samples(frames)
+        return {"role": src["role"], "kind": src["kind"], "key": src["key"], "source": str(source), "audio": audio,
+                "timing": timing, "residual": residual, "skip": skip, "start": start_sample(skip),
+                "pad_frames": int(src["pad"]), "target": target_samples(frames)}
+
+    def plan(self, ctx, params):
+        m = ctx.manifest
+        frames, head_trim = int(m.require("video.frames")), int(m.require("video.head_trim"))
+        offset_ms, drift_ppm = ld_correction({"audio.av_correction": m.get("audio.av_correction")})
+        # a reviewer-driven correction delays the audio by offset + drift·t: stretch by (1 + drift)
+        applied_rate = BASE_RATE / (1.0 + drift_ppm * 1e-6)   # disc clock; exact (media/resample.py)
+        tracks = [self._track(ctx, m, src, frames=frames, offset_ms=offset_ms, drift_ppm=drift_ppm)
+                  for src in sound_sources(m)]
+        main = tracks[0]
         run = f"{utc_stamp()[:15].lower()}-{secrets.token_hex(3)}"
         audio_dir = ctx.root("audio")
         corrected = audio_dir / f"{ctx.episode.code}-LD20-dvd-free-corrected-{run}.flac"
         synced = audio_dir / f"{ctx.episode.code}-LD20-dvd-free-synced-{run}.flac"
+        outputs = [corrected, synced]
+        for t in tracks[1:]:
+            t["corrected"] = str(audio_dir / f"{ctx.episode.code}-LD2-dvd-free-corrected-{run}.flac")
+            t["synced"] = str(audio_dir / f"{ctx.episode.code}-LD2-dvd-free-synced-{run}.flac")
+            outputs += [Path(t["corrected"]), Path(t["synced"])]
         report = ctx.root("reports") / f"dvd-free-audio-timing-{run}.json"
-        planned = no_dvd_audio_plan_gib(source.stat().st_size)
-        return StepPlan(self.id, params, inputs=[source], outputs=[corrected, synced, report],
-                        space=SpaceNeed("audio", planned, "3 × native EFM WAV size (corrected + synced + temp)"),
-                        summary=(f"rate {applied_rate:.6f} Hz (native), duration residual {residual:+.3f} frames, "
-                                 f"AudioSkip {skip:.6f}s, {target} samples"),
-                        data={"source": str(source), "audio": audio, "timing": timing, "rate": applied_rate, "skip": skip,
-                              "start": start, "target": target, "corrected": str(corrected), "synced": str(synced),
+        planned = sum(no_dvd_audio_plan_gib(Path(t["source"]).stat().st_size) for t in tracks)
+        return StepPlan(self.id, params, inputs=[Path(t["source"]) for t in tracks], outputs=[*outputs, report],
+                        space=SpaceNeed("audio", planned, "3 × native WAV size per LD sound (corrected + synced + temp)"),
+                        summary=(f"rate {applied_rate:.6f} Hz (native), duration residual {main['residual']:+.3f} frames, "
+                                 f"AudioSkip {main['skip']:.6f}s, {main['target']} samples"
+                                 + "".join(f"; + {t['kind']} sound as a second track" for t in tracks[1:])),
+                        data={"source": main["source"], "audio": main["audio"], "timing": main["timing"],
+                              "rate": applied_rate, "skip": main["skip"], "start": main["start"],
+                              "target": main["target"], "corrected": str(corrected), "synced": str(synced),
                               "report": str(report), "run": run, "frames": frames, "head_trim": head_trim,
-                              "pad_frames": pad_frames,
+                              "pad_frames": main["pad_frames"], "kind": main["kind"], "extra": tracks[1:],
                               "av_correction": {"offset_ms": offset_ms, "drift_ppm": drift_ppm}})
 
     def run(self, ctx, plan):
@@ -124,6 +164,17 @@ class DvdFreeAudio(Stage):
                                            target_samples=d["target"], corrected=Path(d["corrected"]),
                                            synced=Path(d["synced"]))
         corrected, synced, resampler = built["corrected"], built["synced"], built["resample"]["resampler"]
+        extra_report = []
+        for t in d.get("extra") or []:
+            ctx.check_cancel()
+            ctx.report(None, f"building the second LD track ({t['kind']} sound)")
+            b2 = build_corrected_and_synced(ctx, Path(t["source"]), rate_hz=d["rate"], start_sample=t["start"],
+                                            target_samples=t["target"], corrected=Path(t["corrected"]),
+                                            synced=Path(t["synced"]))
+            extra_report.append({**{k: t[k] for k in ("role", "kind", "source", "pad_frames", "skip", "start",
+                                                      "target", "residual")},
+                                 "source_sha256": sha256_file(Path(t["source"])), "corrected": b2["corrected"],
+                                 "synced": b2["synced"]})
         m = ctx.manifest
         report = {
             "schema": REPORT_SCHEMA, "created_utc": utc_now_iso(), "episode": str(ctx.episode), "run": d["run"],
@@ -132,7 +183,8 @@ class DvdFreeAudio(Stage):
             "reference_capture": m.get("stack.reference"), "selected_audio_capture": m.get("audio.capture"),
             "selected_capture_alignment_pad_frames": d["pad_frames"],
             "measured_head_trim_output_frames": d["head_trim"], "measured_output_frames": d["frames"],
-            "measured_delta_s": m.get("video.delta_s"), "source_audio": str(source),
+            "measured_delta_s": m.get("video.delta_s"), "source_audio": str(source), "source_kind": d.get("kind"),
+            "extra_tracks": extra_report,
             "source_audio_sha256": sha256_file(source), "source_audio_pcm": d["audio"],
             "resampler_backend": resampler, "dvd_opened": False,
             "effective_rate_hz": d["rate"], "resample": built["resample"],
@@ -166,7 +218,10 @@ class DvdFreeAudio(Stage):
             out.measure("audio.corrected_duration_s", corrected_s)
         out.measure("deliverable.ld_audio_source", "ld_synced")
         out.measure("deliverable.tracks", ["ld"])
-        out.measure("deliverable.mux_tracks", ["ld"])
+        out.measure("deliverable.mux_tracks", ["ld", *(t["role"] for t in d.get("extra") or [])])
+        for t in d.get("extra") or []:
+            out.artifacts[f"{t['role']}_synced"] = {"root": "audio",
+                                                    "name": Path(t["synced"]).relative_to(ctx.root("audio")).as_posix()}
         audio_root, reports_root = ctx.root("audio"), ctx.root("reports")
         out.artifacts["ld_corrected"] = {"root": "audio", "name": Path(d["corrected"]).relative_to(audio_root).as_posix()}
         out.artifacts["ld_synced"] = {"root": "audio", "name": Path(d["synced"]).relative_to(audio_root).as_posix()}
@@ -183,4 +238,9 @@ class DvdFreeAudio(Stage):
                 issues.append(f"{p.name} missing or changed after the report was written")
         if sha256_file(Path(d["source"])) != rep["source_audio_sha256"]:
             issues.append("native EFM WAV changed during the build")
+        for t in rep.get("extra_tracks") or []:
+            p = Path(t["synced"]["path"]) if isinstance(t.get("synced"), dict) and t["synced"].get("path") else None
+            want = (t.get("synced") or {}).get("output_sha256")
+            if p is not None and (not p.is_file() or sha256_file(p) != want):
+                issues.append(f"{p.name} missing or changed after the report was written")
         return issues

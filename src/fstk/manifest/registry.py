@@ -107,9 +107,9 @@ def _output_groups(value: dict) -> str | None:
 
 
 def _tracks(values: list) -> str | None:
-    bad = [v for v in values if v not in ("ld", "51", "srt")]
+    bad = [v for v in values if v not in ("ld", "ld2", "51", "srt")]
     if bad:
-        return f"unknown track(s) {bad}; allowed ld, 51, srt"
+        return f"unknown track(s) {bad}; allowed ld, ld2 (a second LD sound, CP176), 51, srt"
     if values and values[0] != "ld":
         return "LD stereo ('ld') must be present and first (it is the default track)"
     return _unique(values)
@@ -150,6 +150,9 @@ FIELDS: tuple[FieldDef, ...] = (
        v38="stack.best_single_sigma", minimum=0),
     # ---------------------------------------------------------------- audio
     _F("audio.capture", "choice", "str", "Capture whose EFM audio is used", v38="audio.capture"),
+    _F("audio.sound_tracks", "choice", "dict",
+       "Which disc sound is delivered (stages/soundtracks.py): {choice: digital|analogue|all, available, main, extra, "
+       "analogue_capture, pads, titles {ld, ld2}, layouts, by, chosen_utc}"),
     _F("audio.efm_provenance_required", "setting", "bool", "Selected audio must carry verified EFM provenance",
        v38="audio.efm_provenance_required"),
     _F("audio.pad_frames", "measurement", "int",

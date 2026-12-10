@@ -63,7 +63,7 @@ def test_only_a_disc_that_is_not_star_trek_and_has_no_dvd_chooses_its_start():
     m.set("mode.dvd_reference_available", False, by="op")
     m.set("stack.frames", 83335, by="t")
     stages = [s["stage"] for s in delivery_plan(m)["steps"]]
-    assert stages[:4] == ["stack-render", "cadence-evidence", "programme-start", "video-trim"]
+    assert stages[:5] == ["stack-render", "sound-tracks", "cadence-evidence", "programme-start", "video-trim"]
     trim = next(s for s in delivery_plan(m)["steps"] if s["stage"] == "video-trim")
     assert trim["after"] == ["cadence", "programme-start"]
     m.set("mode.dvd_reference_available", True, by="op")

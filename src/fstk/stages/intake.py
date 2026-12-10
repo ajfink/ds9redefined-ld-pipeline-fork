@@ -198,7 +198,7 @@ class CaptureInventory(Stage):
         mismatch = folder_disagrees(scan, ctx.episode)
         if mismatch:
             raise GateError(mismatch)
-        files = [folder / c[f"{k}_file"] for c in scan["captures"] for k in ("tbc", "json", "efm")
+        files = [folder / c[f"{k}_file"] for c in scan["captures"] for k in ("tbc", "json", "efm", "analogue")
                  if c.get(f"{k}_file")]
         report = ctx.root("reports") / "capture-inventory.json"
         return StepPlan(self.id, params, inputs=files, outputs=[report],
