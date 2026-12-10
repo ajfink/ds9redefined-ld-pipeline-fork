@@ -438,7 +438,7 @@ class ProgressPanel(QWidget):
                                           if self.pack_exists else ""))
 
     # ------------------------------------------------------------------ deleting the captures (stack-render)
-    DELETE_TIP = ("<qt><b>Delete the captures</b><br><br>The downloaded LaserDisc captures (TBC, JSON, EFM) are only "
+    DELETE_TIP = ("<qt><b>Clean up the captures</b><br><br>The downloaded LaserDisc captures (TBC, JSON, EFM) are only "
                   "read until the stack master is made and the EFM audio is chosen. Once they are, this deletes them "
                   "to make room; they can be downloaded again from the Archive.<br><br>You are asked to confirm "
                   "first. Only the files the inventory names are deleted.</qt>")
@@ -447,8 +447,8 @@ class ProgressPanel(QWidget):
         """Always shown on the stack-render row; usable only while deleting the captures is on offer (owner,
         2026-12-09: a persistent button beside the step, greyed out except when the deletion is due)."""
         btn = QToolButton()
-        btn.setText("Delete")
-        btn.setAccessibleName("Delete the captures")
+        btn.setText("Clean up")             # owner, 2026-12-09: friendlier than "Delete"
+        btn.setAccessibleName("Clean up the captures")
         btn.clicked.connect(self.delete_captures.emit)
         self.delete_buttons[step_id] = btn
         self._apply_deletable(btn, passed=False)
@@ -468,11 +468,11 @@ class ProgressPanel(QWidget):
             btn.setToolTip(self.DELETE_TIP)
         else:
             reason = why or "nothing to delete" if passed else "the stack render has not passed yet"
-            btn.setToolTip(f"<qt><b>Delete the captures</b> (not now: {reason})<br><br>Usable once the stack master "
+            btn.setToolTip(f"<qt><b>Clean up the captures</b> (not now: {reason})<br><br>Usable once the stack master "
                            "is made and nothing still to do reads the captures.</qt>")
 
     def _fit_action_column(self) -> None:
-        """Make the narrow icon column wide enough for the Delete button (and the restart icon beside it)."""
+        """Make the narrow icon column wide enough for the Clean up button (and the restart icon beside it)."""
         btn = next(iter(self.delete_buttons.values()))
         need = btn.sizeHint().width() + 30
         col = self.COLUMNS.index("")

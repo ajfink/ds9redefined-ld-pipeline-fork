@@ -229,7 +229,7 @@ def test_the_stack_render_row_has_a_delete_button_usable_only_when_deletion_is_d
     w.progress_panel.set_tracker(t)
     btn = w.progress_panel.delete_buttons["stack-render"]
     assert "cadence" not in w.progress_panel.delete_buttons                  # only on the stack-render row
-    assert btn.text() == "Delete" and not btn.isEnabled()                   # there, greyed out, before the render
+    assert btn.text() == "Clean up" and not btn.isEnabled()                   # there, greyed out, before the render
     w._update_delete_button(EP.canonical)
     assert not btn.isEnabled() and "has not passed yet" in btn.toolTip()     # ready, but this run has not rendered
     t.on_event({"kind": "step-start", "step": "stack-render"})

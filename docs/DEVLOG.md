@@ -3336,3 +3336,10 @@ P1B; old-style lines; a label in the episode title does not decide).
 
 The finished master was left as `S03E02-stack-master.partial.mkv`. Renamed to `S03E02-stack-master.mkv` it is
 reused by the next run (its frame count matches), saving the 32-minute render.
+
+## CP171 - the Stack render row's button reads "Clean up" (owner request, 2026-12-09)
+
+Owner: change the "Delete" label on the Stack render row of the Progress tab to something friendlier, like "Clean up".
+The button reads "Clean up" (tooltip and accessible name "Clean up the captures"); the tooltip still says it deletes
+the downloaded captures, and the confirmation that follows still names the deletion plainly ("Delete" / file count /
+GiB), since that is the moment the person decides. Test updated (test_capture_release).
