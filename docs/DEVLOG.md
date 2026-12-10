@@ -3735,3 +3735,20 @@ Trek route had no start and nothing to fall back on.
 Tests: test_programme_start + 2 (Star Trek passes on its own rule with no thumbnails; with no fade-up it asks, the
 trim alone points to Programme start…, and a chosen second starts the output there); the delivery-plan orders updated.
 Full suite 1178 passed.
+
+## CP188 — No empty "Where does the programme start?" window (2026-12-10)
+
+Legion, S04E15 after CP187: the owner restarted the old delivery job from video-trim. That job has no programme-start
+step, so no thumbnails were ever made; the trim pointed to Episode › Programme start…, which opened with nothing to
+pick, and "Include everything" was the only way on. Owner: "If there's nothing to choose from the program start, just
+progress the step; a user shouldn't have to review nothing."
+
+- `ui/app.py` `_nothing_to_choose`: Episode › Programme start… (and Side end…) with no thumbnails does not open the
+  window. It writes the delivery plan with the step un-chosen and runs it: the step makes the thumbnails, or (Star
+  Trek) finds the start by its own rule and passes with nothing asked. When the step then waits for a choice, the
+  window opens by itself with the pictures.
+- Services `write_programme_start_plan` / `write_programme_end_plan` take None for "no choice, run the step".
+- The banner for a video-trim blocked by "Programme start" (an older job) offers "Choose the start…" and "Include
+  everything", as the programme-start banner does.
+
+Tests: test_programme_start + 1. Full suite 1179 passed.

@@ -1457,6 +1457,13 @@ class MainWindow(QMainWindow):
                                "first two minutes, or cut only black at the side change.")
                         actions.insert(1, ("Cut black at the side change",
                                            lambda e=episode: self.side_change_start(e)))
+            elif worst.id == "video-trim" and worst.status == "blocked" and "Programme start" in (worst.detail or ""):
+                # an older delivery job with no programme-start step: run the step rather than send the person to
+                # an empty window (DS9 S04E15, 2026-12-10)
+                msg, tn = ("The programme start was not found on its own: choose it from one picture per second of "
+                           "the first two minutes, or include everything.", "info")
+                actions = [("Choose the start…", self.open_programme_start),
+                           ("Include everything", lambda e=episode: self.include_everything(e))]
             elif worst.id == "rf-decode" and worst.status == "blocked" and "NTSC or PAL" in (worst.detail or ""):
                 msg, tn = "Raw RF captures: is this disc NTSC or PAL? ld-decode has to be told.", "info"
                 actions = [(s_, lambda e=episode, s_=s_: self.set_rf_system(e, s_)) for s_ in ("NTSC", "PAL")]
@@ -1619,16 +1626,40 @@ class MainWindow(QMainWindow):
 
         if not self.episode:
             return None
+        if self._nothing_to_choose(self.services.programme_start_view, self.services.write_programme_start_plan,
+                                   "Finding where the programme starts", "programme-start"):
+            return None
         dlg = ProgrammeStartDialog(self.services, self.episode, parent=self)
         dlg.plan_ready.connect(lambda path: self.run_from_window(path, "Programme start chosen", dlg))
         dlg.open()
         return dlg
+
+    def _nothing_to_choose(self, view, write_plan, label: str, step: str) -> bool:
+        """No thumbnails yet (the delivery never reached the step, e.g. an older job resumed): nobody should review an
+        empty window, so the step is run instead. It makes the thumbnails and waits for the choice (the banner then
+        opens them), or passes on its own when there is nothing to choose (owner 2026-12-10). True when it ran."""
+        episode = self.episode
+        try:
+            if view(episode)["thumbs"]:
+                return False
+            path = write_plan(episode, None)
+        except FstkError as exc:
+            QMessageBox.warning(self, "Cannot plan delivery", str(exc))
+            return True
+        if not hasattr(self, "_open_when_ready"):
+            self._open_when_ready: set[tuple[str, str]] = set()
+        self._open_when_ready.add((str(episode), step))
+        self.run_from_window(str(path), label)
+        return True
 
     def open_programme_end(self):
         """Episode › Side end…: the side's last-two-minutes thumbnails (ADR 0017)."""
         from fstk.ui.programme_start_view import ProgrammeEndDialog
 
         if not self.episode:
+            return None
+        if self._nothing_to_choose(self.services.programme_end_view, self.services.write_programme_end_plan,
+                                   "Making the pictures of the side's end", "programme-end"):
             return None
         dlg = ProgrammeEndDialog(self.services, self.episode, parent=self)
         dlg.plan_ready.connect(lambda path: self.run_from_window(path, "Side end chosen", dlg))
@@ -3738,6 +3769,14 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(0, lambda e=ep, d=done: self.offer_release_captures(e, d))
         if kind == "step-passed" and ep:
             self.confirm_handoff(ep, str(event.get("step") or ""))
+        step_id = str(event.get("step") or "")
+        if ep and kind in ("step-passed", "step-blocked", "step-failed") and \
+                (ep, step_id) in getattr(self, "_open_when_ready", set()):
+            # the person asked to choose before the pictures were made: open them as soon as they are
+            self._open_when_ready.discard((ep, step_id))
+            if kind == "step-blocked" and ep == self.episode:
+                opener = self.open_programme_start if step_id == "programme-start" else self.open_programme_end
+                QTimer.singleShot(0, opener)
         if kind in ("step-start", "step-passed") and ep and ep == self.episode:
             done = (str(event.get("job") or ""), str(event.get("step") or "")) if kind == "step-passed" else None
             QTimer.singleShot(0, lambda e=ep, d=done: self._update_delete_button(e, passed=d))

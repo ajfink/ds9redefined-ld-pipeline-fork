@@ -207,3 +207,31 @@ def test_star_trek_without_a_dvd_or_a_fade_up_asks_where_the_programme_starts(tm
     assert st["trim"]["status"] == "passed", st["trim"].get("issues")
     head = ws.store.load().get("video.head_trim")
     assert master_of(head) >= 1499 > master_of(head - 1)
+
+
+def test_nobody_is_shown_an_empty_window_the_step_runs_instead(tmp_path, monkeypatch):
+    """Episode › Programme start… before the pictures exist (an older job resumed at the trim): the step is run so it
+    makes them, or finds the start on its own; the window opens only once there is something to choose (owner
+    2026-12-10)."""
+    from types import SimpleNamespace
+
+    from fstk.media import opening_pack
+    from fstk.ui.app import MainWindow
+    from fstk.ui.services import Services
+
+    monkeypatch.setattr(opening_pack, "PACK_ROOT", tmp_path / "no-packs")
+    prof, ws = _setup(tmp_path, TREK)
+    services = Services(prof)
+    ran = []
+    fake = SimpleNamespace(episode=str(TREK), run_from_window=lambda path, what, dlg=None: ran.append((path, what)))
+    assert MainWindow._nothing_to_choose(fake, services.programme_start_view, services.write_programme_start_plan,
+                                         "Finding where the programme starts", "programme-start")
+    plan = json.loads(Path(ran[0][0]).read_text())
+    step = next(s for s in plan["steps"] if s["stage"] == "programme-start")
+    assert step["params"] == {}                            # no choice: the step makes the pictures or finds the start
+    assert (str(TREK), "programme-start") in fake._open_when_ready
+    _run(prof, [{**START, "params": {}}], NoFadeFF(), "t5", TREK)
+    assert len(services.programme_start_view(TREK)["thumbs"]) == 120
+    ran.clear()
+    assert not MainWindow._nothing_to_choose(fake, services.programme_start_view, services.write_programme_start_plan,
+                                             "x", "programme-start") and ran == []      # pictures exist: the window

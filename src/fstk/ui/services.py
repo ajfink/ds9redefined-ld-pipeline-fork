@@ -559,15 +559,17 @@ class Services:
         return {"thumbs": thumbs, "chosen": m.get("video.programme_start", None),
                 "later_side": starts_at_a_side_change(m)}
 
-    def write_programme_start_plan(self, episode: str | EpisodeId, start: str | int) -> Path:
+    def write_programme_start_plan(self, episode: str | EpisodeId, start: str | int | None) -> Path:
         """The delivery plan with the person's programme start on its ``programme-start`` step: it records the choice
-        and carries on with the delivery (finished steps of earlier delivery jobs are kept)."""
+        and carries on with the delivery (finished steps of earlier delivery jobs are kept). ``start`` None: no
+        choice, the step runs as planned (makes the thumbnails, or for Star Trek finds the start by its own rule),
+        so the person is never shown an empty window."""
         from fstk.core.fsio import atomic_write_json
         from fstk.stages.programme_start import parse_start
         from fstk.workflow.engine import validate_plan
         from fstk.workflow.plans import delivery_plan
 
-        start = parse_start(start)
+        start = None if start is None else parse_start(start)
         self.localize_adopted(episode)
         ws = self.workspace(episode)
         plan = delivery_plan(ws.store.load())
@@ -576,7 +578,7 @@ class Services:
             raise FstkError(f"{ws.episode}: its programme start is not chosen by hand (Star Trek, or a DVD finds it)")
         from fstk.core.timeutil import utc_now_iso
 
-        steps[0]["params"] = {"start": start, "chosen_utc": utc_now_iso()}
+        steps[0]["params"] = {} if start is None else {"start": start, "chosen_utc": utc_now_iso()}
         validate_plan(plan)
         path = ws.state_dir / "plans" / f"{plan['job']}.plan.json"
         atomic_write_json(path, plan)
@@ -632,22 +634,23 @@ class Services:
                       if (folder / row["file"]).is_file()]
         return {"thumbs": thumbs, "chosen": ws.store.load().get("video.programme_end", None)}
 
-    def write_programme_end_plan(self, episode: str | EpisodeId, end: str | int) -> Path:
-        """The delivery plan with the person's side end on its ``programme-end`` step."""
+    def write_programme_end_plan(self, episode: str | EpisodeId, end: str | int | None) -> Path:
+        """The delivery plan with the person's side end on its ``programme-end`` step (None: no choice, the step makes
+        its thumbnails first)."""
         from fstk.core.fsio import atomic_write_json
         from fstk.core.timeutil import utc_now_iso
         from fstk.stages.programme_end import parse_end
         from fstk.workflow.engine import validate_plan
         from fstk.workflow.plans import delivery_plan
 
-        end = parse_end(end)
+        end = None if end is None else parse_end(end)
         self.localize_adopted(episode)
         ws = self.workspace(episode)
         plan = delivery_plan(ws.store.load())
         steps = [s for s in plan["steps"] if s["stage"] == "programme-end"]
         if not steps:
             raise FstkError(f"{ws.episode}: no other side follows this one")
-        steps[0]["params"] = {"end": end, "chosen_utc": utc_now_iso()}
+        steps[0]["params"] = {} if end is None else {"end": end, "chosen_utc": utc_now_iso()}
         validate_plan(plan)
         path = ws.state_dir / "plans" / f"{plan['job']}.plan.json"
         atomic_write_json(path, plan)
