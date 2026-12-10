@@ -649,6 +649,13 @@ class Engine:
         with exclusive_lock(self.lock_path, purpose=f"job:{self.job}", break_stale=True):
             self._phase("reading its saved state")
             self._load_or_init()
+            # an episode marked "no DVD" before CP185 lacks the route's approval, whatever way its job is started
+            # (Legion 2026-12-10: "restart from video-trim" bypassed the healing done when a plan is written)
+            from fstk.workspace.dvd import approve_no_dvd
+
+            with contextlib.suppress(FileNotFoundError):
+                if approve_no_dvd(self.ws.store, self.actor):
+                    LOG.info("no-dvd-approval job=%s recorded from the episode's no-DVD choice", self.job)
             self._phase("recording tool versions")
             self._record_tool_versions()
             self._phase("verifying")

@@ -3696,3 +3696,17 @@ needs mode.no_dvd_proceed_approved", and the sound step behind it waited too, wi
 
 Tests: test_dvd_choice (the approval recorded, not repeated, withdrawn by a DVD, healed on planning). Full suite
 1175 passed.
+
+## CP186 - the missing no-DVD approval is recorded whenever a job starts (Legion CP185 bundle, 2026-12-10)
+
+The CP185 healing ran only when a delivery plan was written. On the Legion the owner used the progress panel's
+"restart from video-trim", which re-runs the saved job without planning, so S04E15 blocked again with the same message.
+
+- `workflow/engine.py`: as a job starts (after its state is read), `approve_no_dvd` records the approval when the
+  episode is marked "no DVD" and the approval was never recorded; logged as `no-dvd-approval`. Every way of starting
+  a job goes through it (queue, restart from a step, Continue, the CLI).
+- `approve_no_dvd(chosen=)`: an approval explicitly recorded as false is left alone unless the person has just chosen
+  "no DVD" again (test_dvd_free_audio's "requires the operator's no-DVD choice" still holds for an explicit false).
+
+Tests: test_dvd_choice + 1 (a job started on an old-style "no DVD" episode records the approval and the trim is not
+blocked by it). Full suite 1176 passed.

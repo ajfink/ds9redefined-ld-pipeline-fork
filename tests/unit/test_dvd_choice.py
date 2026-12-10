@@ -137,3 +137,25 @@ def test_choosing_no_dvd_approves_the_laserdisc_only_route(services, tmp_path): 
     services.write_delivery_plan(EP)
     assert store.load().get("mode.no_dvd_proceed_approved") is True
     assert approve_no_dvd(store, "op") is False
+
+
+def test_any_job_start_records_the_missing_approval(tmp_path):
+    """Legion 2026-12-10 (CP185 bundle): "restart from video-trim" re-ran the saved job without planning, so the
+    healing in write_delivery_plan never ran and the step blocked again. The engine now records it as a job starts."""
+    from fstk.config.profile import SCHEMA, Profile
+    from fstk.core.identity import EpisodeId
+    from fstk.manifest.model import Manifest
+    from fstk.workflow.engine import PLAN_SCHEMA, Engine, EpisodeWorkspace
+
+    prof = Profile.from_dict({"schema": SCHEMA, "machine": "T", "os": "linux", "data_root": str(tmp_path / "d"),
+                              "media_root": str(tmp_path / "m"), "limits": {"min_free_gb": 0.001}})
+    ep = EpisodeId.parse("DS9:S04E15")
+    m = Manifest.new(ep, title="t")
+    m.set("mode.dvd_reference_available", False, by="op")
+    ws = EpisodeWorkspace(prof, ep)
+    ws.store.create(m, by="t", reason="marked no DVD before CP185")
+    plan = {"schema": PLAN_SCHEMA, "episode": str(ep), "job": "d",
+            "steps": [{"id": "video-trim", "stage": "video-trim", "params": {}, "after": []}]}
+    st = Engine(prof, plan, actor="op").run()["steps"]["video-trim"]
+    assert "no_dvd_proceed_approved" not in " ".join(st.get("issues") or [])
+    assert ws.store.load().get("mode.no_dvd_proceed_approved") is True

@@ -65,14 +65,17 @@ def dvd_status(manifest) -> dict:
 NO_DVD_APPROVAL = "the person's recorded no-DVD choice is the approval of the LaserDisc-only route"
 
 
-def approve_no_dvd(store, actor: str) -> bool:
+def approve_no_dvd(store, actor: str, *, chosen: bool = False) -> bool:
     """The no-DVD route needs ``mode.no_dvd_proceed_approved`` (v38's explicit approval). The person's choice of "no
     DVD" (Episode › Choose DVD…, Run without a DVD, Run to delivery's question, the picker's box, ``episode dvd
     --none``) *is* that approval; until CP185 only the DVD flag was recorded, so the route stopped at video-trim
-    (Legion 2026-12-10, S04E15). Records it when the episode has no DVD and it is missing; True if it wrote."""
+    (Legion 2026-12-10, S04E15). Records it when the episode has no DVD and it was never recorded (``chosen``: the
+    person has just chosen "no DVD", so also over an explicit false); True if it wrote."""
     m = store.load()
     if m.get("mode.dvd_reference_available") is not False or m.get("mode.no_dvd_proceed_approved") is True:
         return False
+    if not chosen and m.is_set("mode.no_dvd_proceed_approved"):
+        return False                                     # explicitly not approved: left to the person
     with store.transaction(by=actor, reason="no-DVD route approved (the recorded no-DVD choice)") as m:
         m.set("mode.no_dvd_proceed_approved", True, by=actor, note=NO_DVD_APPROVAL)
     return True
@@ -86,7 +89,7 @@ def record_dvd(store, actor: str, file: str | Path | None) -> str | None:
         if current["state"] != "none":
             with store.transaction(by=actor, reason="operator: no DVD reference for this episode") as m:
                 m.set("mode.dvd_reference_available", False, by=actor, note="operator: no DVD")
-        approve_no_dvd(store, actor)                     # already recorded: only the missing approval, if any
+        approve_no_dvd(store, actor, chosen=True)        # already recorded: only the missing approval, if any
         return None
     dvd = Path(file).absolute()
     if not dvd.is_file():
