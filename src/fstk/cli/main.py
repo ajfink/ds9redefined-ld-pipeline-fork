@@ -474,13 +474,35 @@ def cmd_catalog_coverage(args) -> int:
     return 0
 
 
+def _project_name(args):
+    """The --film / --series options as a ProjectName, or None to take what the folder's names say."""
+    from fstk.workspace.episodes import ProjectName
+
+    film, series = getattr(args, "film", None), getattr(args, "series", None)
+    if film and series:
+        raise FstkError("--film and --series name different kinds of project; give one")
+    if film:
+        if getattr(args, "season", None) or getattr(args, "number", None):
+            raise FstkError("a film has no season or episode number")
+        return ProjectName.film(film, args.year)
+    if series:
+        if args.season is None or args.number is None:
+            raise FstkError("--series needs --season and --number")
+        return ProjectName.series_episode(series, args.season, args.number, title=args.title or "",
+                                          series_name=args.series_name or "")
+    if any(getattr(args, k, None) for k in ("year", "series_name", "season", "number", "title")):
+        raise FstkError("--year/--series-name/--season/--number/--title go with --film or --series")
+    return None
+
+
 def cmd_episode_create(args) -> int:
     from fstk.core.identity import EpisodeId
     from fstk.workspace.episodes import create_from_catalog, create_from_local
 
     prof = _profile(args)
     if args.local:
-        store = create_from_local(prof, args.local, actor=_actor(args), allow_parallel=args.parallel)
+        store = create_from_local(prof, args.local, actor=_actor(args), allow_parallel=args.parallel,
+                                  name=_project_name(args))
     else:
         ep = EpisodeId.parse(args.catalog)
         index = _catalog(args)
@@ -692,6 +714,14 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("--local", metavar="FOLDER", help="from a local capture folder")
     ec.add_argument("--parallel", action="store_true",
                     help="create it even though another device is actively working on it")
+    named = ec.add_argument_group("naming a --local folder whose file names do not say what it is (ADR 0015)")
+    named.add_argument("--film", metavar="TITLE", help="it is a film (or another one-off programme) with this title")
+    named.add_argument("--year", type=int, help="the film's year")
+    named.add_argument("--series", metavar="CODE", help="it is an episode of this series (2-8 letters/digits)")
+    named.add_argument("--series-name", help='the series as written in file names, e.g. "Twin Peaks"')
+    named.add_argument("--season", type=int)
+    named.add_argument("--number", type=int, help="the episode number")
+    named.add_argument("--title", help="the episode's title")
     ec.set_defaults(func=cmd_episode_create)
     ed = epi.add_parser("dvd", help="record the episode's DVD reference: --file PATH, --find (under dvd_root) or --none")
     ed.add_argument("episode")

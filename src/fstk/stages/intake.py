@@ -125,6 +125,24 @@ class ArchiveDownload(Stage):
         return issues
 
 
+def folder_disagrees(scan: dict, episode) -> str | None:
+    """Why the capture folder's names contradict the project, or None (ADR 0015). Only what the names say is
+    checked: a folder that names no series or episode was named by the person when it was added, and a film ignores
+    any SxxEyy in its file names."""
+    series, code = scan.get("series"), scan.get("episode")
+    if series and series != episode.series:
+        return f"capture folder names the series {series}, but this project is {episode}"
+    if episode.is_film:
+        return None
+    codes = scan.get("episode_codes") or ([code] if code else [])
+    if codes and episode.code not in codes:
+        said = ", ".join(f"{series}:{c}" if series else c for c in codes)
+        return f"capture folder names {said}, but this project is {episode}"
+    if len(codes) > 1:
+        return f"capture folder names several episodes ({', '.join(codes)}); one folder is one episode"
+    return None
+
+
 @register
 class CaptureInventory(Stage):
     id = "capture-inventory"
@@ -141,9 +159,9 @@ class CaptureInventory(Stage):
             scan = inspect_local_source(folder)
         except LocalSourceError as exc:
             raise GateError(f"capture folder is not a usable capture set: {exc}") from None
-        if (scan["series"], scan["episode"]) != (ctx.episode.series, ctx.episode.code):
-            raise GateError(f"capture folder identifies {scan['series']}:{scan['episode']}, "
-                            f"but this workspace is {ctx.episode}")
+        mismatch = folder_disagrees(scan, ctx.episode)
+        if mismatch:
+            raise GateError(mismatch)
         files = [folder / c[f"{k}_file"] for c in scan["captures"] for k in ("tbc", "json", "efm")
                  if c.get(f"{k}_file")]
         report = ctx.root("reports") / "capture-inventory.json"

@@ -460,7 +460,7 @@ class Profile:
         base = base or self.sources.get("downloads_root")
         if not base:
             raise ConfigError("sources.downloads_root is not set in the machine profile: set it in Settings → Folders "
-                              "to the folder that holds the LaserDisc capture folders (e.g. DS9-S01E20-LaserDisc-Copies), "
+                              "to the folder that holds the LaserDisc capture folders (one folder per disc side, with its .tbc files), "
                               "or run `FromStunToKill setup`")
         name = self.downloads_template.format(series=episode.series, episode=episode.code,
                                               code=episode.code)

@@ -9,7 +9,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-EPISODE_RE = re.compile(r"S\d{2}E\d{2}", re.IGNORECASE)
+EPISODE_RE = re.compile(r"S\d{2}E\d{2,3}(?!\d)", re.IGNORECASE)
 SERIES_PREFIX_RE = re.compile(r"\b(DS9|VOY|TNG)-", re.IGNORECASE)
 CAPTURE_RE = re.compile(r"^[A-Za-z][A-Za-z0-9]*$")
 EDGE_BYTES = 4 * 1024 * 1024
@@ -124,15 +124,14 @@ def inspect_local_source(path_value: str | Path) -> dict[str, Any]:
     for item in archive_ids:
         codes.update(code.upper() for code in EPISODE_RE.findall(item))
         series_codes.update(match.upper() for match in SERIES_PREFIX_RE.findall(item))
-    if len(codes) != 1:
-        detail = "no SxxExx code found" if not codes else f"multiple codes found: {sorted(codes)}"
-        raise LocalSourceError(f"cannot uniquely identify the local source episode: {detail}")
-    episode = next(iter(codes))
+    # ADR 0015 (deliberate change from v38): a folder whose names do not say exactly one episode of a known series
+    # is not an error and is never taken for DS9; ``identified`` is False and the person names the project.
     if len(series_codes) > 1:
         raise LocalSourceError(f"local capture set contains multiple series prefixes: {sorted(series_codes)}")
     series_inferred = bool(series_codes)
-    series = next(iter(series_codes), "DS9")
-    if series == "TNG":
+    series = next(iter(series_codes), None)
+    episode = next(iter(codes)) if len(codes) == 1 else None
+    if series == "TNG" and archive_ids:
         raise LocalSourceError("TNG combined/extra items are not supported for single-episode local intake")
 
     if selected_file and selected_file.name.casefold() != "download-manifest.csv":
@@ -165,6 +164,8 @@ def inspect_local_source(path_value: str | Path) -> dict[str, Any]:
         "episode": episode,
         "series": series,
         "series_inferred": series_inferred,
+        "identified": bool(series and episode),
+        "episode_codes": sorted(codes),
         "archive_id_hint": next(iter(archive_ids), ""),
         "download_manifest_present": csv_path.is_file(),
         "optional_manifest_warning": optional_manifest_warning,

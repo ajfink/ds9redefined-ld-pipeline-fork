@@ -501,10 +501,22 @@ class EpisodePicker(QDialog):
         clicked = box.clickedButton()
         return "inherit" if clicked is keep else "replace" if clicked is replace else ""
 
+    def ask_name(self, folder: str, why: str = ""):
+        """The folder's names do not say what is on it: the person names it (ADR 0015). None = cancelled."""
+        from fstk.ui.namedialog import NameDialog
+
+        dlg = NameDialog(folder, why=why, series=self.services.named_series(), parent=self)
+        return dlg.name if dlg.exec() else None
+
     def create_local(self, folder: str) -> None:
         existing = "error"
         try:
-            ep = self.services.existing_for_local(folder)
+            name = self.services.folder_identity(folder)
+            if name is None:
+                name = self.ask_name(folder)
+                if name is None:
+                    return
+            ep = self.services.existing_for_local(folder, name)
             if ep is not None:
                 existing = self.ask_existing(ep)
                 if not existing:
@@ -513,7 +525,7 @@ class EpisodePicker(QDialog):
             QMessageBox.warning(self, "Cannot use this folder", str(exc))
             return
         try:
-            self.chosen = self.services.create_from_local(folder, actor=self.actor, existing=existing)
+            self.chosen = self.services.create_from_local(folder, actor=self.actor, existing=existing, name=name)
         except (FstkError, ValueError) as exc:
             QMessageBox.warning(self, "Cannot use this folder", str(exc))
             return

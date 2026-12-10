@@ -3343,3 +3343,34 @@ Owner: change the "Delete" label on the Stack render row of the Progress tab to 
 The button reads "Clean up" (tooltip and accessible name "Clean up the captures"); the tooltip still says it deletes
 the downloaded captures, and the confirmation that follows still names the deletion plainly ("Delete" / file count /
 GiB), since that is the moment the person decides. Test updated (test_capture_release).
+
+## CP172 - any LaserDisc can be added: films and the person's own series (ADR 0015; owner, 2026-12-09)
+
+Owner: "I want to make the app usable for anyone who has ripped laserdiscs to take them and turn them into processed
+files." Analysis and plan: project docs FINDING-NON-TREK-LD-ONLY.md and PLAN-ANY-LASERDISC.md. Owner decisions:
+FILM:<slug> + user-named series (ADR 0015); raw RF decoded inside fstk (later phase); PAL in the first release;
+start phase 1 with naming. This is phase 1, step 1 (A1 + B1 + B3 of the finding).
+
+- `core/identity`: `EpisodeId` is `SERIES:SxxEyy` (episode up to 3 digits) or `FILM:<CODE>`; any well-formed series
+  code parses (the registry names series, it no longer gates them; deliberate change, test says so); `film_code`,
+  `EpisodeId.film`, `EpisodeId.episode`, `suggest_series_code`; a film's season/number raise.
+- `workspace/local_source` (ported, deliberate change): no SxxEyy or several no longer raise and a missing series
+  prefix is no longer DS9; the scan says `identified`, `episode_codes`. TNG refused only for Archive items.
+- `workspace/episodes`: `ProjectName` (film / series episode), `NeedsName`, `folder_identity`; `create_from_local`
+  and `existing_for_local` take a name; the name is kept in `sources.identity` (kind, series name, title, year).
+- `stages/intake.folder_disagrees`: the inventory checks only what the folder's names say; a film ignores SxxEyy.
+- `stages/remux.final_stem`: films "<Title> (<Year>) - LD", named series "<Series name> - SxxEyy - <Title> - LD"
+  (Trek table unchanged); `is_final_output` knows a film's stem (leftovers).
+- App: Episode › Add captures from a folder… (Ctrl+Shift+O); a folder that names nothing opens "What is on this
+  disc?" (`ui/namedialog.py`: film title/year or series name/code/season/episode/title, guessed from the folder
+  name, live preview of project id and delivered file name; series named before keep their code). Neutral hints
+  in Settings › Folders and the profile error.
+- CLI: `fstk episode create --local FOLDER --film TITLE [--year]` or `--series CODE --season N --number N
+  [--series-name] [--title]`.
+
+Tests: tests/integration/test_any_laserdisc.py (8), test_core identity tests; test_intake_flow's "multiple codes"
+case now states the ADR 0015 change.
+
+Next (phase 1): A4 programme start as a choice (a non-Trek disc stops at video-trim today: the fade-up rule is DS9's),
+A2 single capture, A3 analogue sound + track choice, capture labels from any file names (`ALIENS_A.tbc` is refused
+by CAPTURE_RE today).

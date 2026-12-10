@@ -6,14 +6,66 @@ capture filenames are recorded with their source and stay hints until confirmed.
 """
 from __future__ import annotations
 
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from fstk.catalog.index import CatalogEntry
 from fstk.core.errors import FstkError
-from fstk.core.identity import EpisodeId
+from fstk.core.identity import FILM, SERIES, EpisodeId
 from fstk.manifest.model import Manifest
 from fstk.manifest.store import ManifestStore
 from fstk.workspace.local_source import inspect_local_source
+
+
+class NeedsName(FstkError):
+    """The capture folder's names do not say what is on it: the person names the project (ADR 0015)."""
+
+
+@dataclass(frozen=True)
+class ProjectName:
+    """What a project is, as the person (or a folder that says so) named it (ADR 0015)."""
+    episode: EpisodeId
+    title: str = ""
+    series_name: str = ""          # display name of a series ("Twin Peaks"); "" for a film or a known Trek series
+    year: int | None = None        # a film's year
+
+    @classmethod
+    def film(cls, title: str, year: int | None = None) -> ProjectName:
+        title = " ".join(str(title or "").split())
+        if not title:
+            raise FstkError("a film needs a title")
+        return cls(EpisodeId.film(title, year), title=title, year=int(year) if year else None)
+
+    @classmethod
+    def series_episode(cls, series: str, season: int, number: int, *, title: str = "",
+                       series_name: str = "") -> ProjectName:
+        ep = EpisodeId.episode(series, season, number)
+        if ep.series == FILM:
+            raise FstkError("FILM is the films' series; name the series something else")
+        name = " ".join(str(series_name or "").split())
+        known = (SERIES.get(ep.series) or {}).get("title")
+        if known and name and name.casefold() != str(known).casefold() and ep.series in ("DS9", "VOY", "TNG"):
+            raise FstkError(f"{ep.series} is {known}; choose another code for {name!r}")
+        return cls(ep, title=" ".join(str(title or "").split()), series_name=name)
+
+    def sources_identity(self) -> dict[str, Any]:
+        kind = "film" if self.episode.is_film else "series"
+        out: dict[str, Any] = {"kind": kind}
+        if self.series_name:
+            out["series_name"] = self.series_name
+        if self.title:
+            out["title"] = self.title
+        if self.year:
+            out["year"] = self.year
+        return out
+
+
+def identity_from_scan(scan: dict) -> ProjectName | None:
+    """The project a capture folder names by itself (a known series prefix and exactly one SxxEyy), else None."""
+    if not scan.get("identified", bool(scan.get("series") and scan.get("episode"))):
+        return None
+    return ProjectName(EpisodeId.parse(f"{scan['series']}:{scan['episode']}"))
 
 
 def store_for(profile, episode: EpisodeId) -> ManifestStore:
@@ -123,23 +175,47 @@ def create_from_catalog(profile, entry: CatalogEntry, *, actor: str, catalog_sum
     return store
 
 
-def existing_for_local(profile, folder: str | Path) -> EpisodeId | None:
-    """The episode in ``folder`` if this machine already has a listed project for it, else None (a project only
-    removed from the list comes back by itself when the episode is added again)."""
-    scan = inspect_local_source(Path(folder))
-    ep = EpisodeId.parse(f"{scan['series']}:{scan['episode']}")
+def folder_identity(folder: str | Path) -> ProjectName | None:
+    """What ``folder``'s names say is on it, or None when the person must name it."""
+    return identity_from_scan(inspect_local_source(Path(folder)))
+
+
+def existing_for_local(profile, folder: str | Path, name: ProjectName | None = None) -> EpisodeId | None:
+    """The episode in ``folder`` (or as ``name`` says) if this machine already has a listed project for it, else
+    None (a project only removed from the list comes back by itself when the episode is added again)."""
+    name = name or folder_identity(folder)
+    if name is None:
+        return None
+    ep = name.episode
     return ep if store_for(profile, ep).exists() and not is_hidden(profile, ep) else None
 
 
+def _local_name(scan: dict, name: ProjectName | None) -> ProjectName:
+    found = identity_from_scan(scan)
+    if name is None:
+        if found is None:
+            codes = scan.get("episode_codes") or []
+            why = ("its names carry no series and episode (like DS9-S01E05)" if not codes and not scan.get("series")
+                   else f"its names do not say one episode of a known series (found {scan.get('series') or 'no series'}"
+                        f", {', '.join(codes) or 'no SxxEyy'})")
+            raise NeedsName(f"{Path(scan.get('source_dir') or '.').name}: {why}; name it: a series episode or a film")
+        return found
+    if found is not None and found.episode != name.episode:
+        raise FstkError(f"the folder's names say {found.episode}, not {name.episode}")
+    return name
+
+
 def create_from_local(profile, folder: str | Path, *, actor: str, allow_parallel: bool = False,
-                      existing: str = "error") -> ManifestStore:
-    """Add the episode in ``folder``. If the episode already has a project here, ``existing`` says what to do:
-    ``"error"`` refuses; ``"inherit"`` keeps the project (its work, approvals and settings) and points it at this
-    folder; ``"replace"`` deletes that project's record (never its media) and starts a new one."""
+                      existing: str = "error", name: ProjectName | None = None) -> ManifestStore:
+    """Add the episode in ``folder``, as its names say or as ``name`` says (required when the names say nothing:
+    ``NeedsName``). If the episode already has a project here, ``existing`` says what to do: ``"error"`` refuses;
+    ``"inherit"`` keeps the project (its work, approvals and settings) and points it at this folder; ``"replace"``
+    deletes that project's record (never its media) and starts a new one."""
     if existing not in ("error", "inherit", "replace"):
         raise FstkError(f"unknown choice for an existing project: {existing!r}")
     scan = inspect_local_source(Path(folder))
-    ep = EpisodeId.parse(f"{scan['series']}:{scan['episode']}")
+    name = _local_name(scan, name)
+    ep = name.episode
     store = store_for(profile, ep)
     if store.exists() and existing == "inherit":
         _reopen_hidden(profile, store, ep)
@@ -163,10 +239,14 @@ def create_from_local(profile, folder: str | Path, *, actor: str, allow_parallel
     tbc = next((c["tbc_file"] for c in scan["captures"] if c.get("tbc_file")), "")
     stem = Path(tbc).stem
     prefix = f"{ep.series}-{ep.code}-"
-    title = stem[len(prefix):].rsplit("-", 1)[0].strip(" -_") if stem.upper().startswith(prefix.upper()) else ""
+    title, title_source = name.title, "named when added" if name.title else "none"
+    if not title and stem.upper().startswith(prefix.upper()):
+        title = stem[len(prefix):].rsplit("-", 1)[0].strip(" -_")
+        title_source = "local capture filenames (unconfirmed)" if title else "none"
     m = Manifest.new(ep, title=title)
-    sources = {"captures": [], "downloads_override": scan["source_dir"],
-               "title_source": "local capture filenames (unconfirmed)" if title else "none"}
+    sources = {"captures": [], "downloads_override": scan["source_dir"], "title_source": title_source}
+    if name.sources_identity() != {"kind": "series"}:          # a folder that named itself adds nothing here
+        sources["identity"] = name.sources_identity()
     if scan.get("archive_id_hint"):
         sources["archive_item"] = scan["archive_id_hint"]
     m.set_sources(sources)

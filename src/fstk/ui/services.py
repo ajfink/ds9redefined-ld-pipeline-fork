@@ -432,15 +432,35 @@ class Services:
         return create_pair(self.profile, first, second, actor=actor, catalog_summary=self.catalog().summary(),
                            existing=existing, downloads_base=downloads_base or None)
 
-    def existing_for_local(self, folder: str | Path) -> EpisodeId | None:
+    def folder_identity(self, folder: str | Path):
+        """What a capture folder's names say is on it (a ``ProjectName``), or None: the person names it (ADR 0015)."""
+        from fstk.workspace.episodes import folder_identity
+
+        return folder_identity(folder)
+
+    def named_series(self) -> dict[str, str]:
+        """Series the person named on this computer (code → name), for the naming window's list."""
+        out: dict[str, str] = {}
+        for ep in self.episodes():
+            if ep.is_film or ep.series in ("DS9", "VOY", "TNG"):
+                continue
+            try:
+                ident = self.workspace(ep).store.load().doc["sources"].get("identity") or {}
+            except (FstkError, OSError, ValueError):
+                continue
+            if ident.get("series_name"):
+                out.setdefault(ep.series, ident["series_name"])
+        return out
+
+    def existing_for_local(self, folder: str | Path, name=None) -> EpisodeId | None:
         from fstk.workspace.episodes import existing_for_local
 
-        return existing_for_local(self.profile, folder)
+        return existing_for_local(self.profile, folder, name)
 
-    def create_from_local(self, folder: str | Path, *, actor: str, existing: str = "error") -> EpisodeId:
+    def create_from_local(self, folder: str | Path, *, actor: str, existing: str = "error", name=None) -> EpisodeId:
         from fstk.workspace.episodes import create_from_local
 
-        return create_from_local(self.profile, folder, actor=actor, existing=existing).load().episode
+        return create_from_local(self.profile, folder, actor=actor, existing=existing, name=name).load().episode
 
     def write_intake_plan(self, episode: str | EpisodeId, *, include_stack_reference: bool = True) -> Path:
         from fstk.core.fsio import atomic_write_json

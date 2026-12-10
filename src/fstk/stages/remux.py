@@ -22,18 +22,36 @@ SERIES_FILE_NAMES = {"DS9": "Deep Space 9", "VOY": "Voyager", "TNG": "The Next G
 _UNSAFE = str.maketrans({c: "" for c in '<>"/\\|?*'} | {":": " -"})
 
 
-def final_stem(episode, title: str | None) -> str:
-    """The delivered file's name without ".mkv": "<Series> - <SxxEyy> - <Title> - LD". Characters Windows or macOS
-    refuse in a file name are dropped (":" becomes " -"); without a title the title part is left out."""
-    series = SERIES_FILE_NAMES.get(episode.series, episode.series)
-    clean = " ".join(str(title or "").translate(_UNSAFE).split()).strip(" .")
-    return " - ".join(p for p in (series, episode.code, clean, "LD") if p)
+def _safe(text) -> str:
+    return " ".join(str(text or "").translate(_UNSAFE).split()).strip(" .")
 
 
-def is_final_output(name: str, code: str) -> bool:
-    """A delivered file of this episode, in the current naming or the earlier ``<code>-23.976-final-output``."""
-    return name.lower().endswith(".mkv") and (name.startswith(f"{code}-23.976-final-output")
-                                              or (f" - {code} - " in name and " - LD" in name))
+def series_display_name(episode, identity: dict | None = None) -> str:
+    """How a series is written in file names: the Trek table, else the name the person gave it (ADR 0015), else its
+    code."""
+    return SERIES_FILE_NAMES.get(episode.series) or _safe((identity or {}).get("series_name")) or episode.series
+
+
+def final_stem(episode, title: str | None, identity: dict | None = None) -> str:
+    """The delivered file's name without ".mkv". A series episode: "<Series> - <SxxEyy> - <Title> - LD"; a film
+    (ADR 0015): "<Title> (<Year>) - LD". Characters Windows or macOS refuse in a file name are dropped (":" becomes
+    " -"); without a title the title part is left out. ``identity`` is the manifest's ``sources.identity``."""
+    ident = identity or {}
+    if episode.is_film:
+        name = _safe(title or ident.get("title")) or episode.code
+        year = ident.get("year")
+        return " - ".join((f"{name} ({int(year)})" if year else name, "LD"))
+    return " - ".join(p for p in (series_display_name(episode, ident), episode.code, _safe(title), "LD") if p)
+
+
+def is_final_output(name: str, code: str, stem: str | None = None) -> bool:
+    """A delivered file of this episode, in the current naming or the earlier ``<code>-23.976-final-output``;
+    ``stem`` (a film's "<Title> (<Year>) - LD") also counts, with its "-r2"… revisions."""
+    if not name.lower().endswith(".mkv"):
+        return False
+    if stem and (name[:-4] == stem or name[:-4].startswith(f"{stem}-r")):
+        return True
+    return name.startswith(f"{code}-23.976-final-output") or (f" - {code} - " in name and " - LD" in name)
 
 
 @register
@@ -71,7 +89,7 @@ class Remux(Stage):
             raise GateError(str(exc)) from None
         tracks = audio_tracks(settings, has_51=want_51)
         # A/V-check reruns make new versions; nothing is ever overwritten.
-        stem = final_stem(ctx.episode, m.title)
+        stem = final_stem(ctx.episode, m.title, m.doc["sources"].get("identity"))
         version = 1
         out = ctx.root("out") / f"{stem}.mkv"
         while out.exists() or out.with_name(out.stem + ".tmp.mkv").exists():

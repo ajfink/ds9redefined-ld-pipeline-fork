@@ -92,8 +92,10 @@ def test_local_source_rules(tmp_path):
     g = _local_folder(tmp_path / "c")
     (g / "VOY-S01E02-Parallax-P9.tbc").write_bytes(b"x")
     (g / "VOY-S01E02-Parallax-P9.tbc.json").write_text("{}")
-    with pytest.raises(LocalSourceError, match="multiple codes"):
-        inspect_local_source(g)
+    # ADR 0015 (deliberate change): two episodes' names no longer raise here; the folder is unidentified and the
+    # person names it (adding it raises NeedsName; the inventory refuses a folder naming several episodes)
+    scan = inspect_local_source(g)
+    assert not scan["identified"] and scan["episode"] is None and scan["episode_codes"] == ["S01E01", "S01E02"]
     h = _local_folder(tmp_path / "d")
     (h / "capture.lds").write_bytes(b"rf")
     assert inspect_local_source(h)["raw_rf_files"] == ["capture.lds"]

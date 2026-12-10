@@ -47,7 +47,7 @@ class FoldersDialog(QDialog):
                              placeholder="inside the working folder")
         sources = profile.sources or {}
         self.downloads = self._row(form, "LaserDisc captures (read only)", sources.get("downloads_root", ""), None,
-                                   placeholder="folder that holds DS9-S01E20-LaserDisc-Copies and the like")
+                                   placeholder="folder that holds your capture folders (each with its .tbc files)")
         self.dvd = self._row(form, "DVD rips (read only)", sources.get("dvd_root", ""), None,
                              placeholder="folder with the DVD video files (optional)")
         self.shared = self._row(form, "Shared workspace (optional)", str(profile.shared_root or ""), None,
@@ -67,7 +67,8 @@ class FoldersDialog(QDialog):
             "media": "Where the big working files go: the stacked master (~40 GB per episode), decoded audio and "
                      "encodes. Use a fast local drive with plenty of room.",
             "out": "Optional separate folder for the finished files. Blank keeps them inside the working folder.",
-            "downloads": "The folder that holds the LaserDisc capture folders (for example DS9-S01E20-LaserDisc-Copies). "
+            "downloads": "The folder that holds the LaserDisc capture folders, one folder per disc side (each with its "
+                         ".tbc and .tbc.json files; Archive downloads are named like DS9-S01E20-LaserDisc-Copies). "
                          "It is only read. Intake looks here first and downloads what is missing into it. Required "
                          "before an episode's intake can run.",
             "shared": "A folder that every computer in your setup can reach (for example W:\\fstk-shared), used only by "

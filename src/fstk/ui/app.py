@@ -576,6 +576,10 @@ class MainWindow(QMainWindow):
         self.pick_button = A("Find or add episode…", self.open_picker,
                              "Find an episode in the archive catalog, or add one from a folder you already have, then "
                              "create or open its workspace.", "Ctrl+O")
+        self.add_folder_action = A("Add captures from a folder…", self.add_from_folder,
+                                   "Your own LaserDisc captures (any disc: a film, a series, a concert): choose the "
+                                   "folder with the .tbc files. If their names do not say what is on the disc, you "
+                                   "name it.", "Ctrl+Shift+O")
         self.dvd_button = A("Choose DVD…", self.open_dvd,
                             "Choose this episode's DVD (a file found by its episode number, or one you browse to), "
                             "or record that it has none. Needed before the delivery plan.")
@@ -638,9 +642,9 @@ class MainWindow(QMainWindow):
         m.addSeparator()
         m.addAction(quit_action)
         m = bar.addMenu("&Episode")
-        for a in (self.pick_button, None, self.dvd_button, self.efm_button, self.delivery_button, None,
-                  self.release_action, self.join_action, self.leftovers_action, self.handoff_button,
-                  self.bring_media_action, self.remove_button):
+        for a in (self.pick_button, self.add_folder_action, None, self.dvd_button, self.efm_button,
+                  self.delivery_button, None, self.release_action, self.join_action, self.leftovers_action,
+                  self.handoff_button, self.bring_media_action, self.remove_button):
             m.addSeparator() if a is None else m.addAction(a)
         m = bar.addMenu("&Run")
         for a in (self.intake_button, self.deliver_button, None, self.pause_action, self.cancel_action, None,
@@ -1774,6 +1778,16 @@ class MainWindow(QMainWindow):
         return False
 
     # ---------------------------------------------------------------- episodes
+    def add_from_folder(self) -> None:
+        """Episode › Add captures from a folder…: the picker's folder route without the catalog (ADR 0015)."""
+        from fstk.ui.picker import EpisodePicker
+
+        dlg = EpisodePicker(self.services, actor=self.actor, parent=self)
+        dlg.from_local()
+        if dlg.chosen is not None:
+            self.select_episode(dlg.chosen.canonical)
+        dlg.deleteLater()
+
     def open_picker(self) -> None:
         from fstk.ui.picker import EpisodePicker
 

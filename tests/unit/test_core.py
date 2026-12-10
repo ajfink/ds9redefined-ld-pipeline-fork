@@ -34,10 +34,41 @@ class TestIdentity:
         with pytest.raises(IdentityError):
             EpisodeId.parse("VOY:S02E03", "DS9")
 
-    @pytest.mark.parametrize("bad", ["", "S1E2", "XYZ:S01E01", "S01E01x", "DS9:"])
+    @pytest.mark.parametrize("bad", ["", "S1E2", "9XY:S01E01", "X:S01E01", "S01E01x", "DS9:", "FILM:", "FILM:-A",
+                                     "FILM:A--B", "FILM:A_B", "DS9:S01E1234"])
     def test_rejects(self, bad):
         with pytest.raises(IdentityError):
             EpisodeId.parse(bad)
+
+    def test_an_unregistered_series_parses_adr_0015(self):
+        """Deliberate change (ADR 0015): the registry names series, it no longer gates them, so a series named on
+        one machine reads on every other. "XYZ:S01E01" used to be rejected as an unsupported series."""
+        ep = EpisodeId.parse("xyz:s01e01")
+        assert (ep.canonical, ep.slug, ep.artifact_component, ep.season, ep.number) == (
+            "XYZ:S01E01", "xyz-s01e01", "XYZ", 1, 1)
+        assert EpisodeId.parse("TP:S02E104").number == 104
+
+    def test_a_film_is_film_title_year_and_has_no_season(self):
+        from fstk.core.identity import film_code
+
+        ep = EpisodeId.film("Alien³", 1992)
+        assert (ep.canonical, ep.slug, ep.is_film) == ("FILM:ALIEN3-1992", "film-alien3-1992", True)
+        assert EpisodeId.parse(ep.canonical) == ep
+        assert film_code("Star Wars: Episode IV – A New Hope", 1977) == "STAR-WARS-EPISODE-IV-A-NEW-HOPE-1977"
+        long = film_code("The Lord of the Rings: The Fellowship of the Ring Special Extended Edition", 2001)
+        assert len(long) <= 48 and long.endswith("-2001") and EpisodeId.parse(f"FILM:{long}")
+        with pytest.raises(IdentityError):
+            _ = ep.season
+        with pytest.raises(IdentityError):
+            film_code("!!!", 1990)
+
+    def test_a_suggested_series_code_never_takes_a_known_one(self):
+        from fstk.core.identity import suggest_series_code
+
+        assert suggest_series_code("Twin Peaks") == "TP"
+        assert suggest_series_code("Columbo") == "COLUMBO"
+        assert suggest_series_code("Film") == "FILM2"
+        assert suggest_series_code("Twin Peaks", taken={"TP"}) == "TP2"
 
     def test_slug(self):
         assert EpisodeId.parse("DS9:S01E20").slug == "ds9-s01e20"
