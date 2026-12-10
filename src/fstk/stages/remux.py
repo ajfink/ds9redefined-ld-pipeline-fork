@@ -49,7 +49,22 @@ def final_stem(episode, title: str | None, identity: dict | None = None) -> str:
         # one side of a film on several sides (ADR 0017): "<Title> (<Year>) - Side 2 - LD"
         side = f"Side {int(ident['side'])}" if int(ident.get("sides") or 0) > 1 and ident.get("side") else ""
         return " - ".join(p for p in (f"{name} ({int(year)})" if year else name, side, "LD") if p)
+    count = int(ident.get("episodes") or 1)
+    if count > 1:
+        # a side with several episodes (ADR 0018): "<Series> - S01E01-E03 - LD", the episodes' own titles not here
+        last = episode.number + count - 1
+        code = f"{episode.code}-E{last:02d}"
+        return " - ".join(p for p in (series_display_name(episode, ident), code, "LD") if p)
     return " - ".join(p for p in (series_display_name(episode, ident), episode.code, _safe(title), "LD") if p)
+
+
+def episode_stem(episode, k: int, identity: dict | None = None, title: str | None = None) -> str:
+    """The file of the ``k``-th episode (0-based) of a side with several episodes: "<Series> - S01E02 - LD"."""
+    from fstk.core.identity import EpisodeId
+
+    ident = {kk: v for kk, v in (identity or {}).items() if kk != "episodes"}
+    ep = EpisodeId.episode(episode.series, episode.season, episode.number + k)
+    return final_stem(ep, title, ident)
 
 
 def is_final_output(name: str, code: str, stem: str | None = None) -> bool:

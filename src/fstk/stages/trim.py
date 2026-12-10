@@ -309,6 +309,11 @@ class VideoTrim(Stage):
                   "decision": dec.summary(), "origin_master_frame": origin, "route": "dvd" if d["dvd"] else "no-dvd", "tail_ld_only_from": tail_cut,
                   "repair": d["repair"], "repair_ranges": len(d["ranges"]), "video_stretches": d.get("hybrid"), "probe": d["probe_json"],
                   "script": d["script"], "vspipe_info": info2, "picture": chain, "output_rate": rates.output_text,
+                  # how the encode script was made, so a later step can probe the same chain (episode-splits)
+                  "script_args": {"source": d["master"], "pad": d["pad"], "trim_start": dec.head_trim,
+                                  "trim_end": dec.tail_trim, "ranges": [list(r) for r in d["ranges"]],
+                                  "repair": d["repair"], "expected_frames": dec.frames, "chroma": d["chroma"],
+                                  "video_cycles": {str(k): v for k, v in vc.items()}, "picture": chain},
                   "v38_priors": "delta_s 49.5–52.4 s and tail_trim 0 across 12 completed v38 episodes"}
         atomic_write_json(d["report"], report)
         out = StepOutput(report=Path(d["report"]))

@@ -3599,3 +3599,26 @@ Tests: tests/integration/test_sides.py (8: sides by name, the three sides' plans
 end's thumbnails and choice, a middle side trimmed at both changes, a three-side join with chapters (real FFmpeg),
 refused before every side is approved, only the last side joins); the naming window's side fields. Pair join tests
 pass unchanged. Full suite 1141 passed.
+
+## CP181 - several episodes on one side: suggested starts, exact cuts, one file per episode (ADR 0018)
+
+Phase 2 step 5. Owner (plan): "split one side into several deliverables at points the person marks", with the same
+thumbnail picker.
+
+- Naming: "Episodes on this side" on the series page; `ProjectName.series_episode(episodes=)`,
+  `sources.identity.episodes`; `final_stem` "<Series> - S02E01-E03 - LD", `episode_stem` per episode.
+- New stage `episode-splits` (stages/splits.py): black/blank runs of the whole side → suggestions (longest, spread;
+  or nearest rough times), 120 thumbnails around each, waits; "accept" keeps them, "points" (master frames) records
+  the person's; mapped to output frames by probing the encode's own chain (`ivtc_vpy_script(probe_indices=)`,
+  `video-trim` report's new `script_args`). `video.splits` (new choice field) and its choice file, an encode input.
+- Encode: a closed key frame at each episode start (`final_encode_args(keyframes=)`; forced-idr); the key frames
+  join the encode's identity (an older encode without them is not reused).
+- New stage `episode-split`: after approval, picture by stream copy at the key frames (refused if one is missing),
+  sound cut at the exact sample and stored losslessly (lossy tracks remade from their lossless source,
+  `split_audio_plan`), the same titles/languages/defaults, each file checked.
+- App: Episode › Episodes on this side… (tabs per change, "Use the suggested points", "Use my picks", "Look near"),
+  the banner's "Use the suggested points". Services: splits_needed/view, write_splits_plan.
+
+Tests: tests/integration/test_episode_splits.py (8: names, plan, suggestions, picture → output frame, forced key
+frames, lossy from lossless, the step through the engine with the IVTC probe, an approved side split into three
+files with exact pictures and samples (real FFmpeg)); the naming window. Full suite 1150 passed.

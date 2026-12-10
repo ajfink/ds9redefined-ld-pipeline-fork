@@ -187,3 +187,21 @@ def test_the_naming_window_names_one_side_of_a_film_on_several_sides():
     assert str(d.name.episode) == "FILM:ALIENS-1986-SIDE-1"
     assert ident == {"kind": "film", "title": "Aliens", "year": 1986, "side": 1, "sides": 3,
                      "programme": "FILM:ALIENS-1986"}
+
+
+def test_the_naming_window_takes_several_episodes_on_one_side():
+    """ADR 0018: a series side with several episodes is one project named for its first episode, delivered as
+    "<Series> - S02E01-E03 - LD.mkv" and then one file per episode."""
+    from PySide6.QtWidgets import QApplication
+
+    QApplication.instance() or QApplication([])
+    from fstk.ui.namedialog import NameDialog
+
+    d = NameDialog("columbo disc 2")
+    d.series_btn.setChecked(True)
+    d.series_name.setCurrentText("Columbo")
+    d.season.setValue(2)
+    d.episodes.setValue(3)
+    assert "Columbo - S02E01-E03 - LD.mkv" in d.preview.text() and not d.ep_title.isEnabled()
+    d.accept()
+    assert d.name.sources_identity()["episodes"] == 3 and str(d.name.episode) == "COLUMBO:S02E01"

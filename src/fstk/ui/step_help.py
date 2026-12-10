@@ -17,6 +17,7 @@ STEP_NAMES: dict[str, str] = {
     "audio-quality": "Audio quality", "remux": "Remux", "qc-report": "QC", "av-correction": "A/V correction",
     "episode-report": "Episode report", "pair-join": "Join the two parts", "programme-start": "Programme start", "sound-tracks": "Sound",
     "picture": "Picture", "programme-end": "Side end", "side-join": "Join the sides",
+    "episode-splits": "Episode starts", "episode-split": "One file per episode",
 }
 
 
@@ -81,6 +82,16 @@ STEP_HELP: dict[str, tuple[str, str, str]] = {
         "end in one file by stream copy, a chapter per side, and checks it.",
         "The film as one file, named for the film; each side's own file stays.",
         "Waits until every side is approved; Episode › Join the sides runs it again on its own."),
+    "episode-splits": (
+        "For a side with several episodes: suggests where each episode starts (the black between them) and shows the "
+        "two minutes around each, so you can keep the suggestions or pick the first picture yourself.",
+        "Where the side is cut into episodes; the encode puts a key frame at each.",
+        "Waits for you (Episode › Episodes on this side…, or the banner's buttons)."),
+    "episode-split": (
+        "Once the side's delivery is approved: one file per episode, the picture copied from its key frame, every "
+        "sound cut at the exact sample, and each file checked.",
+        "The episodes as their own files, named by series and episode; the side's file stays.",
+        "Waits until the side's delivery is approved."),
     "picture": (
         "For a disc that is not Star Trek and has no DVD: decides whether the picture is film (pulldown removed, or "
         "PAL fields matched), video (every field a frame) or kept interlaced, from the film pattern measured before.",

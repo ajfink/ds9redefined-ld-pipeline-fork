@@ -216,6 +216,9 @@ FIELDS: tuple[FieldDef, ...] = (
     _F("video.programme_end", "choice", "dict",
        "Where a side of a film on several sides ends, before the next side (ADR 0017): "
        "{end: 'auto'|'all'|thumbnail, master_frame (first frame not kept), before_end_s, by, chosen_utc}"),
+    _F("video.splits", "choice", "dict",
+       "Several episodes on one side (ADR 0018): where each episode after the first starts "
+       "{points: [output frames], master_frames, by, chosen_utc}"),
     _F("video.hybrid_choices", "setting", "dict",
        "Per-stretch treatment of video-origin stretches {first_cycle: nearest|interpolate} (default nearest)"),
     # ---------------------------------------------------------------- picture quality (video-quality stage)

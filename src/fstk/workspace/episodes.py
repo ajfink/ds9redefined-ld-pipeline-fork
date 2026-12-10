@@ -31,6 +31,7 @@ class ProjectName:
     year: int | None = None        # a film's year
     side: int = 0                  # a film on several sides: which side this project is (ADR 0017), else 0
     sides: int = 0                 # and how many sides the film has
+    episodes: int = 0              # a series side with several episodes on it (ADR 0018), else 0
 
     @classmethod
     def film(cls, title: str, year: int | None = None, *, side: int = 0, sides: int = 0) -> ProjectName:
@@ -46,7 +47,7 @@ class ProjectName:
 
     @classmethod
     def series_episode(cls, series: str, season: int, number: int, *, title: str = "",
-                       series_name: str = "") -> ProjectName:
+                       series_name: str = "", episodes: int = 0) -> ProjectName:
         ep = EpisodeId.episode(series, season, number)
         if ep.series == FILM:
             raise FstkError("FILM is the films' series; name the series something else")
@@ -54,7 +55,10 @@ class ProjectName:
         known = (SERIES.get(ep.series) or {}).get("title")
         if known and name and name.casefold() != str(known).casefold() and ep.series in ("DS9", "VOY", "TNG"):
             raise FstkError(f"{ep.series} is {known}; choose another code for {name!r}")
-        return cls(ep, title=" ".join(str(title or "").split()), series_name=name)
+        if episodes > 1 and number + episodes - 1 > 999:
+            raise FstkError("the episode numbers go past 999")
+        return cls(ep, title="" if episodes > 1 else " ".join(str(title or "").split()), series_name=name,
+                   episodes=int(episodes) if episodes > 1 else 0)
 
     def sources_identity(self) -> dict[str, Any]:
         kind = "film" if self.episode.is_film else "series"
@@ -65,6 +69,8 @@ class ProjectName:
             out["title"] = self.title
         if self.year:
             out["year"] = self.year
+        if self.episodes > 1:
+            out["episodes"] = self.episodes
         if self.sides > 1:
             out.update(side=self.side, sides=self.sides,
                        programme=str(EpisodeId.film(self.title, self.year)))

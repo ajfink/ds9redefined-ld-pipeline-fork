@@ -126,10 +126,16 @@ def delivery_plan(manifest, *, job: str | None = None) -> dict[str, Any]:
         add("ld-audio", "dvd-free-audio", ["video-trim"] + (["sound"] if sound else []))
         audio_done = ["ld-audio"]
         trim_done = ["video-trim"]
+    from fstk.stages.splits import needs_splits
+
+    splits = needs_splits(ep, manifest)
+    if splits:
+        # several episodes on one side: where each starts, before the encode puts a key frame there (ADR 0018)
+        add("episode-splits", "episode-splits", trim_done)
     add("stretch-preview", "stretch-preview", trim_done)
     add("frame-fixes", "frame-fixes", trim_done)
     add("video-quality", "video-quality", ["frame-fixes"])
-    add("encode", "encode-final", ["video-quality"], planned_gib=round(encode_gib, 2),
+    add("encode", "encode-final", ["video-quality", *(["episode-splits"] if splits else [])], planned_gib=round(encode_gib, 2),
         estimate_basis=f"{out_frames} output frames × {ENCODE_BYTES_PER_OUTPUT_FRAME} B (v38 deliveries ≈ 72 KB/frame)")
     add("audio-quality", "audio-quality", [*audio_done])
     add("remux", "remux", ["encode", "audio-quality"])
@@ -140,6 +146,8 @@ def delivery_plan(manifest, *, job: str | None = None) -> dict[str, Any]:
         # a two-part story: Part II's delivery ends by joining the two approved parts into one file (ADR 0008
         # option C, owner 2026-12-08)
         add("pair-join", "pair-join", ["episode-report"])
+    if splits:
+        add("episode-split", "episode-split", ["episode-report"])
     from fstk.workspace.sides import joins_the_sides
 
     if joins_the_sides(manifest):

@@ -125,11 +125,16 @@ class NameDialog(QDialog):
         self.number.setRange(1, 999)
         self.ep_title = QLineEdit()
         self.ep_title.setPlaceholderText("optional")
+        self.episodes = QSpinBox()
+        self.episodes.setRange(1, 12)
+        self.episodes.setToolTip("Several episodes on this side: the side is delivered as one file and then one file "
+                                 "per episode, numbered on from the episode above (ADR 0018)")
         sf.addRow("Series", self.series_name)
         sf.addRow("Code", self.series_code)
         sf.addRow("Season", self.season)
         sf.addRow("Episode", self.number)
         sf.addRow("Episode title", self.ep_title)
+        sf.addRow("Episodes on this side", self.episodes)
         self.pages.addWidget(ser)
         lay.addWidget(self.pages)
 
@@ -146,7 +151,7 @@ class NameDialog(QDialog):
         self.series_code.textEdited.connect(self._code_typed)
         for w in (self.film_title, self.ep_title):
             w.textChanged.connect(self._update)
-        for w in (self.film_year, self.season, self.number, self.film_side):
+        for w in (self.film_year, self.season, self.number, self.film_side, self.episodes):
             w.valueChanged.connect(self._update)
         self.film_sides.valueChanged.connect(self._sides_changed)
         self._name_changed(self.series_name.currentText())
@@ -194,8 +199,10 @@ class NameDialog(QDialog):
         used_by = self.series_known.get(code)
         if used_by and used_by.casefold() != name.casefold():
             raise FstkError(f"the code {code} is already {used_by!r} on this computer; choose another")
+        self.ep_title.setEnabled(self.episodes.value() == 1)
         return ProjectName.series_episode(code, self.season.value(), self.number.value(), title=self.ep_title.text(),
-                                          series_name="" if code in ("DS9", "VOY", "TNG") else name)
+                                          series_name="" if code in ("DS9", "VOY", "TNG") else name,
+                                          episodes=self.episodes.value())
 
     def _update(self) -> None:
         self.pages.setCurrentIndex(0 if self.film_btn.isChecked() else 1)

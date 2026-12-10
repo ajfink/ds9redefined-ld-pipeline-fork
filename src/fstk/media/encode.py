@@ -75,14 +75,16 @@ DEFAULT_PRESET = "slow"
 
 def final_encode_args(*, aspect: str, frames: int, duration_s: float, capture: str, out: str,
                       chroma: str | None = None, preset: str | None = None, settings=None,
-                      pass_no: int | None = None, stats: str | None = None, rates=None) -> list[str]:
+                      pass_no: int | None = None, stats: str | None = None, rates=None,
+                      keyframes: list[float] | None = None) -> list[str]:
     """FFmpeg arguments after the ``-f yuv4mpegpipe -i -`` input.
 
     ``settings`` (``fstk.config.output.OutputSettings``) picks the encoder and quality; without it the
     v38 recipe is used (x265 CRF 14 / slow / tune grain). ``chroma``/``preset`` override the settings
     (per-episode chroma decision; smoke-run presets). Pass 1 of a two-pass encode writes nowhere.
     ``rates`` (``fstk.media.rates.Rates``, ADR 0016; default NTSC film) sets the stream title; an interlaced
-    output is stored as whole frames flagged top field first, so players deinterlace it."""
+    output is stored as whole frames flagged top field first, so players deinterlace it. ``keyframes`` (seconds):
+    a key frame that starts a closed group of pictures at each (several episodes on one side, ADR 0018)."""
     from fstk.config.output import DEFAULTS, OutputSettings, video_args
 
     if frames <= 0 or duration_s <= 0:
@@ -102,8 +104,13 @@ def final_encode_args(*, aspect: str, frames: int, duration_s: float, capture: s
         raise ArtifactError(f"unknown {enc.label} preset {video['preset']!r}")
     settings = OutputSettings(video, settings.audio, settings.overridden)
     prim, trc, mat = colour_for(rates)
-    codec = video_args(settings, base_params=x265_params(rates), pass_no=pass_no, stats=stats,
-                       colour=(prim, trc, mat))
+    base = x265_params(rates) + (":forced-idr=1" if keyframes else "")
+    codec = video_args(settings, base_params=base, pass_no=pass_no, stats=stats, colour=(prim, trc, mat))
+    forced: list[str] = []
+    if keyframes:
+        forced = ["-force_key_frames", ",".join(f"{t:.6f}" for t in keyframes)]
+        if settings.encoder.codec == "libx264":
+            forced += ["-forced-idr", "1"]
     target = ["-f", "null", "-"] if pass_no == 1 else [out]
     if rates is None or rates.ivtc:
         title = ["-metadata:s:v:0", f"title=LaserDisc {capture}, measured IVTC, 23.976p"]
@@ -112,7 +119,7 @@ def final_encode_args(*, aspect: str, frames: int, duration_s: float, capture: s
     fields = ["-field_order", "tt"] if rates is not None and rates.interlaced else []
     return ["-map", "0:v:0", "-an", "-sn", "-aspect", aspect, *codec,
             "-color_primaries", prim, "-color_trc", trc,
-            "-colorspace", mat, "-color_range", "tv", *fields,
+            "-colorspace", mat, "-color_range", "tv", *fields, *forced,
             "-frames:v", str(frames), "-t", str(duration_s),
             *([] if pass_no == 1 else title),
             "-max_muxing_queue_size", "8192", *target]

@@ -589,6 +589,9 @@ class MainWindow(QMainWindow):
         self.end_action = A("Side end…", self.open_programme_end,
                             "A film on several sides: where this side ends before the next one, from one thumbnail "
                             "per second of its last two minutes, or cut only black at the side change.")
+        self.splits_action = A("Episodes on this side…", self.open_splits,
+                               "Several episodes on one side: where each starts (suggested at the black between "
+                               "them), so the side is delivered as one file and then one file per episode.")
         self.sound_action = A("Sound…", self.choose_sound,
                               "This disc has digital and analogue sound: deliver one of them, or both as separate "
                               "tracks.")
@@ -658,7 +661,7 @@ class MainWindow(QMainWindow):
         m.addSeparator()
         m.addAction(quit_action)
         m = bar.addMenu("&Episode")
-        for a in (self.pick_button, self.add_folder_action, None, self.dvd_button, self.start_action, self.end_action, self.sound_action, self.picture_action, self.efm_button,
+        for a in (self.pick_button, self.add_folder_action, None, self.dvd_button, self.start_action, self.end_action, self.splits_action, self.sound_action, self.picture_action, self.efm_button,
                   self.delivery_button, None, self.release_action, self.join_action, self.leftovers_action,
                   self.handoff_button, self.bring_media_action, self.remove_button):
             m.addSeparator() if a is None else m.addAction(a)
@@ -904,7 +907,7 @@ class MainWindow(QMainWindow):
         if item is not None:
             self.episodes.setCurrentItem(item)
         menu = QMenu(self)
-        for a in (self.pick_button, None, self.dvd_button, self.start_action, self.end_action, self.sound_action, self.picture_action, self.efm_button, self.delivery_button,
+        for a in (self.pick_button, None, self.dvd_button, self.start_action, self.end_action, self.splits_action, self.sound_action, self.picture_action, self.efm_button, self.delivery_button,
                   None,
                   self.release_action, self.join_action, self.leftovers_action, self.handoff_button,
                   self.remove_button):
@@ -970,6 +973,11 @@ class MainWindow(QMainWindow):
             ends = self.services.programme_end_needed(episode)
         self.end_action.setVisible(ends)
         self.end_action.setEnabled(ends and not frozen)
+        splits = False
+        with contextlib.suppress(FstkError, OSError, ValueError):
+            splits = self.services.splits_needed(episode)
+        self.splits_action.setVisible(splits)
+        self.splits_action.setEnabled(splits and not frozen)
         both = False
         with contextlib.suppress(FstkError, OSError, ValueError):
             view = self.services.sound_choice_view(episode)
@@ -1419,6 +1427,11 @@ class MainWindow(QMainWindow):
                                "first two minutes, or cut only black at the side change.")
                         actions.insert(1, ("Cut black at the side change",
                                            lambda e=episode: self.side_change_start(e)))
+            elif worst.id == "episode-splits" and worst.status == "blocked":
+                msg, tn = ("Choose where each episode on this side starts: keep the suggested points (the black "
+                           "between episodes), or pick them from the pictures.", "info")
+                actions = [("Use the suggested points", lambda e=episode: self.keep_suggested_splits(e)),
+                           ("Choose…", self.open_splits)]
             elif worst.id == "programme-end" and worst.status == "blocked":
                 msg, tn = ("Choose where this side ends before the next one: one picture per second of its last two "
                            "minutes, or cut only black at the side change.", "info")
@@ -1586,6 +1599,28 @@ class MainWindow(QMainWindow):
         dlg.plan_ready.connect(lambda path: self.run_from_window(path, "Side end chosen", dlg))
         dlg.open()
         return dlg
+
+    def open_splits(self):
+        """Episode › Episodes on this side…: where each episode starts (ADR 0018)."""
+        from fstk.ui.splits_view import SplitsDialog
+
+        if not self.episode:
+            return None
+        dlg = SplitsDialog(self.services, self.episode, parent=self)
+        dlg.plan_ready.connect(lambda path: self.run_from_window(path, "Episode starts chosen", dlg))
+        dlg.open()
+        return dlg
+
+    def keep_suggested_splits(self, episode: str | None = None) -> None:
+        episode = episode or self.episode
+        if not episode:
+            return
+        try:
+            path = self.services.write_splits_plan(episode, accept=True)
+        except FstkError as exc:
+            QMessageBox.warning(self, "Episode starts not recorded", str(exc))
+            return
+        self.run_from_window(str(path), "Keeping the suggested episode starts")
 
     def side_change_end(self, episode: str | None = None) -> None:
         episode = episode or self.episode

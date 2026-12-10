@@ -640,6 +640,56 @@ class Services:
         atomic_write_json(path, plan)
         return path
 
+    def splits_needed(self, episode: str | EpisodeId) -> bool:
+        """Several episodes on this side: the person keeps or picks where each starts (ADR 0018)."""
+        from fstk.stages.splits import needs_splits
+
+        ws = self.workspace(episode)
+        return needs_splits(ws.episode, ws.store.load())
+
+    def splits_view(self, episode: str | EpisodeId) -> dict[str, Any]:
+        """The suggested episode starts with the thumbnails around each (``changes``: [{change, suggested,
+        suggested_s, thumbs: [{master_frame, seconds, path}]}]), the episode count and the choice on record."""
+        from fstk.stages.splits import INDEX, THUMB_DIR, episodes_on_side
+
+        ws = self.workspace(episode)
+        folder = self.profile.root("evidence", ws.episode) / THUMB_DIR
+        changes: list[dict[str, Any]] = []
+        with contextlib.suppress(OSError, ValueError):
+            doc = json.loads((folder / INDEX).read_text(encoding="utf-8"))
+            changes = [{**c, "thumbs": [{**t, "path": str(folder / t["file"])} for t in c["thumbs"]
+                                        if (folder / t["file"]).is_file()]} for c in doc.get("changes", [])]
+        m = ws.store.load()
+        return {"episodes": episodes_on_side(m), "changes": changes, "chosen": m.get("video.splits", None)}
+
+    def write_splits_plan(self, episode: str | EpisodeId, *, points: list[int] | None = None, accept: bool = False,
+                          near: list[float] | None = None) -> Path:
+        """The delivery plan with the person's episode starts (master frames), "keep the suggested points", or times
+        to look near, on its ``episode-splits`` step."""
+        from fstk.core.fsio import atomic_write_json
+        from fstk.core.timeutil import utc_now_iso
+        from fstk.workflow.engine import validate_plan
+        from fstk.workflow.plans import delivery_plan
+
+        self.localize_adopted(episode)
+        ws = self.workspace(episode)
+        plan = delivery_plan(ws.store.load())
+        steps = [s for s in plan["steps"] if s["stage"] == "episode-splits"]
+        if not steps:
+            raise FstkError(f"{ws.episode}: one episode on this side, nothing to split")
+        params: dict[str, Any] = {"chosen_utc": utc_now_iso()}
+        if points is not None:
+            params["points"] = [int(p) for p in points]
+        elif accept:
+            params["accept"] = True
+        if near:
+            params["near"] = [float(t) for t in near]
+        steps[0]["params"] = params
+        validate_plan(plan)
+        path = ws.state_dir / "plans" / f"{plan['job']}.plan.json"
+        atomic_write_json(path, plan)
+        return path
+
     def picture_choice_view(self, episode: str | EpisodeId) -> dict[str, Any]:
         """What the picture choice offers (ADR 0016): whether the project has the step, the choice on record, the
         recommendation and why (from the cadence report, when it exists), and each choice's rate label."""

@@ -19,6 +19,7 @@ from __future__ import annotations
 import os
 import re
 from datetime import UTC
+from fractions import Fraction
 from pathlib import Path
 
 from fstk.core.errors import ArtifactError, FstkError, GateError
@@ -78,6 +79,15 @@ class EncodeFinal(Stage):
                 raise GateError("finish_script was built from an older chain; re-run video-quality")
             script = fin
         master = ctx.artifact_path("stack_master", m)
+        from .splits import CHOICE_FILE as SPLITS_FILE
+        from .splits import needs_splits
+
+        keyframes: list[int] = []
+        extra_inputs: list[Path] = []
+        if needs_splits(ctx.episode, m):
+            # several episodes on one side: a key frame where each starts, so each can be cut out by copying
+            extra_inputs.append(ctx.root("reports") / SPLITS_FILE)
+            keyframes = [int(p) for p in m.require("video.splits")["points"]]
         report = ctx.root("reports") / "encode-final.json"
         from fstk.config.output import OutputSettings, describe_video, effective, validate_group
 
@@ -105,7 +115,8 @@ class EncodeFinal(Stage):
         reuse = None
         if tmp.is_file():
             ident = attempt_identity(script, master, settings.to_dict(), chroma=video["chroma"],
-                                     preset=str(video["preset"]), frames=frames, out_name=out.name)
+                                     preset=str(video["preset"]), frames=frames, out_name=out.name,
+                                     keyframes=keyframes)
             reuse = reuse_basis(tmp, ident, ctx.previous, f"{self.id}: {head}", [script, master])
         if reuse:
             # the file is already on disk: promoting it needs no new space
@@ -117,13 +128,13 @@ class EncodeFinal(Stage):
             tail = f" (the previous attempt's file will be kept as {_set_aside_path(out).name})"
         else:
             tail = ""
-        return StepPlan(self.id, params, inputs=[script, master], outputs=[out, report],
+        return StepPlan(self.id, params, inputs=[script, master, *extra_inputs], outputs=[out, report],
                         space=SpaceNeed("out", planned, basis),
                         summary=head + tail,
                         data={"reuse": reuse, "encode_gib": encode_gib, "script": str(script), "master": str(master), "out": str(out), "tmp": str(tmp),
                               "report": str(report), "frames": m.require("video.frames"),
                               "duration": m.require("video.duration_s"), "capture": m.require("audio.capture"),
-                              "locked_dar": m.get("quality.dar"),
+                              "locked_dar": m.get("quality.dar"), "keyframes": keyframes,
                               "rates": {"system": m.get("video.system"), "picture": m.get("mode.picture")},
                               "chroma": video["chroma"], "settings": settings.to_dict(),
                               "description": describe_video(settings),
@@ -150,7 +161,9 @@ class EncodeFinal(Stage):
 
         rates = rates_for(**(d.get("rates") or {}))
         common = dict(aspect=aspect, frames=d["frames"], duration_s=d["duration"], capture=d["capture"],
-                      out=d["tmp"], settings=settings, rates=rates)
+                      out=d["tmp"], settings=settings, rates=rates,
+                      # half a frame early: FFmpeg forces the first frame at or after each time, so it is exactly frame k
+                      keyframes=[float((k - Fraction(1, 2)) / rates.output) for k in d.get("keyframes") or []])
         served: dict[str, int] = {}
         tmp = Path(d["tmp"])
         out_path = Path(d["out"])
@@ -175,7 +188,8 @@ class EncodeFinal(Stage):
             if res.returncode in (0,) or finished_anyway(res, served, d["frames"]):
                 # what this file was made from, so a later run can reuse it if a check after the encode fails
                 ident = attempt_identity(Path(d["script"]), Path(d["master"]), d["settings"], chroma=d["chroma"],
-                                         preset=d["preset"], frames=int(d["frames"]), out_name=out_path.name)
+                                         preset=d["preset"], frames=int(d["frames"]), out_name=out_path.name,
+                                         keyframes=d.get("keyframes"))
                 write_attempt_record(tmp, ident)
             return res
 
@@ -378,7 +392,7 @@ def _set_aside(tmp: Path, out: Path) -> None:
 
 
 def attempt_identity(script: Path, master: Path, settings: dict, *, chroma: str, preset: str, frames: int,
-                     out_name: str) -> dict:
+                     out_name: str, keyframes: list[int] | None = None) -> dict:
     """What an encode was made from: the exact chain (full hash), the master (head/tail hash, as the engine records
     it), the output settings and the frame count. Two encodes with the same identity are the same encode."""
     import json
@@ -389,6 +403,8 @@ def attempt_identity(script: Path, master: Path, settings: dict, *, chroma: str,
     ident = {"script": {"sha256": fs.sha256, "size": fs.size_bytes},
              "master": {"sha256": fm.sha256, "size": fm.size_bytes, "scope": fm.scope},
              "settings": settings, "chroma": chroma, "preset": preset, "frames": int(frames), "out": out_name}
+    if keyframes:
+        ident["keyframes"] = [int(k) for k in keyframes]       # episode starts (ADR 0018); absent otherwise
     return json.loads(json.dumps(ident))      # the form it takes in the record on disk
 
 
