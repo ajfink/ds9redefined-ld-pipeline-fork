@@ -640,8 +640,10 @@ def cmd_plan_intake(args) -> int:
 def cmd_plan_delivery(args) -> int:
     from fstk.core.fsio import atomic_write_json
     from fstk.workflow.plans import delivery_plan
+    from fstk.workspace.dvd import approve_no_dvd
 
     ws = _workspace(args, args.episode)
+    approve_no_dvd(ws.store, "cli")          # "no DVD" recorded before CP185 lacked the route's approval
     plan = delivery_plan(ws.store.load())
     out = Path(args.out) if args.out else ws.state_dir / "plans" / f"{plan['job']}.plan.json"
     atomic_write_json(out, plan)

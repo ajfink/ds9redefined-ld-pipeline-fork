@@ -110,3 +110,30 @@ def test_chosen_file_is_shown_and_its_folder_can_be_remembered(services, tmp_pat
     again = DvdDialog(services, "DS9:S01E20", "op")    # reopened: folder is the profile's, recorded file is visible
     qtbot.addWidget(again)
     assert again.folder.text() == str(odd.parent) and "Recorded DVD" in again.state.text()
+
+
+def test_choosing_no_dvd_approves_the_laserdisc_only_route(services, tmp_path):  # noqa: F811
+    """Legion 2026-12-10 (CP181 bundle, S04E15): "Run without a DVD" recorded only the DVD flag, and the delivery
+    stopped at video-trim for ``mode.no_dvd_proceed_approved``, which nothing in the app ever set. The choice is the
+    approval (CP185); a DVD chosen later withdraws it; an episode marked before the fix is healed when its delivery
+    is planned."""
+    from fstk.workspace.dvd import approve_no_dvd
+
+    root, hit, *_ = _rips(tmp_path)
+    store = services.workspace(EP).store
+    record_dvd(store, "op", None)
+    m = store.load()
+    assert m.get("mode.dvd_reference_available") is False and m.get("mode.no_dvd_proceed_approved") is True
+    n = len(store.journal())
+    record_dvd(store, "op", None)
+    assert len(store.journal()) == n                                # nothing new when both are on record
+    record_dvd(store, "op", hit)
+    assert store.load().get("mode.no_dvd_proceed_approved") is False
+    # marked "no DVD" the old way (flag only): planning the delivery records the approval
+    with store.transaction(by="op", reason="old way") as m:
+        m.set("mode.dvd_reference_available", False, by="op")
+        m.unset("mode.no_dvd_proceed_approved", by="op", reason="test")
+    assert store.load().get("mode.no_dvd_proceed_approved") is None
+    services.write_delivery_plan(EP)
+    assert store.load().get("mode.no_dvd_proceed_approved") is True
+    assert approve_no_dvd(store, "op") is False

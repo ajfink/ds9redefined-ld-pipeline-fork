@@ -62,14 +62,31 @@ def dvd_status(manifest) -> dict:
     return {"state": "none" if available is False else "unset", "path": ""}
 
 
+NO_DVD_APPROVAL = "the person's recorded no-DVD choice is the approval of the LaserDisc-only route"
+
+
+def approve_no_dvd(store, actor: str) -> bool:
+    """The no-DVD route needs ``mode.no_dvd_proceed_approved`` (v38's explicit approval). The person's choice of "no
+    DVD" (Episode › Choose DVD…, Run without a DVD, Run to delivery's question, the picker's box, ``episode dvd
+    --none``) *is* that approval; until CP185 only the DVD flag was recorded, so the route stopped at video-trim
+    (Legion 2026-12-10, S04E15). Records it when the episode has no DVD and it is missing; True if it wrote."""
+    m = store.load()
+    if m.get("mode.dvd_reference_available") is not False or m.get("mode.no_dvd_proceed_approved") is True:
+        return False
+    with store.transaction(by=actor, reason="no-DVD route approved (the recorded no-DVD choice)") as m:
+        m.set("mode.no_dvd_proceed_approved", True, by=actor, note=NO_DVD_APPROVAL)
+    return True
+
+
 def record_dvd(store, actor: str, file: str | Path | None) -> str | None:
-    """Record the DVD file, or ``None`` for "this episode has no DVD (LD-only route)". Returns the path or None."""
+    """Record the DVD file, or ``None`` for "this episode has no DVD (LD-only route)", which also approves that route.
+    Returns the path or None."""
     current = dvd_status(store.load())
     if file is None:
-        if current["state"] == "none":
-            return None                                  # already recorded: no new journal entry per repeated click
-        with store.transaction(by=actor, reason="operator: no DVD reference for this episode") as m:
-            m.set("mode.dvd_reference_available", False, by=actor, note="operator: no DVD")
+        if current["state"] != "none":
+            with store.transaction(by=actor, reason="operator: no DVD reference for this episode") as m:
+                m.set("mode.dvd_reference_available", False, by=actor, note="operator: no DVD")
+        approve_no_dvd(store, actor)                     # already recorded: only the missing approval, if any
         return None
     dvd = Path(file).absolute()
     if not dvd.is_file():
@@ -79,4 +96,6 @@ def record_dvd(store, actor: str, file: str | Path | None) -> str | None:
     with store.transaction(by=actor, reason=f"operator: DVD reference {dvd.name}") as m:
         m.set_artifact("dvd", path=str(dvd))
         m.set("mode.dvd_reference_available", True, by=actor, note=f"operator: {dvd}")
+        if m.get("mode.no_dvd_proceed_approved") is True:     # the LD-only approval no longer applies
+            m.set("mode.no_dvd_proceed_approved", False, by=actor, note=f"a DVD was chosen: {dvd.name}")
     return str(dvd)

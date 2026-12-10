@@ -513,9 +513,11 @@ class Services:
         """Everything after intake (``workflow.plans.delivery_plan``)."""
         from fstk.core.fsio import atomic_write_json
         from fstk.workflow.plans import delivery_plan
+        from fstk.workspace.dvd import approve_no_dvd
 
         self.localize_adopted(episode)
         ws = self.workspace(episode)
+        approve_no_dvd(ws.store, "app")      # an episode marked "no DVD" before CP185 lacked the route's approval
         plan = delivery_plan(ws.store.load())
         resume = self.resumable_job(episode, plan)
         if resume is not None:

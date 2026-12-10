@@ -3680,3 +3680,19 @@ Phase 3 step 2, the last step of PLAN-ANY-LASERDISC.
 
 Tests: test_rf_decode.py + 5 (tools missing then used, NTSC only, the plan, a 5.1 AC-3 cut to the picture and a
 2.0 AC-3 skipped, both with real FFmpeg). Full suite 1174 passed.
+
+## CP185 - "no DVD" now approves the LaserDisc-only route (Legion CP181 bundle, 2026-12-10)
+
+DS9 S04E15 (single capture), run without a DVD on the Legion: stack-render passed (the first real-Orc single-capture
+render: 82,723 frames, FFV1, no stacker), cadence passed, then the delivery stopped at video-trim: "no-DVD route
+needs mode.no_dvd_proceed_approved", and the sound step behind it waited too, with nothing in the app to approve.
+
+- Cause: v38's explicit approval field for the no-DVD route was required by video-trim and dvd-free-audio, but no
+  choice in the app ever recorded it; only the DVD flag was set (Choose DVD → no DVD, CP177's Run without a DVD,
+  Run to delivery's question, the picker's box, `episode dvd --none`). The tests set it by hand.
+- `workspace/dvd.py`: the person's "no DVD" choice records the approval with it (`approve_no_dvd`); choosing a DVD
+  later sets it false. Episodes marked before this are healed when their delivery is planned (app and CLI), so the
+  blocked S04E15 job carries on from video-trim when run again.
+
+Tests: test_dvd_choice (the approval recorded, not repeated, withdrawn by a DVD, healed on planning). Full suite
+1175 passed.
