@@ -154,6 +154,9 @@ def _selection(catalog: dict, series: str, season: int, episode: int) -> tuple[b
     return selectable, reason, warnings
 
 
+SINGLE_CAPTURE_NOTE = "One capture: nothing to stack; it is decoded on its own (the stack's noise averaging is not possible)"
+
+
 class CatalogIndex:
     def __init__(self, catalog: dict):
         self.catalog = catalog
@@ -171,6 +174,9 @@ class CatalogIndex:
                 if not (isinstance(season, int) and isinstance(episode, int) and season > 0 and episode > 0):
                     continue
                 selectable, reason, warnings = _selection(catalog, series, season, episode)
+                # one capture is processed without stacking since CP175 (DS9 S04-S05, VOY S05 have one)
+                warnings = [SINGLE_CAPTURE_NOTE if "the weighted-stack workflow needs at least two" in w else w
+                            for w in warnings]
                 inv = item.get("download_inventory") or {}
                 selected = tuple({"name": r["name"], "size": int(r.get("size") or 0), "md5": r.get("md5")}
                                  for r in item.get("files", []) if r.get("selected_by_download_archive"))

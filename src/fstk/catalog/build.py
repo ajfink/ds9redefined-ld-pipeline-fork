@@ -146,7 +146,7 @@ def make_item(upload: dict, files: list[dict]) -> dict:
     warnings = []
     if cls["kind"] == "episode-copy":
         if len(labels) < 2:
-            warnings.append(f"{len(labels)} capture label(s); the weighted-stack workflow needs at least two")
+            warnings.append(f"{len(labels)} capture label(s): processed without stacking (one capture; CP175)")
         if missing_json:
             warnings.append("one or more TBC files lack paired JSON sidecars")
         if raw_efm != len(tbc):

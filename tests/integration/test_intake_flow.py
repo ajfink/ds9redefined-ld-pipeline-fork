@@ -83,8 +83,8 @@ def test_local_folder_workspace_and_inventory(profile, tmp_path):
 
 
 def test_local_source_rules(tmp_path):
-    with pytest.raises(LocalSourceError, match="at least two TBC"):
-        inspect_local_source(_local_folder(tmp_path / "a", labels=("L1",)))
+    # deliberate change (owner 2026-12-10): one capture is enough; it is processed without stacking
+    assert [c["label"] for c in inspect_local_source(_local_folder(tmp_path / "a", labels=("L1",)))["captures"]] == ["L1"]
     f = _local_folder(tmp_path / "b")
     (f / "VOY-S01E01-Caretaker-L1.tbc.json").unlink()
     with pytest.raises(LocalSourceError, match="no matching JSON sidecar"):

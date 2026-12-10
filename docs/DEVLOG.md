@@ -3436,3 +3436,30 @@ labels. Full suite 1080 passed.
 
 Next (phase 1): one capture without stacking; analogue sound (ld-decode's <name>.pcm, s16le stereo 44.1 kHz) and
 the track choice (one track, or all as separate tracks).
+
+## CP175 - one capture is enough, for any disc and for Star Trek's single-capture episodes (owner, 2026-12-10)
+
+Phase 1 step 3 of PLAN-ANY-LASERDISC.md. Owner, while it was being built: "The single capture functionality needs to
+be integrated into the Star Trek workflows, too, since some episodes in Seasons 4 and 5 only have single captures."
+The bundled catalog has 47 such items (DS9 S04E03-S05E26 with gaps, VOY S05E01-E14): startable in the picker, but
+stack-reference required two captures, so they stopped there.
+
+- `stack-reference` requires one capture. With one (`_single`): the project is TBC source → frame map → video
+  sink (`orc_project.build_single_project`, from the weighted-stack template without its source alignment and
+  stacker); Orc's refresh measures the frame map; the CLV time-code PADs are taken out as for a stack (a lone
+  source has offset 0); `stack.reference` is the capture, `stack.alignment_map` "1+0", `stack.frames` the map's
+  frame count (`map_frame_count`). The report says "1 capture: no stacking". Two or more captures: unchanged.
+- `stack-render`: the same render path; `validate_render_evidence` with one capture needs no StackerStage, pairs
+  or pressing groups (and fails if a StackerStage appears); Loaded line, written frames, decode count and
+  unrecoverable samples are checked as before.
+- The stack stages find a capture by the TBC file name the inventory recorded (labels need not end the name since
+  CP174), else by its "-<label>.tbc" ending.
+- Local folders with one TBC are accepted (ported local_source, deliberate change; the test says so); none at all
+  says "no TBC capture found". EFM selection already takes the only capture.
+- Picker: the single-capture note reads "One capture: nothing to stack; it is decoded on its own" instead of "the
+  weighted-stack workflow needs at least two" (catalog/index.py; build.py for future snapshots).
+
+Not yet run against real Orc: the three-node project is new to Orc. First field run: one DS9 S04/S05 episode.
+
+Tests: tests/unit/test_single_capture.py (7: the project's nodes, its PADs stripped, reference, render, evidence,
+a one-capture folder, Star Trek's single-capture items). Full suite 1088 passed.

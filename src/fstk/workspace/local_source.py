@@ -65,7 +65,7 @@ def inspect_local_source(path_value: str | Path) -> dict[str, Any]:
     tbc_paths = sorted((p for p in source_dir.iterdir()
                         if p.is_file() and p.suffix.casefold() == ".tbc"),
                        key=lambda p: p.name.casefold())
-    if len(tbc_paths) < 2:
+    if not tbc_paths:   # one capture is enough (deliberate change, owner 2026-12-10: it is rendered unstacked)
         raw_rf = sorted(p.name for p in source_dir.iterdir()
                         if p.is_file() and p.suffix.casefold() in RAW_RF_SUFFIXES)
         ambiguous = sorted(p.name for p in source_dir.iterdir()
@@ -78,7 +78,8 @@ def inspect_local_source(path_value: str | Path) -> dict[str, Any]:
             raise LocalSourceError(
                 "only .flac/.wav files were found and their role is ambiguous (audio vs RF); "
                 "identify the format or select a decoded TBC folder")
-        raise LocalSourceError(f"local source needs at least two TBC captures for the weighted-stack workflow; found {len(tbc_paths)}")
+        raise LocalSourceError("no TBC capture found: select the folder with the .tbc and .tbc.json files ld-decode "
+                               "wrote")
 
     archive_ids: set[str] = set()
     optional_manifest_warning = ""

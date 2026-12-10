@@ -29,11 +29,13 @@ from fstk.core.hashing import SCOPE_HEAD_TAIL
 from fstk.core.timeutil import utc_now_iso
 from fstk.tools.orc import project_source_labels, source_alignment_decision, validate_render_evidence
 from fstk.tools.orc_project import (
+    build_single_project,
     build_stack_project,
     bundled_template,
     find_capture_file,
     frame_map_ranges,
     lossless_render_project,
+    map_frame_count,
     set_source_paths,
     strip_timecode_pads,
 )
@@ -58,11 +60,25 @@ def _downloads(ctx, manifest) -> Path:
     return ctx.profile.episode_downloads(ctx.episode, manifest.doc["sources"])
 
 
+def _capture_file(folder: Path, manifest, label: str) -> Path:
+    """A capture's TBC by the file name the inventory recorded (labels need not end the name: ``ALIENS_A.tbc`` is C1,
+    CP174), else by the name ending in ``-<label>.tbc`` (older records)."""
+    try:
+        name = ((manifest.capture(label).get("files") or {}).get("tbc") or {}).get("name")
+    except Exception:                                      # an older import without capture files
+        name = None
+    if name:
+        path = folder / name
+        if path.is_file() and Path(str(path) + ".json").is_file():
+            return path
+    return find_capture_file(folder, label)
+
+
 def _capture_paths(ctx, manifest) -> dict[str, Path]:
     folder = _downloads(ctx, manifest)
     if not folder.is_dir():
         raise GateError(f"capture folder missing: {folder}")
-    return {label: find_capture_file(folder, label) for label in manifest.capture_labels}
+    return {label: _capture_file(folder, manifest, label) for label in manifest.capture_labels}
 
 
 def _render_capture_paths(ctx, manifest) -> dict[str, Path]:
@@ -165,7 +181,7 @@ class StackReference(Stage):
     id = "stack-reference"
     title = "Select stack reference (Orc refresh)"
     description = "Orc refresh loop; records reference, alignment map, stack frames and fit statistics."
-    requires = (CapturesAtLeast(2), Custom("captures-present", _downloads_present))
+    requires = (CapturesAtLeast(1), Custom("captures-present", _downloads_present))
     writes = ("stack.reference", "stack.alignment_map", "stack.frames", "stack.fit_trusted",
               "stack.fell_back_to_mean", "stack.stack_sigma", "stack.best_single_sigma")
     writes_artifacts = ("stack_project", "stack_master")
@@ -181,7 +197,8 @@ class StackReference(Stage):
         inputs = [p for label in m.capture_labels for p in (paths[label], Path(str(paths[label]) + ".json"))]
         return StepPlan(self.id, params, inputs=inputs, outputs=[project, report],
                         input_scope={str(p): SCOPE_HEAD_TAIL for p in inputs},
-                        summary=f"Orc refresh loop over {len(paths)} captures",
+                        summary=(f"Orc refresh loop over {len(paths)} captures" if len(paths) > 1 else
+                                 "one capture, nothing to stack: Orc measures its frame map"),
                         data={"paths": {k: str(v) for k, v in paths.items()}, "project": str(project),
                               "master": str(master), "report": str(report), "scratch": str(stack_dir / "scratch"),
                               "recorded_reference": m.get("stack.reference"),
@@ -192,6 +209,8 @@ class StackReference(Stage):
         orc = ctx.tool("orc")
         labels: list[str] = list(plan.data["labels"])
         paths = {k: Path(v) for k, v in plan.data["paths"].items()}
+        if len(labels) == 1:
+            return self._single(ctx, plan, orc, labels[0], paths[labels[0]])
         recorded = plan.data["recorded_reference"]
         first = recorded if recorded in labels else sorted(labels)[0]
         template = bundled_template()
@@ -295,6 +314,57 @@ class StackReference(Stage):
                                           "name": Path(plan.data["project"]).relative_to(stack_root).as_posix()}
         out.artifacts["stack_master"] = {"root": "prores",
                                          "name": Path(plan.data["master"]).relative_to(prores_root).as_posix()}
+        return out
+
+    def _single(self, ctx, plan, orc, label: str, path: Path):
+        """One capture (owner 2026-12-10): nothing to align or stack. Orc's refresh measures the capture's frame map;
+        its CLV time-code PADs are taken out as for a stack; the reference is the capture, the alignment ``1+0``."""
+        recorded_frames = plan.data.get("recorded_frames")
+        scratch = Path(plan.data["scratch"])
+        project = scratch / "single.orcprj"
+        text = build_single_project(bundled_template(), label, path, Path(plan.data["master"]),
+                                    f"{ctx.episode.code} single capture {label}")
+        atomic_write_bytes(project, text.encode("utf-8"))
+        ctx.report(0.05, f"one capture ({label}), nothing to stack: Orc measures its frame map")
+        refreshed = orc.refresh(project, log_name="orc-refresh-single", cancel=ctx.cancel,
+                                on_progress=_pass_progress(ctx, 1, label, 1))
+        report = refreshed.report or {}
+        if report.get("completed") is not True or report.get("saved") is not True:
+            raise ArtifactError("Orc's refresh of the single capture did not report completed=true and saved=true")
+        failed = [n for n in report.get("nodes") or [] if n.get("status") not in (None, "success")]
+        if failed:
+            raise ArtifactError(f"Orc's refresh of the single capture failed at {failed[0].get('stage')}: "
+                                f"{failed[0].get('status')}")
+        refreshed_text = project.read_text(encoding="utf-8")
+        maps = frame_map_ranges(refreshed_text)
+        if label not in maps:
+            raise ArtifactError("Orc's refresh did not measure the capture's frame map")
+        stripped = strip_timecode_pads(refreshed_text)
+        frames = map_frame_count(frame_map_ranges(stripped.text)[label])
+        if frames <= 0:
+            raise ArtifactError("the measured frame map gives no frames")
+        if (recorded_frames is not None and recorded_frames != frames and not plan.params.get("reselect")):
+            raise ArtifactError(f"recorded stack.frames={recorded_frames} conflicts with Orc's {frames}; "
+                                "rerun with reselect=true to re-measure")
+        atomic_write_bytes(plan.data["project"], stripped.text.encode("utf-8"))
+        atomic_write_json(plan.data["report"], {
+            "schema": "fstk-stack-reference-v1", "created_utc": utc_now_iso(), "episode": str(ctx.episode),
+            "passes": [{"pass": 1, "order": [label], "orc_exit": refreshed.process.returncode,
+                        "decision": "one capture: no source alignment"}],
+            "selected": label, "single_capture": True, "coverage_1_2_3plus": [frames, 0, 0],
+            "project": plan.data["project"],
+            "timecode_pads_removed": {"count": stripped.count, "per_capture": stripped.per_capture,
+                                      "other_pads_kept": stripped.kept, "frames": frames},
+            "selector": "1 capture: no stacking"})
+        out = StepOutput(report=Path(plan.data["report"]))
+        out.notes.append("1 capture: no stacking")
+        out.measure("stack.reference", label, note="the only capture")
+        out.measure("stack.alignment_map", "1+0", note="one capture: no alignment")
+        out.measure("stack.frames", frames)
+        out.artifacts["stack_project"] = {"root": "stack",
+                                          "name": Path(plan.data["project"]).relative_to(ctx.root("stack")).as_posix()}
+        out.artifacts["stack_master"] = {"root": "prores",
+                                         "name": Path(plan.data["master"]).relative_to(ctx.root("prores")).as_posix()}
         return out
 
     def verify(self, ctx, plan, output):
@@ -483,7 +553,8 @@ class StackRender(Stage):
             atomic_write_bytes(tmp_render, lossless_render_project(render_text, master).encode())
             render_target = tmp_render
             master.parent.mkdir(parents=True, exist_ok=True)
-            ctx.report(None, f"Orc render of {len(labels)} captures (lossless FFV1)")
+            ctx.report(None, f"Orc render of {len(labels)} captures (lossless FFV1)" if len(labels) > 1 else
+                       f"Orc decode of the one capture {labels[0]}, nothing to stack (lossless FFV1)")
             from fstk.tools.progress_lines import LineProgress
 
             res, text = orc.process_project(render_target, cancel=ctx.cancel,

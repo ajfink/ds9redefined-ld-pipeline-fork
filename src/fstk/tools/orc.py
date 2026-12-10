@@ -142,11 +142,17 @@ def validate_render_evidence(text: str, labels: list[str], expected_frames: int,
     reported_groups = reported_pressing_groups(text)
     issues = []
     review_flags = []
+    single = len(labels) == 1               # one capture (CP175): rendered without a stacker
     if len(loaded_lines) != len(labels) or any(count != 1 for count in loaded_counts.values()):
         issues.append(f"expected one Loaded line per capture; got {len(loaded_lines)} lines, labels={loaded_counts}")
-    if not stacker_lines:
+    if single:
+        if stacker_lines:
+            issues.append("a single-capture render reported a StackerStage")
+    elif not stacker_lines:
         issues.append("no StackerStage multi-input evidence was found")
-    if not reports:
+    if single:
+        pass
+    elif not reports:
         issues.append("no structured StackerStage input-count report was found")
     elif any(count != len(labels) for count in input_counts):
         issues.append(f"StackerStage input counts {input_counts} differ from {len(labels)} captures")
@@ -163,7 +169,9 @@ def validate_render_evidence(text: str, labels: list[str], expected_frames: int,
     if written and any(count != actual_frames for count in written):
         issues.append(f"Orc written-frame count {written} differs from FFprobe frame count {actual_frames}")
     pair_check = "not-reported"
-    if pair_counts:
+    if single:
+        pair_check = "single capture: no pairs"
+    elif pair_counts:
         if any(count != wanted_pairs for count in pair_counts):
             pair_check = f"fail: reported={pair_counts}, expected={wanted_pairs}"
             issues.append(f"Orc pair count(s) {pair_counts} differ from {len(labels)}-capture all-pairs expectation {wanted_pairs}")
@@ -171,7 +179,9 @@ def validate_render_evidence(text: str, labels: list[str], expected_frames: int,
             pair_check = f"pass: {wanted_pairs} all-pairs"
     else:
         review_flags.append("StackerStage pair count was not reported; verify actual capture-pair evidence")
-    if expected_groups is None:
+    if single:
+        group_check = "single capture: no groups"
+    elif expected_groups is None:
         review_flags.append("manifest pressing-group membership is unavailable or incomplete")
         group_check = "review-required"
     elif reported_groups is None:

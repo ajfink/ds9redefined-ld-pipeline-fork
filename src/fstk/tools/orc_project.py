@@ -297,6 +297,46 @@ def build_stack_project(template_text: str, ordered: list[str], capture_paths: d
     return text
 
 
+def build_single_project(template_text: str, label: str, capture_path: Path, master_out: Path, name: str) -> str:
+    """One capture, nothing to stack (owner 2026-12-10, any LaserDisc): TBC source → frame map → video sink, the
+    nodes and sink settings of the weighted-stack template without its source alignment and stacker. Orc's refresh
+    measures the frame map (time-code PADs included, stripped as for a stack); the sink decodes the one capture."""
+    if not re.fullmatch(r"[A-Za-z][A-Za-z0-9]*", label):
+        raise PipelineError(f"capture label {label!r} is not a safe Orc label")
+    source_head, templates, _ = split_nodes(template_text)
+    stage = {i: "\n".join(b) for i, b in templates.items()}
+    source = next((templates[i] for i in sorted(templates) if re.search(r"(?m)^      stage: tbc_source\s*$", stage[i])), None)
+    fmap = next((templates[i] for i in sorted(templates) if re.search(r"(?m)^      stage: frame_map\s*$", stage[i])), None)
+    sink = next((templates[i] for i in sorted(templates) if re.search(r"(?m)^      stage: video_sink\s*$", stage[i])), None)
+    if not all((source, fmap, sink)):
+        raise PipelineError("Orc template does not contain the required source, frame map and sink nodes")
+    src = set_node_id_and_x(source, 1)
+    set_label(src, f"TBC Source {label}")
+    set_input_path(src, str(capture_path))
+    mapping = set_node_id_and_x(fmap, 2)
+    set_label(mapping, f"Frame Map {label}")
+    clear_frame_map(mapping)
+    out_sink = set_node_id_and_x(sink, 3)
+    set_label(out_sink, "Video Sink")
+    set_sink_path(out_sink, str(master_out))
+    head = list(source_head)
+    for i, line in enumerate(head):
+        if line.startswith("  name:"):
+            head[i] = f"  name: {name}"
+    lines = [*head, "  nodes:", *src, *mapping, *out_sink, "  edges:",
+             "    - from: 1", "      to: 2", "    - from: 2", "      to: 3"]
+    return "\n".join(lines) + "\n"
+
+
+def map_frame_count(ranges: str) -> int:
+    """Frames a frame map gives: ``0-899,PAD_1,900-1798`` → 1800."""
+    total = 0
+    for tok in _range_tokens(ranges):
+        pad = _PAD_TOKEN.match(tok)
+        total += int(pad.group(1)) if pad else _token_width(tok)
+    return total
+
+
 def bundled_template() -> str:
     from importlib.resources import files
 
@@ -425,6 +465,8 @@ def strip_timecode_pads(text: str) -> TimecodePads:
     edges = [(int(a), int(b)) for a, b in re.findall(r"(?m)^    - from: (\d+)\s*$\n      to: (\d+)", "\n".join(tail))]
     sources = [i for i in blocks if stage_of[i] == "tbc_source"]
     offsets = _alignment_offsets(blocks)
+    if not offsets and len(sources) == 1 and "source_align" not in stage_of.values():
+        offsets = {1: 0}                  # one capture (build_single_project): nothing to line it up with
     per: dict[int, dict] = {}
     for order, sid in enumerate(sources, start=1):
         block = "\n".join(blocks[sid])
