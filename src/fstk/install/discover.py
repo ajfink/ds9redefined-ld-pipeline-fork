@@ -14,7 +14,7 @@ from pathlib import Path
 
 from fstk.config.profile import KNOWN_TOOLS
 
-TOOL_ORDER = ("vspipe", "ffmpeg", "ffprobe", "orc", "sevenzip", "curl")
+TOOL_ORDER = ("vspipe", "ffmpeg", "ffprobe", "orc", "sevenzip", "curl", "lddecode")
 
 #: Folders a program started from Finder, the Dock or a desktop shortcut has no PATH for: a GUI process inherits
 #: the system PATH (``/usr/bin:/bin:...``), not the one the owner's shell sets up, so Homebrew and MacPorts are
@@ -94,6 +94,13 @@ def _locations(name: str, system: str, tools: Path) -> list[str]:
                                        "/usr/lib/p7zip", "~/tools") for exe in ("7zz", "7z", "7za")]
     if name == "curl":
         return ["%SystemRoot%/System32/curl.exe"] if system == "windows" else []
+    if name == "lddecode":
+        # fstk's own install (fstk.install.lddecode), then the usual pip/pipx places
+        venv = tools / "ld-decode-venv"
+        if system == "windows":
+            return [str(venv / "Scripts" / "ld-decode.exe"), "%APPDATA%/Python/Scripts/ld-decode.exe",
+                    "~/.local/bin/ld-decode.exe"]
+        return [str(venv / "bin" / "ld-decode"), "~/.local/bin/ld-decode", "/usr/local/bin/ld-decode"]
     return own
 
 

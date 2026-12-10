@@ -3641,3 +3641,25 @@ Phase 2 step 6 (plan items B4 and B6).
 
 Tests: tests/integration/test_letterbox_and_chapters.py (10). test_engine's helper-module list adds frame_probe.
 Full suite 1160 passed (test_ui_cleanup's log-strip test failed once under -n 4 and passes alone and on rerun).
+
+## CP183 - raw RF captures decoded inside fstk (ADR 0019)
+
+Phase 3 step 1. Owner: decode inside fstk; the setup wizard method plus automatic install when needed; offer to
+delete the RF files after a good decode.
+
+- `install/lddecode.py` (new): pinned `vhs-decode==0.3.8.1` in its own venv in fstk's tools folder; `tools.lddecode`
+  (profile), discovery and the setup wizard's offer (interactive only). `tools/lddecode.py` (new): the adapter
+  (`--NTSC/--PAL`, threads, progress from "Frame n/total"), installing on first use; `ctx.tool("lddecode")`.
+- `stages/rfdecode.py` (new): `rf-decode` (system from `mode.rf_system`, new choice field, or the file names; asks
+  otherwise; each capture once, marker; TBC/JSON/system checks; space estimate). Intake plans start with it for an
+  undecoded RF project (`intake_plan(rf_decode=)`, app and CLI).
+- `workspace/episodes.py`: a folder of RF captures becomes a project (`_create_from_rf`; always named; decodes into
+  `work/decoded`). Services: `rf_view`, `set_rf_system`, `delete_rf_captures` (only when decoded), `keep_rf_captures`.
+  App: Episode › Video system…, Episode › Delete the RF captures…, the NTSC/PAL banner, the delete offer.
+- `stages/efm.py`: a disc that is not Star Trek with no EFM on its captures passes efm-decode/efm-select ("no digital
+  sound"); sound-tracks takes the analogue sound. (Also covers analogue-only decoded folders, which stopped there.)
+
+Tests: tests/integration/test_rf_decode.py (9: the installer, names → system, the RF project and its intake plan, a
+capture decoded once, NTSC/PAL asked, a JSON of the other system refused, deleting only when decoded, the adapter's
+arguments and progress with a stand-in program, the EFM steps without EFM). Full suite 1169 passed. Checked in this
+container: `vhs-decode 0.3.8.1` installs from PyPI into a venv and `ld-decode --help` runs.

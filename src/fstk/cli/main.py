@@ -626,8 +626,10 @@ def cmd_plan_intake(args) -> int:
     ws = _workspace(args, args.episode)
     m = ws.store.load()
     download = bool(m.doc["sources"].get("archive_item")) and not args.no_download
+    from fstk.stages.rfdecode import decoded, is_rf_project
+
     plan = intake_plan(m.episode, download=download, include_stack_reference=not args.no_stack,
-                       include_efm=expects_efm(m) and not args.no_efm)
+                       include_efm=expects_efm(m) and not args.no_efm, rf_decode=is_rf_project(m) and not decoded(m))
     out = Path(args.out) if args.out else ws.state_dir / "plans" / f"{plan['job']}.plan.json"
     atomic_write_json(out, plan)
     _print(args, {"plan": str(out), "steps": [s["stage"] for s in plan["steps"]]},

@@ -40,6 +40,8 @@ KNOWN_TOOLS: dict[str, dict[str, Any]] = {
     "vspipe": {"kind": "exe", "required": True, "path_names": ["vspipe"]},
     "sevenzip": {"kind": "exe", "required": False, "path_names": ["7z", "7zz", "7za"]},
     "curl": {"kind": "exe", "required": False, "path_names": ["curl"]},
+    # raw RF captures only (ADR 0019): installed by fstk into its tools folder when first needed
+    "lddecode": {"kind": "exe", "required": False, "path_names": ["ld-decode"]},
 }
 
 #: Tools fstk once configured and no longer uses; dropped from a profile on load, with a note.

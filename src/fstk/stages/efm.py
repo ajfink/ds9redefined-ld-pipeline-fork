@@ -82,8 +82,18 @@ def efm_captures(manifest) -> list[dict]:
     return [c for c in manifest.captures if (c.get("files") or {}).get("efm")]
 
 
+def no_digital_sound(ctx, manifest) -> bool:
+    """A disc that is not Star Trek whose inventoried captures carry no EFM at all (an analogue-only disc, or an RF
+    decode that found none): the EFM steps pass saying so, and sound-tracks takes the analogue sound (CP183).
+    Star Trek keeps refusing, as before."""
+    return (ctx.episode.series not in ("DS9", "VOY", "TNG") and bool(manifest.captures)
+            and not efm_captures(manifest))
+
+
 def _has_efm(ctx, manifest):
     n = len(efm_captures(manifest))
+    if not n and no_digital_sound(ctx, manifest):
+        return True, "no capture carries digital sound (EFM): nothing to decode"
     return n > 0, f"{n} capture(s) with a raw EFM source" if n else "no capture has a raw EFM source"
 
 
@@ -311,6 +321,8 @@ class EfmDecode(Stage):
 
     def plan(self, ctx, params):
         m = ctx.manifest
+        if no_digital_sound(ctx, m):
+            return StepPlan(self.id, params, summary="no digital sound (EFM) on these captures", data={"none": True})
         folder = downloads_folder(ctx, m)
         caps = efm_captures(m)
         wanted = params.get("captures")
@@ -564,6 +576,12 @@ class EfmDecode(Stage):
         """Decode every capture; one failure does not stop the others (owner: best-quality outcome —
         every successful decode is a candidate). Failures are recorded and excluded from the
         automatic choice; the step fails only if nothing decoded."""
+        if plan.data.get("none"):
+            out = StepOutput()
+            out.measure("audio.efm_provenance", {}, note="no capture carries digital sound (EFM)")
+            out.notes.append("no digital sound on these captures: the analogue sound is used")
+            out.data["added"] = {}
+            return out
         todo = plan.data["todo"]
         if todo:
             orc = ctx.tool("orc")
@@ -674,6 +692,8 @@ class EfmSelect(Stage):
 
     def plan(self, ctx, params):
         m = ctx.manifest
+        if no_digital_sound(ctx, m):
+            return StepPlan(self.id, params, summary="no digital sound to choose from", data={"none": True})
         quality, problems, provs = _comparison(ctx, m)
         if problems:
             raise GateError("every capture with a raw EFM source needs a current verified decode before one is "
@@ -710,6 +730,10 @@ class EfmSelect(Stage):
     def run(self, ctx, plan):
         m = ctx.manifest
         d = plan.data
+        if d.get("none"):
+            out = StepOutput()
+            out.notes.append("no digital sound: sound-tracks takes the analogue sound in the delivery")
+            return out
         chosen = d["chosen"]
         latest = (m.get("audio.efm_provenance") or {})[chosen][-1]
         selection = {"schema": SELECTION_SCHEMA, "capture": chosen, "pad_frames": d["pads"][chosen],
@@ -733,6 +757,8 @@ class EfmSelect(Stage):
         return out
 
     def verify(self, ctx, plan, output):
+        if plan.data.get("none"):
+            return []
         rep = read_json(plan.data["report"])
         return [] if rep.get("capture") == plan.data["chosen"] else ["selection report does not name the choice"]
 

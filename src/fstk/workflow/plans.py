@@ -19,19 +19,23 @@ def expects_efm(manifest) -> bool:
 
 
 def intake_plan(episode: str | EpisodeId, *, download: bool, job: str | None = None,
-                include_stack_reference: bool = True, include_efm: bool = True) -> dict[str, Any]:
+                include_stack_reference: bool = True, include_efm: bool = True,
+                rf_decode: bool = False) -> dict[str, Any]:
     """download → inventory → (stack-reference ∥ efm-decode) → efm-select.
 
     EFM decoding only needs the inventory, so it runs beside the stack-reference refresh loop
     (different resources permitting). Selection needs both: ``audio.pad_frames`` comes from the
-    measured alignment map. ``include_efm`` adds the EFM steps only when captures carry EFM.
+    measured alignment map. ``include_efm`` adds the EFM steps only when captures carry EFM. ``rf_decode``: raw RF
+    captures are decoded first (ADR 0019).
     """
     ep = episode if isinstance(episode, EpisodeId) else EpisodeId.parse(episode)
     steps: list[dict[str, Any]] = []
     if download:
         steps.append({"id": "download", "stage": "archive-download", "params": {}, "after": []})
+    if rf_decode:
+        steps.append({"id": "rf-decode", "stage": "rf-decode", "params": {}, "after": []})
     steps.append({"id": "inventory", "stage": "capture-inventory", "params": {},
-                  "after": ["download"] if download else []})
+                  "after": ["download"] if download else ["rf-decode"] if rf_decode else []})
     if include_stack_reference:
         steps.append({"id": "stack-reference", "stage": "stack-reference", "params": {}, "after": ["inventory"]})
     if include_efm:

@@ -22,6 +22,7 @@ from . import (  # noqa: F401
     quality,
     remux,
     retime,
+    rfdecode,
     sidejoin,
     soundtracks,
     splits,

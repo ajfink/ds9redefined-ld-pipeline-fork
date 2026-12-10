@@ -135,6 +135,8 @@ FIELDS: tuple[FieldDef, ...] = (
        "How the picture is delivered (ADR 0016; unset = film): film = 3:2 pulldown removed (NTSC, 23.976p) or "
        "fields matched (PAL, 25p); video = every field a frame (59.94p / 50p); interlaced = as on the disc "
        "(29.97i / 25i)", choices=("film", "video", "interlaced")),
+    _F("mode.rf_system", "choice", "str",
+       "Raw RF captures: the disc's video system, which ld-decode must be told (ADR 0019)", choices=("NTSC", "PAL")),
     _F("mode.letterbox_crop", "setting", "bool",
        "Cut the letterbox bars of a widescreen film and signal its film ratio (off by default; ADR 0016 phase 2)"),
     _F("mode.format", "setting", "str", "Episode format", v38="format", choices=("one_part", "two_part")),

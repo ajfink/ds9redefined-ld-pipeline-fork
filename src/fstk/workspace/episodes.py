@@ -191,8 +191,18 @@ def create_from_catalog(profile, entry: CatalogEntry, *, actor: str, catalog_sum
     return store
 
 
+def rf_folder(folder: str | Path) -> bool:
+    """A folder of raw RF captures and no decoded TBC (ADR 0019): fstk decodes it."""
+    from fstk.stages.rfdecode import rf_files
+
+    p = Path(folder)
+    return p.is_dir() and bool(rf_files(p)) and not any(x.suffix.casefold() == ".tbc" for x in p.iterdir())
+
+
 def folder_identity(folder: str | Path) -> ProjectName | None:
-    """What ``folder``'s names say is on it, or None when the person must name it."""
+    """What ``folder``'s names say is on it, or None when the person must name it (always for raw RF captures)."""
+    if rf_folder(folder):
+        return None
     return identity_from_scan(inspect_local_source(Path(folder)))
 
 
@@ -229,6 +239,9 @@ def create_from_local(profile, folder: str | Path, *, actor: str, allow_parallel
     deletes that project's record (never its media) and starts a new one."""
     if existing not in ("error", "inherit", "replace"):
         raise FstkError(f"unknown choice for an existing project: {existing!r}")
+    if rf_folder(folder):
+        return _create_from_rf(profile, Path(folder), actor=actor, existing=existing, name=name,
+                               allow_parallel=allow_parallel)
     scan = inspect_local_source(Path(folder))
     name = _local_name(scan, name)
     ep = name.episode
@@ -267,6 +280,47 @@ def create_from_local(profile, folder: str | Path, *, actor: str, allow_parallel
         sources["archive_item"] = scan["archive_id_hint"]
     m.set_sources(sources)
     store.create(m, by=actor, reason=f"created from local folder {scan['source_dir']}")
+    _publish(profile, ep)
+    return store
+
+
+def _create_from_rf(profile, folder: Path, *, actor: str, existing: str, name: ProjectName | None,
+                    allow_parallel: bool) -> ManifestStore:
+    """A project for a folder of raw RF captures (ADR 0019): named by the person (RF file names are not read for an
+    identity), decoded by its intake into its own ``work/decoded`` folder, which then is its capture folder."""
+    from fstk.stages.rfdecode import rf_files, system_from_names
+
+    if name is None:
+        raise NeedsName(f"{folder.name}: raw RF captures; name it: a series episode or a film")
+    ep = name.episode
+    store = store_for(profile, ep)
+    decoded = profile.root("work", ep) / "decoded"
+    if store.exists() and existing == "inherit":
+        _reopen_hidden(profile, store, ep)
+        with store.transaction(by=actor, reason=f"RF capture folder set to {folder} (existing project kept)",
+                               stage="intake") as m:
+            sources = dict(m.doc.get("sources") or {})
+            sources.update(rf_folder=str(folder), downloads_override=str(decoded))
+            m.set_sources(sources)
+        return store
+    if store.exists() and existing == "replace":
+        from fstk.workspace.removal import remove_episode
+
+        remove_episode(profile, ep, {"project"}, actor=actor)
+    elif _reopen_hidden(profile, store, ep):
+        return store
+    if store.exists():
+        raise FstkError(f"{ep} already has a workspace ({store.path})")
+    _shared_guard(profile, ep, allow_parallel)
+    m = Manifest.new(ep, title=name.title)
+    names = [p.name for p in rf_files(folder)]
+    sources = {"captures": [], "rf_folder": str(folder), "downloads_override": str(decoded),
+               "title_source": "named when added" if name.title else "none",
+               "rf": {"files": names, "system_from_names": system_from_names(names)}}
+    if name.sources_identity() != {"kind": "series"}:
+        sources["identity"] = name.sources_identity()
+    m.set_sources(sources)
+    store.create(m, by=actor, reason=f"created from raw RF captures in {folder}")
     _publish(profile, ep)
     return store
 

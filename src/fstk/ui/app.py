@@ -592,6 +592,10 @@ class MainWindow(QMainWindow):
         self.splits_action = A("Episodes on this side…", self.open_splits,
                                "Several episodes on one side: where each starts (suggested at the black between "
                                "them), so the side is delivered as one file and then one file per episode.")
+        self.rf_system_action = A("Video system…", self.choose_rf_system,
+                                  "Raw RF captures: tell ld-decode whether the disc is NTSC or PAL.")
+        self.rf_delete_action = A("Delete the RF captures…", self.delete_rf_captures,
+                                  "The raw RF captures are decoded: delete them to free the space (asks first).")
         self.letterbox_action = A("Crop the letterbox bars", self.toggle_letterbox,
                                   "A widescreen film in black bars: cut the bars and signal the film's ratio (1.85:1, "
                                   "2.35:1, …). Off: the whole frame is kept, as on the disc.")
@@ -665,7 +669,7 @@ class MainWindow(QMainWindow):
         m.addSeparator()
         m.addAction(quit_action)
         m = bar.addMenu("&Episode")
-        for a in (self.pick_button, self.add_folder_action, None, self.dvd_button, self.start_action, self.end_action, self.splits_action, self.letterbox_action, self.sound_action, self.picture_action, self.efm_button,
+        for a in (self.pick_button, self.add_folder_action, None, self.dvd_button, self.start_action, self.end_action, self.splits_action, self.rf_system_action, self.rf_delete_action, self.letterbox_action, self.sound_action, self.picture_action, self.efm_button,
                   self.delivery_button, None, self.release_action, self.join_action, self.leftovers_action,
                   self.handoff_button, self.bring_media_action, self.remove_button):
             m.addSeparator() if a is None else m.addAction(a)
@@ -911,7 +915,7 @@ class MainWindow(QMainWindow):
         if item is not None:
             self.episodes.setCurrentItem(item)
         menu = QMenu(self)
-        for a in (self.pick_button, None, self.dvd_button, self.start_action, self.end_action, self.splits_action, self.letterbox_action, self.sound_action, self.picture_action, self.efm_button, self.delivery_button,
+        for a in (self.pick_button, None, self.dvd_button, self.start_action, self.end_action, self.splits_action, self.rf_system_action, self.rf_delete_action, self.letterbox_action, self.sound_action, self.picture_action, self.efm_button, self.delivery_button,
                   None,
                   self.release_action, self.join_action, self.leftovers_action, self.handoff_button,
                   self.remove_button):
@@ -986,6 +990,13 @@ class MainWindow(QMainWindow):
         with contextlib.suppress(FstkError, OSError, ValueError):
             letterbox_offered = self.services.programme_start_needed(episode)      # not Star Trek, no DVD
             letterbox_on = self.services.letterbox_crop(episode)
+        rf = {"rf": False}
+        with contextlib.suppress(FstkError, OSError, ValueError):
+            rf = self.services.rf_view(episode)
+        self.rf_system_action.setVisible(bool(rf.get("rf")) and not rf.get("decoded"))
+        self.rf_system_action.setEnabled(not frozen)
+        self.rf_delete_action.setVisible(bool(rf.get("rf")) and bool(rf.get("decoded")) and bool(rf.get("files")))
+        self.rf_delete_action.setEnabled(not frozen)
         self.letterbox_action.setVisible(letterbox_offered)
         self.letterbox_action.setEnabled(letterbox_offered and not frozen)
         self.letterbox_action.setChecked(letterbox_on)
@@ -1438,6 +1449,9 @@ class MainWindow(QMainWindow):
                                "first two minutes, or cut only black at the side change.")
                         actions.insert(1, ("Cut black at the side change",
                                            lambda e=episode: self.side_change_start(e)))
+            elif worst.id == "rf-decode" and worst.status == "blocked" and "NTSC or PAL" in (worst.detail or ""):
+                msg, tn = "Raw RF captures: is this disc NTSC or PAL? ld-decode has to be told.", "info"
+                actions = [(s_, lambda e=episode, s_=s_: self.set_rf_system(e, s_)) for s_ in ("NTSC", "PAL")]
             elif worst.id == "episode-splits" and worst.status == "blocked":
                 msg, tn = ("Choose where each episode on this side starts: keep the suggested points (the black "
                            "between episodes), or pick them from the pictures.", "info")
@@ -1469,6 +1483,8 @@ class MainWindow(QMainWindow):
             with contextlib.suppress(FstkError, OSError, ValueError):
                 frozen = bool(self.services.frozen_reason(episode))
             prompt = None if frozen else self._capture_prompt(episode)
+            if prompt is None and not frozen:
+                prompt = self._rf_prompt(episode)
             if prompt is not None:
                 msg, tn, actions = prompt
         if msg:
@@ -1610,6 +1626,75 @@ class MainWindow(QMainWindow):
         dlg.plan_ready.connect(lambda path: self.run_from_window(path, "Side end chosen", dlg))
         dlg.open()
         return dlg
+
+    def _rf_prompt(self, episode: str):
+        """Every raw RF capture is decoded and the files are still there: offer to delete them, until the person
+        deletes or keeps them (owner 2026-12-10: "Offer to delete them")."""
+        view = {}
+        with contextlib.suppress(FstkError, OSError, ValueError):
+            view = self.services.rf_view(episode)
+        if not (view.get("rf") and view.get("decoded") and view.get("files")) or view.get("kept"):
+            return None
+        return (f"The raw RF captures are decoded ({view['bytes'] / 2**30:,.1f} GiB in {view['folder']}). "
+                "Delete them to free the space?", "info",
+                [("Delete the RF captures…", self.delete_rf_captures),
+                 ("Keep them", lambda e=episode: self._keep_rf(e))])
+
+    def _keep_rf(self, episode: str) -> None:
+        with contextlib.suppress(FstkError, OSError):
+            self.services.keep_rf_captures(episode, actor=self.actor)
+        self.banner.setVisible(False)
+
+    def choose_rf_system(self) -> None:
+        """Episode › Video system…: NTSC or PAL for ld-decode (ADR 0019)."""
+        episode = self.episode
+        if not episode:
+            return
+        view = self.services.rf_view(episode)
+        box = QMessageBox(self)
+        box.setWindowTitle(f"{episode} — video system")
+        box.setText("Is this disc NTSC or PAL?")
+        box.setInformativeText("ld-decode has to be told. NTSC: North America and Japan (29.97 frames a second). "
+                               "PAL: most of Europe and Australia (25)."
+                               + (f"\n\nThe file names say {view['named']}." if view.get("named") else ""))
+        picks = {box.addButton(s_, QMessageBox.ButtonRole.AcceptRole): s_ for s_ in ("NTSC", "PAL")}
+        box.addButton(QMessageBox.StandardButton.Cancel)
+        box.exec()
+        system = picks.get(box.clickedButton())
+        if system:
+            self.set_rf_system(episode, system)
+
+    def set_rf_system(self, episode: str, system: str) -> None:
+        try:
+            self.services.set_rf_system(episode, system, actor=self.actor)
+        except FstkError as exc:
+            QMessageBox.warning(self, "Video system", str(exc))
+            return
+        self.show_episode(episode)
+        self._run_episode_work("intake", self.services.write_intake_plan, "Cannot plan intake")
+
+    def delete_rf_captures(self) -> None:
+        """Episode › Delete the RF captures…: only when every one is decoded, after the person says yes (owner:
+        "Offer to delete them"; never automatic)."""
+        episode = self.episode
+        if not episode:
+            return
+        view = self.services.rf_view(episode)
+        names = "\n".join(f"  {n} ({b / 2**30:,.1f} GiB)" for n, b in view.get("files") or [])
+        if QMessageBox.question(
+                self, "Delete the RF captures?",
+                f"Every raw RF capture of {episode} is decoded. Delete these from {view.get('folder')}?\n\n{names}\n\n"
+                f"This frees {view.get('bytes', 0) / 2**30:,.1f} GiB and cannot be undone: decoding again would need "
+                "the RF files.", QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            gone, freed = self.services.delete_rf_captures(episode, actor=self.actor)
+        except (FstkError, OSError) as exc:
+            QMessageBox.warning(self, "RF captures kept", str(exc))
+            return
+        self.set_banner(f"{len(gone)} RF capture(s) deleted, {freed / 2**30:,.1f} GiB freed.", "info")
+        self.show_episode(episode)
 
     def toggle_letterbox(self, checked: bool | None = None) -> None:
         """Episode › Crop the letterbox bars: recorded; the next Run to delivery measures the picture again."""

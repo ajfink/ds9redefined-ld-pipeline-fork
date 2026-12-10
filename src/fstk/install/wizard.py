@@ -37,7 +37,8 @@ from fstk.install.discover import TOOL_ORDER, Found, discover, tools_dir
 from fstk.tools import process
 
 LABELS = {"vspipe": "VapourSynth (vspipe)", "ffmpeg": "FFmpeg", "ffprobe": "FFprobe",
-          "orc": "Decode-Orc (orc-cli)", "sevenzip": "7-Zip", "curl": "curl"}
+          "orc": "Decode-Orc (orc-cli)", "sevenzip": "7-Zip", "curl": "curl",
+          "lddecode": "ld-decode (raw RF captures)"}
 
 
 #: optional tools the launcher also reports when they were never set up (7-Zip for .7z captures)
@@ -327,6 +328,21 @@ def _try_install(console: Console, name: str, system: str, env, home: Path, venv
     def look() -> list[Found]:
         return discover(name, system=system, env=env, home=home, venv_bin=venv_bin, extra_dirs=extra_dirs)
 
+    if name == "lddecode":
+        # only raw RF captures need it; fstk installs it itself (pinned, own environment) when asked or needed
+        from fstk.install import lddecode
+
+        # never under --yes: it is large (numba, scipy) and most owners have decoded captures only
+        if not console.assume_yes and console.confirm(
+                f"  {LABELS[name]} is missing (only raw RF captures need it). Install ld-decode {lddecode.VERSION} "
+                "into fstk's tools folder now?", default=False):
+            try:
+                lddecode.install(tools_dir(system, env, home), system, run, say=console.say)
+            except RuntimeError as exc:
+                console.say(f"  {exc}")
+            return look()
+        console.say("  fstk installs it by itself the first time a raw RF capture is decoded")
+        return []
     if name == "orc":
         local = kit_mod.orc_installer(kit)
         if local is not None and orc_installer is None:

@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 
 #: Stage groups, in pipeline order, by plan step id (intake, delivery and re-encode plans share these ids).
 GROUPS: list[tuple[str, frozenset[str]]] = [
-    ("Download", frozenset({"download"})),
+    ("Download", frozenset({"download", "rf-decode"})),
     ("Stack", frozenset({"inventory", "stack-reference", "stack-render"})),
     ("Align", frozenset({"dvd-probe", "dvd-alignment", "cadence", "picture", "programme-start", "programme-end", "video-trim", "episode-splits", "disc-chapters"})),
     ("Audio", frozenset({"efm-decode", "efm-select", "sound", "ld-audio", "retime", "audio-quality"})),

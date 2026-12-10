@@ -484,8 +484,11 @@ class Services:
         self.localize_adopted(episode)
         ws = self.workspace(episode)
         m = ws.store.load()
+        from fstk.stages.rfdecode import decoded, is_rf_project
+
         plan = intake_plan(m.episode, download=bool(m.doc["sources"].get("archive_item")),
-                           include_stack_reference=include_stack_reference, include_efm=expects_efm(m))
+                           include_stack_reference=include_stack_reference, include_efm=expects_efm(m),
+                           rf_decode=is_rf_project(m) and not decoded(m))
         resume = self.resumable_job(episode, plan)
         if resume is not None:
             return resume
@@ -639,6 +642,59 @@ class Services:
         path = ws.state_dir / "plans" / f"{plan['job']}.plan.json"
         atomic_write_json(path, plan)
         return path
+
+    def rf_view(self, episode: str | EpisodeId) -> dict[str, Any]:
+        """A project of raw RF captures (ADR 0019): its folder, files and sizes, the video system (recorded, or what
+        the names say), and whether every capture is decoded."""
+        from fstk.stages.rfdecode import decoded, is_rf_project, rf_files, system_from_names
+
+        m = self.workspace(episode).store.load()
+        if not is_rf_project(m):
+            return {"rf": False}
+        folder = Path(m.doc["sources"]["rf_folder"])
+        files = [(p.name, p.stat().st_size) for p in rf_files(folder)] if folder.is_dir() else []
+        return {"rf": True, "folder": str(folder), "files": files, "bytes": sum(b for _, b in files),
+                "system": m.get("mode.rf_system"), "named": system_from_names([n for n, _ in files]),
+                "decoded": decoded(m), "kept": bool((m.doc["sources"].get("rf") or {}).get("kept_by"))}
+
+    def keep_rf_captures(self, episode: str | EpisodeId, *, actor: str) -> None:
+        """The person keeps the decoded RF captures: the app stops offering to delete them (the menu item stays)."""
+        ws = self.workspace(episode)
+        with ws.store.transaction(by=actor, reason="decoded RF captures kept") as m:
+            sources = dict(m.doc.get("sources") or {})
+            sources["rf"] = {**(sources.get("rf") or {}), "kept_by": actor}
+            m.set_sources(sources)
+
+    def set_rf_system(self, episode: str | EpisodeId, system: str, *, actor: str) -> None:
+        if system not in ("NTSC", "PAL"):
+            raise FstkError(f"the video system is NTSC or PAL, not {system!r}")
+        ws = self.workspace(episode)
+        with ws.store.transaction(by=actor, reason=f"RF captures are {system}") as m:
+            m.set("mode.rf_system", system, by=actor, note="the person's answer (Episode › Video system…)")
+
+    def delete_rf_captures(self, episode: str | EpisodeId, *, actor: str) -> tuple[list[str], int]:
+        """Delete the project's raw RF captures once every one is decoded (the person asked, in the app); returns the
+        names and the bytes freed. Refused while any is not decoded."""
+        from fstk.stages.rfdecode import decoded, rf_files
+
+        ws = self.workspace(episode)
+        m = ws.store.load()
+        if not decoded(m):
+            raise FstkError("the RF captures are not all decoded yet: they are kept")
+        folder = Path(m.doc["sources"]["rf_folder"])
+        names, freed = [], 0
+        for p in rf_files(folder):
+            size = p.stat().st_size
+            p.unlink()
+            names.append(p.name)
+            freed += size
+        with ws.store.transaction(by=actor, reason=f"deleted {len(names)} decoded RF capture(s)") as m:
+            sources = dict(m.doc.get("sources") or {})
+            sources["rf"] = {**(sources.get("rf") or {}), "deleted": names, "deleted_by": actor,
+                             "deleted_bytes": freed}
+            m.set_sources(sources)
+        LOG_SETTINGS.info("rf-deleted episode=%s files=%d bytes=%d by=%s", ws.episode, len(names), freed, actor)
+        return names, freed
 
     def letterbox_crop(self, episode: str | EpisodeId) -> bool:
         return self.workspace(episode).store.load().get("mode.letterbox_crop") is True

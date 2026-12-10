@@ -104,6 +104,10 @@ class StageContext:
             from fstk.tools.vapoursynth import VapourSynth
 
             return VapourSynth.from_profile(self.profile, log_dir=self.log_dir)
+        if name == "lddecode":
+            from fstk.tools.lddecode import LdDecode
+
+            return LdDecode.from_profile(self.profile, log_dir=self.log_dir)
         raise WorkflowError(f"unknown tool adapter {name!r}")
 
     def report(self, fraction: float | None = None, message: str = "", *, start: float | None = None) -> None:
