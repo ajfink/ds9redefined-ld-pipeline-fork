@@ -91,6 +91,7 @@ def inspect_local_source(path_value: str | Path) -> dict[str, Any]:
     candidates: list[dict[str, Any]] = []
     labels: set[str] = set()
     codes: set[str] = set()
+    file_codes: set[str] = set()
     series_codes: set[str] = set()
     for tbc in tbc_paths:
         if tbc.is_symlink():
@@ -108,6 +109,7 @@ def inspect_local_source(path_value: str | Path) -> dict[str, Any]:
             raise LocalSourceError(f"capture labels are not unique: {label}")
         labels.add(label.casefold())
         codes.update(code.upper() for code in EPISODE_RE.findall(tbc.name))
+        file_codes.update(code.upper() for code in EPISODE_RE.findall(tbc.name))
         series_codes.update(match.upper() for match in SERIES_PREFIX_RE.findall(tbc.name))
         efm_candidates = [p for p in (source_dir / f"{stem}.efm", source_dir / f"{stem}.efm.7z")
                           if p.is_file()]
@@ -166,6 +168,7 @@ def inspect_local_source(path_value: str | Path) -> dict[str, Any]:
         "series_inferred": series_inferred,
         "identified": bool(series and episode),
         "episode_codes": sorted(codes),
+        "file_episode_codes": sorted(file_codes),
         "archive_id_hint": next(iter(archive_ids), ""),
         "download_manifest_present": csv_path.is_file(),
         "optional_manifest_warning": optional_manifest_warning,

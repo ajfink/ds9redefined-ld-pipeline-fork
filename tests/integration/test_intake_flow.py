@@ -110,4 +110,4 @@ def test_inventory_refuses_folder_for_another_episode(profile, tmp_path):
     state = Engine(profile, intake_plan("VOY:S01E01", download=False, job="wrong", include_stack_reference=False),
                    actor="op").run()
     st = state["steps"]["inventory"]
-    assert st["status"] == "blocked" and "VOY:S01E02" in st["issues"][0]
+    assert st["status"] == "blocked" and "the capture files are named S01E02, not S01E01" in st["issues"][0]

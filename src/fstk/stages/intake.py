@@ -43,6 +43,38 @@ def _folder_present(ctx, manifest):
     return folder.is_dir(), str(folder) if folder.is_dir() else f"capture folder missing: {folder}"
 
 
+def archive_mixups(ctx, identifier: str, sel):
+    """The live selection, checked for Archive mix-ups before a byte is fetched (catalog/integrity.py): an item whose
+    capture files name another episode is refused; captures the catalog shows to be another episode's (byte-identical
+    files) are left out, each with its reason in the report."""
+    from dataclasses import replace
+
+    from fstk.catalog.index import load
+    from fstk.catalog.integrity import foreign_codes, problems
+
+    code = ctx.episode.code
+    names = [f.name for f in sel.files]
+    other = foreign_codes(names, code)
+    if other:
+        raise GateError(f"the Archive item {identifier} holds {', '.join(other)}'s captures, not {code}'s: every "
+                        f"capture file is named {', '.join(other)}. Nothing was downloaded.")
+    try:
+        trouble = problems(load()).get(identifier)
+    except Exception as exc:                                 # the catalog is navigation; say it, never guess
+        ctx.report(None, f"note: Archive mix-up check skipped: the catalog could not be read ({exc})")
+        return sel
+    if trouble is None or not trouble.excluded:
+        return sel
+    from fstk.catalog.integrity import capture_label
+
+    kept = tuple(f for f in sel.files if capture_label(f.name) not in trouble.excluded)
+    for label, why in sorted(trouble.excluded.items()):
+        ctx.report(None, f"capture {label} left out: {why}")
+    if not any(f.name.casefold().endswith(".tbc") for f in kept):
+        raise GateError(f"every capture of {identifier} is another episode's; nothing to download")
+    return replace(sel, files=kept)
+
+
 @register
 class ArchiveDownload(Stage):
     id = "archive-download"
@@ -57,7 +89,7 @@ class ArchiveDownload(Stage):
         m = ctx.manifest
         ident = m.doc["sources"]["archive_item"]
         client = ctx.tool("archive")
-        sel = client.selection(ident)
+        sel = archive_mixups(ctx, ident, client.selection(ident))
         dest = downloads_folder(ctx, m)
         missing = 0
         for f in sel.files:
@@ -134,6 +166,10 @@ def folder_disagrees(scan: dict, episode) -> str | None:
         return f"capture folder names the series {series}, but this project is {episode}"
     if episode.is_film:
         return None
+    file_codes = scan.get("file_episode_codes") or []
+    if file_codes and episode.code not in file_codes:
+        return (f"the capture files are named {', '.join(file_codes)}, not {episode.code}: this folder holds another "
+                "episode's captures")
     codes = scan.get("episode_codes") or ([code] if code else [])
     if codes and episode.code not in codes:
         said = ", ".join(f"{series}:{c}" if series else c for c in codes)

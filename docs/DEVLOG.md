@@ -3374,3 +3374,33 @@ case now states the ADR 0015 change.
 Next (phase 1): A4 programme start as a choice (a non-Trek disc stops at video-trim today: the fade-up rule is DS9's),
 A2 single capture, A3 analogue sound + track choice, capture labels from any file names (`ALIENS_A.tbc` is refused
 by CAPTURE_RE today).
+
+## CP173 - Archive mix-ups are caught before the download: S03E04 is S02E04; S02E23/S02E24 carry others' captures (Flex, 2026-12-09)
+
+Flex CP172 bundle: DS9 S03E04's intake downloaded 657 GB, then the capture inventory blocked it ("capture folder names
+several episodes (S02E04, S03E04)"). Not a CP172 regression (the old check refused the same folder, as "multiple
+codes"): the Archive item `DS9-S03E04-LaserDisc-Copies` holds S02E04's eight captures, byte for byte (every MD5 the
+Archive publishes equals `DS9-S02E04-LaserDisc-Copies`'), named `DS9-S02E04-Invasive Procedures-*`. Nothing of
+"Equilibrium" is in it. Comparing every item's MD5s found two more mix-ups:
+
+- `DS9-S02E23` P2-P4 are S02E03's P1-P3 (renamed "Crossover"). Their length (83,230-83,247 frames) is S02E03's
+  (own captures 83,222), not S02E23's (83,062-83,070): they are The Siege's.
+- `DS9-S02E24` P2-P4 are S02E04's P1-P3; both episodes run ~83,275 frames, so length cannot say whose.
+
+S02E23 on the Flex is clean: its inventory holds only L1-L3, M1, P1 (shared snapshot), none of the copies.
+
+`catalog/integrity.py`: (1) an item whose capture files all name another episode is not that episode (not
+startable in the picker; the download refuses it before a byte); (2) a capture byte-identical to another episode
+item's goes to the episode whose own captures it matches in length (within 40 frames of their median while the other
+is 100+ away), else it is left out of both, each with its reason. Applied in `CatalogIndex` (labels, files, bytes,
+warnings, selectability) and in `archive-download`'s plan (`archive_mixups`, on the live Archive selection). The
+capture inventory now says "the capture files are named S02E04, not S03E04: this folder holds another episode's
+captures" (`file_episode_codes` from the TBC names). Result: S03E04 not startable; S02E03 keeps all 8; S02E23 5;
+S02E04 and S02E24 5 each (P1-P3 / P2-P4 left out).
+
+Also in the bundle, no change: S02E23's stretch preview had 5 of ~30 stretches fail their first try with ffmpeg
+"Header too large" reading vspipe's y4m pipe (under three downloads at once); each retry worked and the step passed.
+The exit-1s are `orc-cli --version` (known).
+
+Tests: tests/unit/test_catalog_integrity.py (8); test_catalog_index counts S03E04 as not startable;
+test_intake_flow's wrong-folder case reads the new message.

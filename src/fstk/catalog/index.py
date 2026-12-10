@@ -159,6 +159,9 @@ class CatalogIndex:
         self.catalog = catalog
         self.entries: list[CatalogEntry] = []
         items = [item for section in catalog.get("children", []) for item in section.get("items", [])]
+        from fstk.catalog.integrity import capture_label, problems
+
+        self.problems = problems(catalog)
         for item in items:
             series = item.get("series")
             if series not in PICKER_SERIES:
@@ -171,10 +174,22 @@ class CatalogIndex:
                 inv = item.get("download_inventory") or {}
                 selected = tuple({"name": r["name"], "size": int(r.get("size") or 0), "md5": r.get("md5")}
                                  for r in item.get("files", []) if r.get("selected_by_download_archive"))
+                labels = tuple(item.get("capture_labels") or ())
+                title, efm, size = _title_from_files(item, series), inv.get("raw_efm_count"), inv.get("selected_bytes")
+                trouble = self.problems.get(item["identifier"])
+                if trouble is not None:                     # an Archive mix-up (catalog/integrity.py)
+                    warnings = [*warnings, *trouble.warnings()]
+                    if trouble.foreign:
+                        selectable, reason, title = False, trouble.reason(series), ""
+                    if trouble.excluded:
+                        out = set(trouble.excluded)
+                        selected = tuple(f for f in selected if capture_label(f["name"]) not in out)
+                        labels = tuple(lbl for lbl in labels if lbl.upper() not in out)
+                        size = sum(f["size"] for f in selected)
+                        efm = sum(1 for f in selected if f["name"].casefold().endswith(".efm"))
                 self.entries.append(CatalogEntry(
-                    series, season, episode, _title_from_files(item, series), item["identifier"],
-                    item.get("url", ""), "episode-copy", tuple(item.get("capture_labels") or ()),
-                    inv.get("raw_efm_count"), inv.get("selected_bytes"), selected, tuple(warnings),
+                    series, season, episode, title, item["identifier"],
+                    item.get("url", ""), "episode-copy", labels, efm, size, selected, tuple(warnings),
                     selectable, reason))
             elif item.get("category") == "multi-episode-extra":
                 for group in item.get("episode_groups", []):
