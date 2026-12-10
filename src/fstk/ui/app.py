@@ -586,6 +586,9 @@ class MainWindow(QMainWindow):
         self.start_action = A("Programme start…", self.open_programme_start,
                               "Where this disc's programme starts: one thumbnail per second of the first two minutes, "
                               "or Include everything (discs that are not Star Trek and have no DVD).")
+        self.end_action = A("Side end…", self.open_programme_end,
+                            "A film on several sides: where this side ends before the next one, from one thumbnail "
+                            "per second of its last two minutes, or cut only black at the side change.")
         self.sound_action = A("Sound…", self.choose_sound,
                               "This disc has digital and analogue sound: deliver one of them, or both as separate "
                               "tracks.")
@@ -655,7 +658,7 @@ class MainWindow(QMainWindow):
         m.addSeparator()
         m.addAction(quit_action)
         m = bar.addMenu("&Episode")
-        for a in (self.pick_button, self.add_folder_action, None, self.dvd_button, self.start_action, self.sound_action, self.picture_action, self.efm_button,
+        for a in (self.pick_button, self.add_folder_action, None, self.dvd_button, self.start_action, self.end_action, self.sound_action, self.picture_action, self.efm_button,
                   self.delivery_button, None, self.release_action, self.join_action, self.leftovers_action,
                   self.handoff_button, self.bring_media_action, self.remove_button):
             m.addSeparator() if a is None else m.addAction(a)
@@ -901,7 +904,7 @@ class MainWindow(QMainWindow):
         if item is not None:
             self.episodes.setCurrentItem(item)
         menu = QMenu(self)
-        for a in (self.pick_button, None, self.dvd_button, self.start_action, self.sound_action, self.picture_action, self.efm_button, self.delivery_button,
+        for a in (self.pick_button, None, self.dvd_button, self.start_action, self.end_action, self.sound_action, self.picture_action, self.efm_button, self.delivery_button,
                   None,
                   self.release_action, self.join_action, self.leftovers_action, self.handoff_button,
                   self.remove_button):
@@ -952,13 +955,21 @@ class MainWindow(QMainWindow):
         self._needs_you(episode)
         self.release_action.setEnabled(not frozen)
         self._update_delete_button(episode, frozen=bool(frozen))
-        self.join_action.setVisible(self.services.is_second_part(episode))
+        join_label = self.services.join_label(episode)
+        self.join_action.setVisible(bool(join_label))
         self.join_action.setEnabled(not frozen)
+        if join_label:
+            self.join_action.setText(join_label)
         chooses = False
         with contextlib.suppress(FstkError, OSError, ValueError):
             chooses = self.services.programme_start_needed(episode)
         self.start_action.setVisible(chooses)
         self.start_action.setEnabled(chooses and not frozen)
+        ends = False
+        with contextlib.suppress(FstkError, OSError, ValueError):
+            ends = self.services.programme_end_needed(episode)
+        self.end_action.setVisible(ends)
+        self.end_action.setEnabled(ends and not frozen)
         both = False
         with contextlib.suppress(FstkError, OSError, ValueError):
             view = self.services.sound_choice_view(episode)
@@ -1402,6 +1413,17 @@ class MainWindow(QMainWindow):
                            "include everything.", "info")
                 actions = [("Choose the start…", self.open_programme_start),
                            ("Include everything", lambda e=episode: self.include_everything(e))]
+                with contextlib.suppress(FstkError, OSError, ValueError):
+                    if self.services.programme_start_view(episode).get("later_side"):
+                        msg = ("Choose where this side starts after the previous one: one picture per second of its "
+                               "first two minutes, or cut only black at the side change.")
+                        actions.insert(1, ("Cut black at the side change",
+                                           lambda e=episode: self.side_change_start(e)))
+            elif worst.id == "programme-end" and worst.status == "blocked":
+                msg, tn = ("Choose where this side ends before the next one: one picture per second of its last two "
+                           "minutes, or cut only black at the side change.", "info")
+                actions = [("Choose the end…", self.open_programme_end),
+                           ("Cut black at the side change", lambda e=episode: self.side_change_end(e))]
             elif worst.id == "sound" and worst.status == "blocked" and "choose the sound" in (worst.detail or ""):
                 msg, tn = ("This disc has digital and analogue sound: deliver one, or both as separate tracks.",
                            "info")
@@ -1553,6 +1575,39 @@ class MainWindow(QMainWindow):
         dlg.plan_ready.connect(lambda path: self.run_from_window(path, "Programme start chosen", dlg))
         dlg.open()
         return dlg
+
+    def open_programme_end(self):
+        """Episode › Side end…: the side's last-two-minutes thumbnails (ADR 0017)."""
+        from fstk.ui.programme_start_view import ProgrammeEndDialog
+
+        if not self.episode:
+            return None
+        dlg = ProgrammeEndDialog(self.services, self.episode, parent=self)
+        dlg.plan_ready.connect(lambda path: self.run_from_window(path, "Side end chosen", dlg))
+        dlg.open()
+        return dlg
+
+    def side_change_end(self, episode: str | None = None) -> None:
+        episode = episode or self.episode
+        if not episode:
+            return
+        try:
+            path = self.services.write_programme_end_plan(episode, "auto")
+        except FstkError as exc:
+            QMessageBox.warning(self, "Side end not recorded", str(exc))
+            return
+        self.run_from_window(str(path), "Cutting only black at the side change")
+
+    def side_change_start(self, episode: str | None = None) -> None:
+        episode = episode or self.episode
+        if not episode:
+            return
+        try:
+            path = self.services.write_programme_start_plan(episode, "auto")
+        except FstkError as exc:
+            QMessageBox.warning(self, "Programme start not recorded", str(exc))
+            return
+        self.run_from_window(str(path), "Starting at the side's first picture")
 
     def include_everything(self, episode: str | None = None) -> None:
         """The banner's "Include everything": keep the disc from its first frame, no review."""
@@ -2052,7 +2107,8 @@ class MainWindow(QMainWindow):
         return True
 
     def join_parts(self) -> None:
-        """Episode › Join the two parts: a one-step run (``pair-join``) through the queue."""
+        """Episode › Join the two parts / Join the sides: a one-step run (``pair-join``/``side-join``) through the
+        queue."""
         episode = self.episode
         LOG.info("action join-parts episode=%s", episode)
         if not episode:
@@ -2060,7 +2116,7 @@ class MainWindow(QMainWindow):
         try:
             path = self.services.write_join_plan(episode)
         except (FstkError, OSError) as exc:
-            QMessageBox.information(self, "Join the two parts", str(exc))
+            QMessageBox.information(self, self.join_action.text(), str(exc))
             return
         self.start_plan(str(path))
 

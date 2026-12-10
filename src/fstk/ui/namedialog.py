@@ -44,6 +44,18 @@ def guess_from_folder(folder: str | Path) -> tuple[str, int | None]:
     return " ".join(title.strip(" -([").split()), year
 
 
+SIDE_RE = re.compile(r"\bside\s*([1-9]|[A-L])\b", re.IGNORECASE)
+
+
+def guess_side(folder: str | Path) -> int | None:
+    """"Aliens side 2" or "side B" → 2: only a starting guess for the side fields."""
+    m = SIDE_RE.search(Path(str(folder)).name.replace("_", " "))
+    if not m:
+        return None
+    v = m.group(1).upper()
+    return int(v) if v.isdigit() else ord(v) - ord("A") + 1
+
+
 class NameDialog(QDialog):
     """``name`` holds the ``ProjectName`` after Accept."""
 
@@ -78,8 +90,23 @@ class NameDialog(QDialog):
         self.film_year.setRange(NO_YEAR, 2100)
         self.film_year.setSpecialValueText("unknown")
         self.film_year.setValue(year or NO_YEAR)
+        self.film_sides = QSpinBox()
+        self.film_sides.setRange(1, 12)
+        self.film_sides.setToolTip("How many LaserDisc sides the film fills. Each side is its own project; the last "
+                                   "side's delivery joins them into one file (ADR 0017).")
+        self.film_side = QSpinBox()
+        self.film_side.setRange(1, 1)
+        self.film_side.setToolTip("Which side these captures are")
+        side_guess = guess_side(folder)
         ff.addRow("Title", self.film_title)
         ff.addRow("Year", self.film_year)
+        ff.addRow("Sides", self.film_sides)
+        ff.addRow("This is side", self.film_side)
+        if side_guess and side_guess > 1:          # "side B": a film on several sides; "side A" says nothing yet
+            self.film_sides.setValue(side_guess)
+            self.film_side.setRange(1, self.film_sides.value())
+            self.film_side.setValue(side_guess)
+        self.film_side.setEnabled(self.film_sides.value() > 1)
         self.pages.addWidget(film)
 
         ser = QWidget()
@@ -119,11 +146,17 @@ class NameDialog(QDialog):
         self.series_code.textEdited.connect(self._code_typed)
         for w in (self.film_title, self.ep_title):
             w.textChanged.connect(self._update)
-        for w in (self.film_year, self.season, self.number):
+        for w in (self.film_year, self.season, self.number, self.film_side):
             w.valueChanged.connect(self._update)
+        self.film_sides.valueChanged.connect(self._sides_changed)
         self._name_changed(self.series_name.currentText())
 
     # ------------------------------------------------------------------ fields
+    def _sides_changed(self, n: int) -> None:
+        self.film_side.setRange(1, max(1, n))
+        self.film_side.setEnabled(n > 1)
+        self._update()
+
     def _name_changed(self, text: str) -> None:
         if not self._code_edited:
             known = {v.casefold(): k for k, v in self.series_known.items()}
@@ -149,7 +182,9 @@ class NameDialog(QDialog):
         """The name as the fields stand; raises FstkError saying what is missing or wrong."""
         if self.film_btn.isChecked():
             year = self.film_year.value() or None
-            return ProjectName.film(self.film_title.text(), year)
+            sides = self.film_sides.value()
+            return ProjectName.film(self.film_title.text(), year, side=self.film_side.value() if sides > 1 else 0,
+                                    sides=sides if sides > 1 else 0)
         name = self.series_name.currentText().strip()
         code = self.series_code.text().strip().upper()
         if not name:

@@ -46,7 +46,9 @@ def final_stem(episode, title: str | None, identity: dict | None = None) -> str:
     if episode.is_film:
         name = _safe(title or ident.get("title")) or episode.code
         year = ident.get("year")
-        return " - ".join((f"{name} ({int(year)})" if year else name, "LD"))
+        # one side of a film on several sides (ADR 0017): "<Title> (<Year>) - Side 2 - LD"
+        side = f"Side {int(ident['side'])}" if int(ident.get("sides") or 0) > 1 and ident.get("side") else ""
+        return " - ".join(p for p in (f"{name} ({int(year)})" if year else name, side, "LD") if p)
     return " - ".join(p for p in (series_display_name(episode, ident), episode.code, _safe(title), "LD") if p)
 
 

@@ -47,7 +47,7 @@ def second_frame(second: int, master: Fraction = Fraction(FPS_NUM, FPS_DEN)) -> 
 
 
 def choice_frame(start, master: Fraction = Fraction(FPS_NUM, FPS_DEN)) -> int:
-    return 0 if start == "all" else second_frame(int(start), master)
+    return 0 if start in ("all", "auto") else second_frame(int(start), master)
 
 
 def _master(d: dict) -> Fraction:
@@ -57,10 +57,13 @@ def _master(d: dict) -> Fraction:
 def parse_start(value) -> str | int:
     if value in ("all", "everything"):
         return "all"
+    if value in ("auto", "black"):
+        # a later side of a film on several sides (ADR 0017): join at its first picture, black or blank cut away
+        return "auto"
     try:
         s = int(value)
     except (TypeError, ValueError):
-        raise GateError(f"start must be 'all' or a whole second 0–{THUMBS - 1}, got {value!r}") from None
+        raise GateError(f"start must be 'all', 'auto' or a whole second 0–{THUMBS - 1}, got {value!r}") from None
     if not 0 <= s < THUMBS or str(value).strip() not in (str(s), f"{s}.0"):
         raise GateError(f"start must be 'all' or a whole second 0–{THUMBS - 1}, got {value!r}")
     return s
@@ -71,6 +74,8 @@ def describe(choice: dict) -> str:
         return "not chosen"
     if choice.get("start") == "all":
         return "everything from the first frame"
+    if choice.get("start") == "auto":
+        return "the first picture (black or blank at the side change cut away)"
     return f"{int(choice['start'])} s (master frame {int(choice['master_frame'])})"
 
 
@@ -128,7 +133,7 @@ class ProgrammeStart(Stage):
             raise GateError(f"the master has {d['frames']} frames; second {start} (frame {frame}) is past its end")
         now = utc_now_iso()
         choice = {"schema": "fstk-programme-start-v1", "start": start, "master_frame": frame,
-                  "seconds": 0.0 if start == "all" else float(start), "by": ctx.actor,
+                  "seconds": 0.0 if start in ("all", "auto") else float(start), "by": ctx.actor,
                   "chosen_utc": d.get("chosen_utc") or now, "utc": now}
         atomic_write_json(d["choice_file"], choice)
         out = StepOutput(report=Path(d["choice_file"]))

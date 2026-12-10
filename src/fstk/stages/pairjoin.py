@@ -109,14 +109,14 @@ def stream_signature(streams: list[dict]) -> list[dict]:
     return out
 
 
-def signature_mismatches(a: list[dict], b: list[dict]) -> list[str]:
+def signature_mismatches(a: list[dict], b: list[dict], names: tuple[str, str] = ("Part I", "Part II")) -> list[str]:
     if len(a) != len(b):
-        return [f"Part I has {len(a)} streams, Part II {len(b)}"]
+        return [f"{names[0]} has {len(a)} streams, {names[1]} {len(b)}"]
     issues = []
     for n, (x, y) in enumerate(zip(a, b, strict=True)):
         for key in x:
             if x[key] != y[key]:
-                issues.append(f"stream {n} ({x['type']}) {key}: Part I {x[key]!r}, Part II {y[key]!r}")
+                issues.append(f"stream {n} ({x['type']}) {key}: {names[0]} {x[key]!r}, {names[1]} {y[key]!r}")
     return issues
 
 
@@ -216,40 +216,30 @@ def count_srt_cues(ff, path: Path) -> int | None:
         return None
 
 
-@register
-class PairJoin(Stage):
-    id = "pair-join"
-    title = "Join the two parts"
-    description = ("Put the approved Part I and Part II of a two-part story end to end in one file (stream copy, a "
-                   "chapter per part), and check it.")
-    writes_artifacts = ("pair_joined",)
+class _Join(Stage):
+    """Approved deliveries of linked projects put end to end by stream copy, a chapter at the start of each (shared by
+    ``pair-join`` and ``side-join``). Subclasses say which projects, in order, and what the file and chapters are
+    called (``_members``)."""
     deliverable = True
     resource = "prep"
+    report_schema = ""
+    artifact = ""
 
-    def _parts(self, ctx) -> tuple[EpisodeId, EpisodeId, str, object]:
-        from fstk.workflow.engine import EpisodeWorkspace
-        from fstk.workspace.episodes import pair_of
-
-        m = ctx.manifest
-        link = pair_of(m)
-        if not link or int(link.get("part", 0)) != 2:
-            raise GateError("only Part II of a linked two-part story is joined")
-        first, second = (EpisodeId.parse(p) for p in link["parts"])
-        try:
-            m1 = EpisodeWorkspace(ctx.profile, first).store.load()
-        except FstkError as exc:
-            raise GateError(f"Part I ({first}) cannot be read here: {exc}") from None
-        return first, second, str(link.get("title") or m.title or ""), m1
+    def _members(self, ctx) -> dict:
+        """``{"parts": [(EpisodeId, Manifest)], "names": [chapter titles], "stem": file stem, "report": report name,
+        "title": programme title}``; the current project is one of them."""
+        raise NotImplementedError
 
     def plan(self, ctx, params):
-        m = ctx.manifest
-        first, second, title, m1 = self._parts(ctx)
         from .qc import _deliverable_key
+
+        info = self._members(ctx)
+        parts, names = info["parts"], info["names"]
 
         def approved_file(man, ep) -> tuple[Path, int]:
             if not man.is_set("qc.video_md5"):
                 raise GateError(f"{ep}'s delivery is not approved yet (the A/V check after its QC); the parts are "
-                                "joined once both are approved")
+                                "joined once all are approved")
             spec = man.artifact(_deliverable_key(man))
             if not spec:
                 raise GateError(f"{ep} has no delivered file recorded")
@@ -263,8 +253,7 @@ class PairJoin(Stage):
                                 "approved file?")
             return path, size
 
-        p1, s1 = approved_file(m1, first)
-        p2, s2 = approved_file(m, second)
+        files = [approved_file(man, ep) for ep, man in parts]
 
         def layout_of(man, ep) -> list[dict]:
             lay = man.get("deliverable.audio_layout")
@@ -273,64 +262,71 @@ class PairJoin(Stage):
             return [{k: t.get(k) for k in ("role", "codec", "codec_name", "channels", "bitrate_kbps", "title",
                                            "default")} for t in lay]
 
-        layout = layout_of(m1, first)
-        if layout != layout_of(m, second):
-            raise GateError("the two parts were delivered with different audio tracks (Settings → Output); make "
-                            "them alike before joining")
+        layout = layout_of(parts[0][1], parts[0][0])
+        for ep, man in parts[1:]:
+            if layout_of(man, ep) != layout:
+                raise GateError(f"the {'two parts' if len(parts) == 2 else 'parts'} were delivered with different "
+                                "audio tracks (Settings → Output); make them alike before joining")
         audio = join_audio_plan(layout)
-        stem = joined_stem(first, second, title)
+        stem = info["stem"]
         out_dir = ctx.root("out")
         out, version = out_dir / f"{stem}.mkv", 1
         while out.exists():                       # a stopped or refused join's .tmp.mkv is its own: the run replaces it
             version += 1
             out = out_dir / f"{stem}-r{version}.mkv"
-        report = ctx.root("reports") / ("pair-join.json" if version == 1 else f"pair-join-r{version}.json")
+        base = info["report"]
+        report = ctx.root("reports") / (f"{base}.json" if version == 1 else f"{base}-r{version}.json")
         from .base import SpaceNeed
 
-        return StepPlan(self.id, params, inputs=[p1, p2], outputs=[out, report],
-                        space=SpaceNeed("out", (s1 + s2) / 2**30, "the two approved parts, stream copied"),
-                        summary=f"{p1.name} + {p2.name} → {out.name}",
-                        data={"first": str(p1), "second": str(p2), "out": str(out), "report": str(report),
-                              "tmp": str(out.with_name(out.stem + ".tmp.mkv")), "title": title,
-                              "frames": [int(m1.require("video.frames")), int(m.require("video.frames"))],
-                              "durations": [float(m1.require("video.duration_s")),
-                                            float(m.require("video.duration_s"))],
-                              "parts": [str(first), str(second)], "audio": audio})
+        what = "the two approved parts" if len(parts) == 2 else f"the {len(parts)} approved parts"
+        return StepPlan(self.id, params, inputs=[p for p, _ in files], outputs=[out, report],
+                        space=SpaceNeed("out", sum(s for _, s in files) / 2**30, f"{what}, stream copied"),
+                        summary=" + ".join(p.name for p, _ in files) + f" → {out.name}",
+                        data={"files": [str(p) for p, _ in files], "out": str(out), "report": str(report),
+                              "tmp": str(out.with_name(out.stem + ".tmp.mkv")), "title": info["title"],
+                              "frames": [int(man.require("video.frames")) for _, man in parts],
+                              "durations": [float(man.require("video.duration_s")) for _, man in parts],
+                              "parts": [str(ep) for ep, _ in parts], "names": names, "audio": audio,
+                              "work": info["report"]})
 
     def run(self, ctx, plan):
         d = plan.data
         ff = ctx.tool("ffmpeg")
-        p1, p2, out, tmp = Path(d["first"]), Path(d["second"]), Path(d["out"]), Path(d["tmp"])
-        ctx.report(0.02, "comparing the two parts' streams")
-        probes = [ff._probe_json(["-show_streams", "-show_format"], p, what="streams") for p in (p1, p2)]
+        files, names = [Path(p) for p in d["files"]], list(d["names"])
+        out, tmp = Path(d["out"]), Path(d["tmp"])
+        ctx.report(0.02, "comparing the parts' streams" if len(files) > 2 else "comparing the two parts' streams")
+        probes = [ff._probe_json(["-show_streams", "-show_format"], p, what="streams") for p in files]
         sig = [stream_signature(pr.get("streams") or []) for pr in probes]
-        issues = signature_mismatches(*sig)
+        issues = [i for n in range(1, len(files)) for i in signature_mismatches(sig[0], sig[n], (names[0], names[n]))]
         if not issues:
             heads = [hexdump_bytes(((ff._probe_json(["-select_streams", "v:0", "-show_streams", "-show_data"], p,
                                                     what="video header").get("streams") or [{}])[0])
-                                   .get("extradata") or "") for p in (p1, p2)]
-            issues = parameter_set_differences(*heads)
-            if issues == ["the video's SPS differs"]:
-                same, note = self._only_aspect_differs(ctx, ff, (p1, p2), probes)
-                if same:
-                    issues = []
-                    d["aspect_note"] = note
-                    ctx.report(None, note)
-                elif note:
-                    issues = [f"the video's SPS differs: {note}"]
+                                   .get("extradata") or "") for p in files]
+            for n in range(1, len(files)):
+                found = parameter_set_differences(heads[0], heads[n])
+                if found == ["the video's SPS differs"]:
+                    same, note = self._only_aspect_differs(ctx, ff, (files[0], files[n]), (probes[0], probes[n]),
+                                                           (names[0], names[n]))
+                    if same:
+                        found = []
+                        d["aspect_note"] = "; ".join(filter(None, [d.get("aspect_note"), note]))
+                        ctx.report(None, note)
+                    elif note:
+                        found = [f"the video's SPS differs: {note}"]
+                issues += found if len(files) == 2 else [f"{names[n]}: {i}" for i in found]
         if issues:
-            raise GateError("the two parts cannot be joined without re-encoding: " + "; ".join(issues[:6]))
-        work = ctx.root("reports") / "pair-join"
+            what = "the two parts" if len(files) == 2 else "the parts"
+            raise GateError(f"{what} cannot be joined without re-encoding: " + "; ".join(issues[:6]))
+        work = ctx.root("reports") / d.get("work", "pair-join")
         work.mkdir(parents=True, exist_ok=True)
         listing, meta = work / "parts.ffconcat", work / "chapters.txt"
         num, den = (int(x) for x in str(sig[0][0].get("r_frame_rate") or "0/1").split("/"))
         if sig[0][0].get("type") != "video" or not num:
-            raise ArtifactError(f"{p1.name}: the first stream is not video with a frame rate")
-        part1_len = d["frames"][0] * den / num                 # exactly as long as its pictures
-        atomic_write_bytes(listing, concat_list([p1, p2], [part1_len]).encode("utf-8"))
+            raise ArtifactError(f"{files[0].name}: the first stream is not video with a frame rate")
+        lengths = [f * den / num for f in d["frames"]]        # each exactly as long as its pictures
+        atomic_write_bytes(listing, concat_list(files, lengths[:-1]).encode("utf-8"))
         durs = [float((pr.get("format") or {}).get("duration") or 0) for pr in probes]
-        lengths = [f * den / num for f in d["frames"]]       # chapters at the pictures, not a primed track's start
-        atomic_write_bytes(meta, chapters_metadata(d["title"], [("Part I", lengths[0]), ("Part II", lengths[1])])
+        atomic_write_bytes(meta, chapters_metadata(d["title"], list(zip(names, lengths, strict=True)))
                            .encode("utf-8"))
         tmp.parent.mkdir(parents=True, exist_ok=True)
         tmp.unlink(missing_ok=True)
@@ -342,28 +338,29 @@ class PairJoin(Stage):
         res = ff.run(["-y", "-loglevel", "warning", "-copyts", "-f", "concat", "-safe", "0", "-i", str(listing),
                       "-i", str(meta), *join_stream_args(probes[0].get("streams") or [], d["audio"]),
                       "-map_metadata", "1", "-map_chapters", "1", "-max_interleave_delta", "0", str(tmp)],
-                     name="pair-join", cancel=ctx.cancel)
+                     name=self.id, cancel=ctx.cancel)
         if not tmp.is_file() or tmp.stat().st_size == 0:
             raise ArtifactError(f"the join produced no file ({res.describe()})")
         ctx.check_cancel()
         ctx.report(0.15, "checking the joined file")
         checks = self._check(ctx, ff, d, tmp, probes, durs)
         problems = [c["detail"] for c in checks if not c["ok"]]
-        atomic_write_json(d["report"], {"schema": "fstk-pair-join-v1", "created_utc": utc_now_iso(),
+        atomic_write_json(d["report"], {"schema": self.report_schema, "created_utc": utc_now_iso(),
                                         "episode": str(ctx.episode), "parts": d["parts"],
-                                        "aspect": d.get("aspect_note") or "the same in both parts",
-                                        "inputs": [str(p1), str(p2)], "output": str(out), "checks": checks,
+                                        "aspect": d.get("aspect_note") or (
+                                            "the same in both parts" if len(files) == 2 else "the same in every part"),
+                                        "inputs": [str(p) for p in files], "output": str(out), "checks": checks,
                                         "status": "PASS" if not problems else "FAIL"})
         if not problems:
             os.replace(tmp, out)
         result = StepOutput(report=Path(d["report"]))
         result.data["issues"] = problems
         if not problems:
-            result.artifacts["pair_joined"] = {"root": "out", "name": out.name}
-            result.notes.append(f"{out.name}: Part I + Part II, {sum(durs) / 60:.1f} min, chapters at each part")
+            result.artifacts[self.artifact] = {"root": "out", "name": out.name}
+            result.notes.append(f"{out.name}: {' + '.join(names)}, {sum(durs) / 60:.1f} min, chapters at each part")
         return result
 
-    def _only_aspect_differs(self, ctx, ff, parts, probes) -> tuple[bool, str]:
+    def _only_aspect_differs(self, ctx, ff, parts, probes, names=("Part I", "Part II")) -> tuple[bool, str]:
         """Whether two HEVC headers differ only in the pixel aspect ratio of the SPS's VUI.
 
         One second of each part is copied with the same ratio written into its SPS (``hevc_metadata``, no decode);
@@ -380,7 +377,7 @@ class PairJoin(Stage):
             probe_out.unlink(missing_ok=True)
             res = ff.run(["-y", "-loglevel", "error", "-i", str(path), "-map", "0:v:0", "-t", "1", "-c", "copy",
                           "-bsf:v", "hevc_metadata=sample_aspect_ratio=1/1", str(probe_out)],
-                         name=f"pair-join-aspect-{n}", cancel=ctx.cancel)
+                         name=f"{self.id}-aspect-{n}", cancel=ctx.cancel)
             if not probe_out.is_file():
                 return False, f"could not check whether only the aspect ratio differs ({res.describe()})"
             head = hexdump_bytes(((ff._probe_json(["-select_streams", "v:0", "-show_streams", "-show_data"],
@@ -397,17 +394,22 @@ class PairJoin(Stage):
         try:
             ra, rb = (int(x) / int(y) for x, y in (r.split(":") for r in (a, b)))
         except (ValueError, ZeroDivisionError):
-            return True, "the two parts' SPS differ only in the pixel aspect ratio; the joined file uses Part I's"
+            return True, (f"the {names[0]} and {names[1]} SPS differ only in the pixel aspect ratio; the joined file "
+                          f"uses {names[0]}'s" if names != ("Part I", "Part II") else
+                          "the two parts' SPS differ only in the pixel aspect ratio; the joined file uses Part I's")
         gap = abs(ra - rb) / ra
         if gap > SAR_TOLERANCE:
-            return False, (f"the pixel aspect ratio is {a} in Part I and {b} in Part II ({gap:.2%} apart): Part II "
-                           "would look stretched in the joined file")
-        return True, (f"pixel aspect ratio {a} (Part I) and {b} (Part II), {gap:.3%} apart: the joined file shows "
-                      "both with Part I's")
+            return False, (f"the pixel aspect ratio is {a} in {names[0]} and {b} in {names[1]} ({gap:.2%} apart): "
+                           f"{names[1]} would look stretched in the joined file")
+        return True, (f"pixel aspect ratio {a} ({names[0]}) and {b} ({names[1]}), {gap:.3%} apart: the joined file "
+                      f"shows both with {names[0]}'s")
 
     def _check(self, ctx, ff, d, joined: Path, probes, durs) -> list[dict]:
+        names = list(d["names"])
+        files = [Path(p) for p in d["files"]]
         checks = []
         info = ff._probe_json(["-show_streams", "-show_format", "-show_chapters"], joined, what="joined file")
+
         def layout(streams):
             # the formats, and what a player shows: each track's title, language and default flag
             return [{**sig,
@@ -416,38 +418,40 @@ class PairJoin(Stage):
                     for sig, s in zip(stream_signature(streams), streams, strict=True)]
 
         got, want = layout(info.get("streams") or []), layout(probes[0]["streams"])
-        diffs = [f"stream {n} {k}: Part I {w.get(k)!r}, joined {g.get(k)!r}"
+        diffs = [f"stream {n} {k}: {names[0]} {w.get(k)!r}, joined {g.get(k)!r}"
                  for n, (w, g) in enumerate(zip(want, got, strict=False)) for k in w if w.get(k) != g.get(k)]
         if len(got) != len(want):
-            diffs.insert(0, f"{len(got)} streams; Part I has {len(want)}")
+            diffs.insert(0, f"{len(got)} streams; {names[0]} has {len(want)}")
         checks.append({"name": "stream layout", "ok": not diffs,
-                       "detail": "same streams as Part I" if not diffs else "; ".join(diffs[:8])})
+                       "detail": f"same streams as {names[0]}" if not diffs else "; ".join(diffs[:8])})
         frames = ff.count_packets(joined, "v:0", cancel=ctx.cancel)
         want_frames = sum(d["frames"])
+        each = " + ".join(str(f) for f in d["frames"])
         checks.append({"name": "video frames", "ok": frames == want_frames,
-                       "detail": f"{frames} video packets == {d['frames'][0]} + {d['frames'][1]}" if frames == want_frames
-                       else f"{frames} video packets; the parts have {d['frames'][0]} + {d['frames'][1]} = {want_frames}"})
+                       "detail": f"{frames} video packets == {each}" if frames == want_frames
+                       else f"{frames} video packets; the parts have {each} = {want_frames}"})
         total = float((info.get("format") or {}).get("duration") or 0)
         ok = abs(total - sum(durs)) <= DURATION_TOLERANCE_S
         checks.append({"name": "duration", "ok": ok,
-                       "detail": f"{total:.3f} s; the parts {durs[0]:.3f} + {durs[1]:.3f} s"})
+                       "detail": f"{total:.3f} s; the parts " + " + ".join(f"{x:.3f}" for x in durs) + " s"})
         chapters = info.get("chapters") or []
-        part1_len = d["frames"][0] / float(Fraction(str(probes[0]["streams"][0].get("r_frame_rate") or "0/1")))
-        ok = len(chapters) == 2 and abs(float(chapters[1].get("start_time", -1)) - part1_len) < 0.01
+        rate = float(Fraction(str(probes[0]["streams"][0].get("r_frame_rate") or "0/1")))
+        starts = list(itertools.accumulate([f / rate for f in d["frames"][:-1]], initial=0.0))
+        ok = len(chapters) == len(files) and all(abs(float(c.get("start_time", -1)) - s) < 0.01
+                                                  for c, s in zip(chapters, starts, strict=False))
         checks.append({"name": "chapters", "ok": ok,
                        "detail": f"{len(chapters)} chapter(s): " + ", ".join(
                            f"{(c.get('tags') or {}).get('title', '?')} at {float(c.get('start_time', 0)):.3f} s"
                            for c in chapters)})
-        parts_cues = [count_srt_cues(ff, Path(p)) for p in (d["first"], d["second"])]
+        parts_cues = [count_srt_cues(ff, p) for p in files]
         if parts_cues[0] is not None:
             cues = count_srt_cues(ff, joined)
             ok = cues == sum(c or 0 for c in parts_cues)
             checks.append({"name": "subtitles", "ok": ok,
-                           "detail": f"{cues} cues; the parts {parts_cues[0]} + {parts_cues[1]}"})
-        parts = [Path(d["first"]), Path(d["second"])]
-        checks.append(self._timing_check(ff, parts, joined, part1_len))
+                           "detail": f"{cues} cues; the parts " + " + ".join(str(c) for c in parts_cues)})
+        checks.append(self._timing_check(ff, files, joined, starts[1:]))
         if d["audio"] and d["audio"][0]["how"] == "copy":
-            checks.append(self._timing_check(ff, parts, joined, part1_len, stream="a:0", name="sound timing"))
+            checks.append(self._timing_check(ff, files, joined, starts[1:], stream="a:0", name="sound timing"))
         from fstk.tools.progress_lines import LineProgress
 
         ctx.report(0.25, "decoding the joined file")
@@ -456,7 +460,7 @@ class PairJoin(Stage):
                                                    label="decoding"))
         audio = ff.null_decode(joined, map_spec="0:a", cancel=ctx.cancel)
         # ffmpeg 9 complains about the throwaway output's timestamps ("non monotonically increasing dts to muxer")
-        # from Part II on: that is the null muxer, not the decoder; the file's own timing is the timing check above
+        # from the second part on: that is the null muxer, not the decoder; the file's own timing is checked above
         muxer = [e for e in [*dec.errors, *audio.errors] if NULL_MUXER_NOTE in e]
         errors = [e for e in [*dec.errors, *audio.errors] if NULL_MUXER_NOTE not in e]
         ok = dec.returncode == 0 and audio.returncode == 0 and not errors and dec.frames == want_frames
@@ -469,21 +473,25 @@ class PairJoin(Stage):
         return checks
 
     @staticmethod
-    def _timing_check(ff, parts: list[Path], joined: Path, offset_s: float, *, stream: str = "v:0",
+    def _timing_check(ff, parts: list[Path], joined: Path, offset_s, *, stream: str = "v:0",
                       name: str = "picture timing") -> dict:
-        """Every picture of the joined file is shown when it was in its part (Part II's moved by Part I's length),
-        to within a millisecond, with none missing, repeated or reordered."""
+        """Every picture of the joined file is shown when it was in its part (each later part moved by the length of
+        the parts before it), to within a millisecond, with none missing, repeated or reordered. ``offset_s``: where
+        each part after the first starts (one number for two parts)."""
+        offsets = [0.0, *([offset_s] if isinstance(offset_s, (int, float)) else list(offset_s))]
+
         def times(path: Path) -> list[float]:
             data = ff._probe_json(["-select_streams", stream, "-show_entries", "packet=pts_time"], path,
                                   what=f"{name} times")
             return sorted(float(p["pts_time"]) for p in data.get("packets") or []
                           if str(p.get("pts_time", "N/A")) != "N/A")
 
-        a, b, j = times(parts[0]), times(parts[1]), times(joined)
-        want = [*a, *(t + offset_s for t in b)]
+        each = [times(p) for p in parts]
+        j = times(joined)
+        want = [t + off for ts, off in zip(each, offsets, strict=True) for t in ts]
         if len(j) != len(want):
             return {"name": name, "ok": False,
-                    "detail": f"{len(j)} picture times; the parts have {len(a)} + {len(b)}"}
+                    "detail": f"{len(j)} picture times; the parts have " + " + ".join(str(len(x)) for x in each)}
         worst = max((abs(x - y) for x, y in zip(j, want, strict=True)), default=0.0)
         repeats = sum(1 for x, y in itertools.pairwise(j) if y <= x)
         ok = worst <= TIMING_TOLERANCE_S and not repeats
@@ -493,3 +501,34 @@ class PairJoin(Stage):
 
     def verify(self, ctx, plan, output):
         return list(output.data["issues"])
+
+
+@register
+class PairJoin(_Join):
+    id = "pair-join"
+    title = "Join the two parts"
+    description = ("Put the approved Part I and Part II of a two-part story end to end in one file (stream copy, a "
+                   "chapter per part), and check it.")
+    writes_artifacts = ("pair_joined",)
+    report_schema = "fstk-pair-join-v1"
+    artifact = "pair_joined"
+
+    def _parts(self, ctx) -> tuple[EpisodeId, EpisodeId, str, object]:
+        from fstk.workflow.engine import EpisodeWorkspace
+        from fstk.workspace.episodes import pair_of
+
+        m = ctx.manifest
+        link = pair_of(m)
+        if not link or int(link.get("part", 0)) != 2:
+            raise GateError("only Part II of a linked two-part story is joined")
+        first, second = (EpisodeId.parse(p) for p in link["parts"])
+        try:
+            m1 = EpisodeWorkspace(ctx.profile, first).store.load()
+        except FstkError as exc:
+            raise GateError(f"Part I ({first}) cannot be read here: {exc}") from None
+        return first, second, str(link.get("title") or m.title or ""), m1
+
+    def _members(self, ctx) -> dict:
+        first, second, title, m1 = self._parts(ctx)
+        return {"parts": [(first, m1), (second, ctx.manifest)], "names": ["Part I", "Part II"],
+                "stem": joined_stem(first, second, title), "report": "pair-join", "title": title}

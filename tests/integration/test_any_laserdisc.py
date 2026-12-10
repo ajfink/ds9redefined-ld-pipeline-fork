@@ -166,3 +166,24 @@ def test_capture_labels_come_from_any_file_names(tmp_path):
     scan = inspect_local_source(_folder(tmp_path, "aliens", ("ALIENS_A", "ALIENS_B")))
     assert [c["label"] for c in scan["captures"]] == ["C1", "C2"]
     assert [c["tbc_file"] for c in scan["captures"]] == ["ALIENS_A.tbc", "ALIENS_B.tbc"]
+
+
+def test_the_naming_window_names_one_side_of_a_film_on_several_sides():
+    """ADR 0017: a film on several sides is one project per side, "FILM:<CODE>-SIDE-<n>", delivered as
+    "<Title> (<Year>) - Side <n> - LD.mkv"; "side B" in the folder name suggests side 2."""
+    from PySide6.QtWidgets import QApplication
+
+    QApplication.instance() or QApplication([])
+    from fstk.ui.namedialog import NameDialog, guess_side
+
+    assert (guess_side("Aliens side B"), guess_side("aliens_side_3"), guess_side("Aliens")) == (2, 3, None)
+    d = NameDialog("Aliens (1986) side B")
+    assert d.film_sides.value() == 2 and d.film_side.value() == 2
+    assert "FILM:ALIENS-1986-SIDE-2" in d.preview.text() and "Aliens (1986) - Side 2 - LD.mkv" in d.preview.text()
+    d.film_sides.setValue(3)
+    d.film_side.setValue(1)
+    d.accept()
+    ident = d.name.sources_identity()
+    assert str(d.name.episode) == "FILM:ALIENS-1986-SIDE-1"
+    assert ident == {"kind": "film", "title": "Aliens", "year": 1986, "side": 1, "sides": 3,
+                     "programme": "FILM:ALIENS-1986"}

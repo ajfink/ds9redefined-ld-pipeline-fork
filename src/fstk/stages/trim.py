@@ -15,6 +15,7 @@ minutes of the master (prior from 12 v38 episodes). Steps:
 from __future__ import annotations
 
 import csv
+from fractions import Fraction
 from pathlib import Path
 
 import numpy as np
@@ -63,6 +64,16 @@ def _start_chosen(ctx, manifest):
     return ok, "programme start chosen" if ok else "choose where the programme starts first (programme-start)"
 
 
+def _end_chosen(ctx, manifest):
+    """A side that another side follows: where it ends is recorded (programme-end, ADR 0017)."""
+    from fstk.stages.programme_end import CHOICE_FILE, needs_end_choice
+
+    if not needs_end_choice(ctx.episode, manifest):
+        return True, "not a side that another follows"
+    ok = manifest.is_set("video.programme_end") and (ctx.root("reports") / CHOICE_FILE).is_file()
+    return ok, "side end chosen" if ok else "choose where this side ends first (programme-end)"
+
+
 def _picture_chosen(ctx, manifest):
     """Not Star Trek and no DVD: how the picture is delivered is recorded (picture, ADR 0016)."""
     from fstk.stages.picture import CHOICE_FILE, needs_picture_step
@@ -73,13 +84,29 @@ def _picture_chosen(ctx, manifest):
     return ok, "picture recorded" if ok else "choose how the picture is delivered first (picture)"
 
 
-def tail_probe(master_frames: int, tail_cut: int | None) -> int:
+def tail_probe(master_frames: int, tail_cut: int | None, per_master=Fraction(4, 5)) -> int:
     """Output frames to probe at the tail: the usual window, or enough to reach back past an LD-only tail that is
     longer (Part I of a story the DVD has as one feature may end on credits or a "to be continued" the DVD does
     not have; prepared 2026-12-03 for Voyager's Caretaker)."""
     if tail_cut is None or master_frames <= tail_cut:
         return TAIL_PROBE
-    return max(TAIL_PROBE, (master_frames - tail_cut) * 4 // 5 + HEAD_PROBE_MARGIN)
+    return max(TAIL_PROBE, int((master_frames - tail_cut) * Fraction(per_master)) + HEAD_PROBE_MARGIN)
+
+
+def side_change_start(flat: np.ndarray, pad: int) -> int:
+    """The first picture that is neither black nor blank, at or after the capture lead-in (``pad``)."""
+    for f in range(max(0, int(pad)), len(flat)):
+        if not flat[f]:
+            return f
+    return max(0, int(pad))
+
+
+def side_change_end(flat: np.ndarray) -> int | None:
+    """The first frame of the black or blank run that ends the side (None: the side ends on a picture)."""
+    last = len(flat) - 1
+    while last >= 0 and flat[last]:
+        last -= 1
+    return None if last < 0 or last == len(flat) - 1 else last + 1
 
 
 @register
@@ -89,7 +116,8 @@ class VideoTrim(Stage):
     description = ("Exact IVTC frame map (tagged probe); head at the programme's fade-up (DVD origin, or the "
                    "v38-prior fade-up without a DVD); tail only if the LD has picture the DVD lacks; writes "
                    "the verified encode script.")
-    requires = (Custom("route", _route), Custom("programme start", _start_chosen), Custom("picture", _picture_chosen), ValueSet("audio.pad_frames"),
+    requires = (Custom("route", _route), Custom("programme start", _start_chosen), Custom("picture", _picture_chosen),
+                Custom("side end", _end_chosen), ValueSet("audio.pad_frames"),
                 ValueSet("stack.frames"),
                 ValueSet("video.repair_frames"), ArtifactExists("stack_master"), ArtifactExists("di_map"))
     writes = ("video.head_trim", "video.tail_trim", "video.frames", "video.duration_s", "video.delta_s",
@@ -132,6 +160,14 @@ class VideoTrim(Stage):
             # the person's choice (a file, so a new choice makes this step out of date)
             inputs.append(ctx.root("reports") / CHOICE_FILE)
             chosen = read_json(inputs[-1])
+        from fstk.stages.programme_end import CHOICE_FILE as END_FILE
+        from fstk.stages.programme_end import needs_end_choice
+
+        chosen_end = None
+        if needs_end_choice(ctx.episode, m):
+            # a film on several sides: where this side ends before the next (programme-end, ADR 0017)
+            inputs.append(ctx.root("reports") / END_FILE)
+            chosen_end = read_json(inputs[-1])
         video_cycles, hybrid_info = {}, None
         if m.artifact("hybrid_plan") and chain == "ivtc":
             from fstk.media import hybrid
@@ -153,7 +189,7 @@ class VideoTrim(Stage):
                               "chroma": m.get("mode.chroma_output") or DEFAULT_CHROMA,
                               "stack_frames": int(m.require("stack.frames")),
                               "video_cycles": {str(k): v for k, v in video_cycles.items()}, "hybrid": hybrid_info,
-                              "chosen_start": chosen, "picture": chain,
+                              "chosen_start": chosen, "chosen_end": chosen_end, "picture": chain,
                               "rates": {"system": rates.system, "picture": rates.picture}})
 
     def _origin(self, ctx, d, m) -> tuple[int, np.ndarray, int | None, list[str]]:
@@ -175,11 +211,27 @@ class VideoTrim(Stage):
             # not Star Trek: the start the person chose (programme-start); only the black mask is read here
             from fstk.stages.programme_start import describe
 
-            ctx.report(0.02, "reading the first two minutes of the master (no DVD)")
+            end = d.get("chosen_end")
+            whole = bool(end and end.get("end") == "auto")
+            ctx.report(0.02, "reading the whole side for black or blank at its end" if whole else
+                       "reading the first two minutes of the master (no DVD)")
             head = ctx.tool("ffmpeg").gray_thumbnails(Path(d["master"]), al.W, al.H, cancel=ctx.cancel,
-                                                      max_frames=int(120 * r.master_fps))
-            return int(chosen["master_frame"]), al.flat_rows(head, al.DEFAULTS["flat_std"]), None, [
-                f"programme start chosen by {chosen.get('by') or 'the person'}: {describe(chosen)}"]
+                                                      max_frames=None if whole else int(120 * r.master_fps))
+            flat = al.flat_rows(head, al.DEFAULTS["flat_std"])
+            notes = [f"programme start chosen by {chosen.get('by') or 'the person'}: {describe(chosen)}"]
+            start = int(chosen["master_frame"])
+            if chosen.get("start") == "auto":
+                start = side_change_start(flat, d["pad"])
+                notes.append(f"a later side: black or blank cut before master frame {start}")
+            tail_cut = None
+            if end and end.get("end") == "auto":
+                tail_cut = side_change_end(flat)
+                notes.append(f"another side follows: black or blank cut from master frame {tail_cut}"
+                             if tail_cut is not None else "another side follows: no black or blank at the end")
+            elif end and end.get("end") not in (None, "all"):
+                tail_cut = int(end["master_frame"])
+                notes.append(f"another side follows: this side ends before master frame {tail_cut} (chosen)")
+            return start, flat, tail_cut, notes
         from fstk.media import opening_pack as packs
 
         pack = packs.find_pack(ctx.episode.series, ctx.episode.code)
@@ -219,7 +271,9 @@ class VideoTrim(Stage):
         vc = {int(k): v for k, v in (d.get("video_cycles") or {}).items()}
         script = ivtc_vpy_script(d["master"], d["pad"], 0, 0, [tuple(r) for r in d["ranges"]], d["repair"],
                                  probe_json=d["probe_json"], probe_head=expected_head + HEAD_PROBE_MARGIN,
-                                 probe_tail=tail_probe(len(flat), tail_cut), chroma=d["chroma"], video_cycles=vc,
+                                 probe_tail=tail_probe(len(flat) if d["dvd"] else int(d["stack_frames"]), tail_cut,
+                                                      rates.per_master),
+                                 chroma=d["chroma"], video_cycles=vc,
                                  picture=chain)
         Path(d["probe_script"]).parent.mkdir(parents=True, exist_ok=True)
         atomic_write_bytes(d["probe_script"], script.encode())

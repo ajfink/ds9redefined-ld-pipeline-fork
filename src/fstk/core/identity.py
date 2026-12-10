@@ -108,6 +108,12 @@ class EpisodeId:
         return cls(FILM, film_code(title, year))
 
     @classmethod
+    def film_side(cls, title: str, year: int | str | None, side: int) -> EpisodeId:
+        """``FILM:ALIENS-1986-SIDE-2``: one side of a film on several sides (ADR 0017)."""
+        suffix = f"-SIDE-{int(side)}"
+        return cls(FILM, film_code(title, year, room=FILM_CODE_MAX - len(suffix)) + suffix)
+
+    @classmethod
     def episode(cls, series: str, season: int, number: int) -> EpisodeId:
         return cls.parse(f"{series}:S{int(season):02d}E{int(number):02d}")
 
@@ -119,14 +125,14 @@ def _ascii_words(text: str) -> list[str]:
     return re.findall(r"[A-Za-z0-9]+", plain.replace("'", "").replace("\u2019", ""))
 
 
-def film_code(title: str, year: int | str | None = None) -> str:
+def film_code(title: str, year: int | str | None = None, *, room: int = FILM_CODE_MAX) -> str:
     """Upper-case title words joined by hyphens, then the year: "Alien³" 1992 → ``ALIEN3-1992``; "Star Wars: Episode
-    IV" → ``STAR-WARS-EPISODE-IV``. Cut at a word boundary to fit ``FILM_CODE_MAX`` with the year kept."""
+    IV" → ``STAR-WARS-EPISODE-IV``. Cut at a word boundary to fit ``room`` (``FILM_CODE_MAX``) with the year kept."""
     words = [w.upper() for w in _ascii_words(title)]
     tail = [str(int(year))] if str(year or "").strip().isdigit() else []
     if not words:
         raise IdentityError(f"a film needs a title with letters or digits, got {title!r}")
-    room = FILM_CODE_MAX - (len(tail[0]) + 1 if tail else 0)
+    room = room - (len(tail[0]) + 1 if tail else 0)
     kept: list[str] = []
     for w in words:
         if len("-".join([*kept, w])) > room:

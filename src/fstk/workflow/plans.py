@@ -111,6 +111,12 @@ def delivery_plan(manifest, *, job: str | None = None) -> dict[str, Any]:
             # not Star Trek: film, every field a frame, or interlaced (ADR 0016; asked only when unclear)
             add("picture", "picture", ["cadence"])
             before_trim = ["picture"]
+        from fstk.stages.programme_end import needs_end_choice
+
+        if needs_end_choice(ep, manifest):
+            # a film on several sides: where this side ends before the next (ADR 0017)
+            add("programme-end", "programme-end", ["stack-render"])
+            before_trim = [*before_trim, "programme-end"]
         if needs_choice(ep, manifest):
             # not Star Trek: the person picks the start from thumbnails of the first two minutes (owner 2026-12-10)
             add("programme-start", "programme-start", ["stack-render"])
@@ -134,6 +140,11 @@ def delivery_plan(manifest, *, job: str | None = None) -> dict[str, Any]:
         # a two-part story: Part II's delivery ends by joining the two approved parts into one file (ADR 0008
         # option C, owner 2026-12-08)
         add("pair-join", "pair-join", ["episode-report"])
+    from fstk.workspace.sides import joins_the_sides
+
+    if joins_the_sides(manifest):
+        # the last side of a film on several sides: the approved sides joined into one file (ADR 0017)
+        add("side-join", "side-join", ["episode-report"])
     plan = {"schema": PLAN_SCHEMA, "episode": ep.canonical,
             "job": job or f"delivery-{ep.slug}-{utc_stamp()[:15].lower()}", "steps": steps}
     validate_plan(plan)

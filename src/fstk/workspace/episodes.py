@@ -29,12 +29,19 @@ class ProjectName:
     title: str = ""
     series_name: str = ""          # display name of a series ("Twin Peaks"); "" for a film or a known Trek series
     year: int | None = None        # a film's year
+    side: int = 0                  # a film on several sides: which side this project is (ADR 0017), else 0
+    sides: int = 0                 # and how many sides the film has
 
     @classmethod
-    def film(cls, title: str, year: int | None = None) -> ProjectName:
+    def film(cls, title: str, year: int | None = None, *, side: int = 0, sides: int = 0) -> ProjectName:
         title = " ".join(str(title or "").split())
         if not title:
             raise FstkError("a film needs a title")
+        if sides > 1:
+            if not 1 <= side <= sides:
+                raise FstkError(f"side {side} of {sides}: choose a side between 1 and {sides}")
+            return cls(EpisodeId.film_side(title, year, side), title=title, year=int(year) if year else None,
+                       side=int(side), sides=int(sides))
         return cls(EpisodeId.film(title, year), title=title, year=int(year) if year else None)
 
     @classmethod
@@ -58,6 +65,9 @@ class ProjectName:
             out["title"] = self.title
         if self.year:
             out["year"] = self.year
+        if self.sides > 1:
+            out.update(side=self.side, sides=self.sides,
+                       programme=str(EpisodeId.film(self.title, self.year)))
         return out
 
 

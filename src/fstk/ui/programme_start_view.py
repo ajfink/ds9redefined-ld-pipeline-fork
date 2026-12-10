@@ -73,6 +73,12 @@ class ProgrammeStartDialog(QDialog):
         lay.addWidget(self.grid, 1)
 
         buttons = QDialogButtonBox()
+        if view.get("later_side"):
+            # a later side of a film on several sides (ADR 0017): join at its first picture
+            self.auto = QPushButton("Cut black at the side change")
+            self.auto.setToolTip("Start at the side's first picture: black or blank before it is cut")
+            buttons.addButton(self.auto, QDialogButtonBox.ButtonRole.AcceptRole)
+            self.auto.clicked.connect(lambda: self.choose("auto"))
         self.everything = QPushButton("Include everything")
         self.everything.setToolTip("Keep the disc from its first frame; nothing to review")
         self.start_here = QPushButton("Start here")
@@ -110,6 +116,85 @@ class ProgrammeStartDialog(QDialog):
             path = self.services.write_programme_start_plan(self.episode, start)
         except FstkError as exc:
             QMessageBox.warning(self, "Programme start not recorded", str(exc))
+            return
+        self.plan_ready.emit(str(path))
+        self.accept()
+
+
+class ProgrammeEndDialog(QDialog):
+    """"Where does this side end?": one thumbnail per second of a side's last two minutes (ADR 0017). Picking one ends
+    the side just before that picture; the default, "Cut black at the side change", keeps every picture and cuts only
+    black or blank at the end; "Keep to the end" keeps everything."""
+    plan_ready = Signal(str)
+
+    def __init__(self, services, episode: str, parent=None):
+        super().__init__(parent)
+        from fstk.stages.programme_end import describe as describe_end
+
+        self.services, self.episode = services, episode
+        self.setWindowTitle(f"{episode} — where does this side end?")
+        self.resize(1240, 820)
+        view = services.programme_end_view(episode)
+        self.thumbs = view["thumbs"]
+        lay = QVBoxLayout(self)
+        chosen = view.get("chosen")
+        intro = QLabel(
+            "The film goes on on the next side. Each picture below is one second of this side's last two minutes: pick "
+            "the first picture that should <b>not</b> be kept (double-click, or select it and End before this). Or "
+            "Cut black at the side change to keep every picture and cut only black or blank at the end."
+            + (f"<br><b>Chosen now:</b> {describe_end(chosen)}." if chosen else ""))
+        intro.setWordWrap(True)
+        lay.addWidget(intro)
+        self.grid = QListWidget()
+        self.grid.setViewMode(QListView.ViewMode.IconMode)
+        self.grid.setResizeMode(QListView.ResizeMode.Adjust)
+        self.grid.setMovement(QListView.Movement.Static)
+        self.grid.setIconSize(QSize(THUMB_W, THUMB_H))
+        self.grid.setGridSize(QSize(THUMB_W + 16, THUMB_H + 28))
+        self.grid.setUniformItemSizes(True)
+        for t in self.thumbs:
+            left = float(t.get("before_end_s") or 0)
+            item = QListWidgetItem(QIcon(QPixmap(t["path"])), f"−{clock(round(left))}")
+            item.setData(Qt.ItemDataRole.UserRole, int(t["second"]))
+            item.setToolTip(f"{left:.1f} s before the end — master frame {t['master_frame']}")
+            self.grid.addItem(item)
+            if chosen and chosen.get("end") == t["second"]:
+                item.setSelected(True)
+                self.grid.scrollToItem(item)
+        if not self.thumbs:
+            empty = QListWidgetItem("The thumbnails are made when the side runs to this step: click Run, or Cut black "
+                                    "at the side change to skip choosing.")
+            empty.setFlags(Qt.ItemFlag.NoItemFlags)
+            self.grid.addItem(empty)
+        lay.addWidget(self.grid, 1)
+        buttons = QDialogButtonBox()
+        self.auto = QPushButton("Cut black at the side change")
+        self.keep = QPushButton("Keep to the end")
+        self.end_here = QPushButton("End before this")
+        self.end_here.setEnabled(False)
+        for b in (self.auto, self.keep, self.end_here):
+            buttons.addButton(b, QDialogButtonBox.ButtonRole.AcceptRole)
+        buttons.addButton(QDialogButtonBox.StandardButton.Cancel)
+        buttons.rejected.connect(self.reject)
+        self.auto.clicked.connect(lambda: self.choose("auto"))
+        self.keep.clicked.connect(lambda: self.choose("all"))
+        self.end_here.clicked.connect(lambda: self.choose(self.selected()))
+        self.grid.itemSelectionChanged.connect(lambda: self.end_here.setEnabled(self.selected() is not None))
+        self.grid.itemDoubleClicked.connect(lambda item: self.choose(item.data(Qt.ItemDataRole.UserRole)))
+        lay.addWidget(buttons)
+
+    def selected(self) -> int | None:
+        items = self.grid.selectedItems()
+        value = items[0].data(Qt.ItemDataRole.UserRole) if items else None
+        return int(value) if value is not None else None
+
+    def choose(self, end) -> None:
+        if end is None:
+            return
+        try:
+            path = self.services.write_programme_end_plan(self.episode, end)
+        except FstkError as exc:
+            QMessageBox.warning(self, "Side end not recorded", str(exc))
             return
         self.plan_ready.emit(str(path))
         self.accept()

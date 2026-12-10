@@ -3573,3 +3573,29 @@ keeps the choice and its file, older choices never win, the plan's step only off
 waits, services, the cadence review held for Star Trek only); test_ui (the choice offered with rates, recommended
 first, banner and dialog). test_programme_start and test_rates_and_pal set the picture where a non-Trek trim runs.
 Full suite 1132 passed.
+
+## CP180 - a film on several sides: the cut at each side change, and the join (ADR 0017; owner, 2026-12-10)
+
+Phase 2 step 4. Owner: "order the sides; choose the cut at each side change from thumbnails; chapters per side";
+skipping the thumbnails joins end to end and cuts only detected black or blank at the change.
+
+- Identity: `EpisodeId.film_side` (`FILM:<CODE>-SIDE-<n>`, the code shortened to fit), `ProjectName.film(side=,
+  sides=)`; `sources.identity` side/sides/programme; `final_stem` "<Title> (<Year>) - Side <n> - LD".
+  `workspace/sides.py` (side_info, all_sides, which changes a side has).
+- Naming window: Sides and This is side (from "side B"/"side 3" in the folder name when it says 2 or more).
+- New stage `programme-end` (every side but the last): thumbnails of the last two minutes, end before the picked one,
+  or `auto` / `all`; `video.programme_end` (new choice field) and its choice file, an input of video-trim (which
+  requires it). `programme-start` takes `auto` on a later side.
+- `video-trim`: `auto` start = first picture neither black nor blank after the lead-in; `auto` end = the start of
+  the closing black/blank run (the whole side read at thumbnail size); a chosen end is the trim's tail cut.
+  `tail_probe` scales with the picture's frames per master frame.
+- New stage `side-join` on the last side; `pair-join` refactored into the shared `_Join` (N parts; the pair's
+  messages, report and file names unchanged). Join action reads "Join the sides" for a last side.
+- App: Episode › Side end…, the banners for the side end and a later side's start ("Cut black at the side change"),
+  the programme-start window's extra button on a later side. Services: programme_end_needed/view,
+  write_programme_end_plan, join_label. Step help, progress, overview.
+
+Tests: tests/integration/test_sides.py (8: sides by name, the three sides' plans, black/blank at a change, the side
+end's thumbnails and choice, a middle side trimmed at both changes, a three-side join with chapters (real FFmpeg),
+refused before every side is approved, only the last side joins); the naming window's side fields. Pair join tests
+pass unchanged. Full suite 1141 passed.

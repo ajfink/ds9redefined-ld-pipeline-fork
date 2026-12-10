@@ -73,9 +73,14 @@ class PendingReview:
 
 
 def _pair_join_step(manifest) -> list[tuple[str, str]]:
-    """Part II of a two-part story: a redelivery ends by joining the parts again (ADR 0008 option C)."""
+    """Part II of a two-part story: a redelivery ends by joining the parts again (ADR 0008 option C); the last side
+    of a film on several sides likewise joins the sides (ADR 0017)."""
     link = (manifest.doc.get("sources") or {}).get("pair")
-    return [("pair-join", "pair-join")] if isinstance(link, dict) and int(link.get("part") or 0) == 2 else []
+    if isinstance(link, dict) and int(link.get("part") or 0) == 2:
+        return [("pair-join", "pair-join")]
+    from fstk.workspace.sides import joins_the_sides
+
+    return [("side-join", "side-join")] if joins_the_sides(manifest) else []
 
 
 class Services:
@@ -535,7 +540,11 @@ class Services:
             doc = json.loads((folder / INDEX).read_text(encoding="utf-8"))
             thumbs = [{**row, "path": str(folder / row["file"])} for row in doc.get("thumbs", [])
                       if (folder / row["file"]).is_file()]
-        return {"thumbs": thumbs, "chosen": ws.store.load().get("video.programme_start", None)}
+        from fstk.workspace.sides import starts_at_a_side_change
+
+        m = ws.store.load()
+        return {"thumbs": thumbs, "chosen": m.get("video.programme_start", None),
+                "later_side": starts_at_a_side_change(m)}
 
     def write_programme_start_plan(self, episode: str | EpisodeId, start: str | int) -> Path:
         """The delivery plan with the person's programme start on its ``programme-start`` step: it records the choice
@@ -585,6 +594,47 @@ class Services:
         if not steps:
             raise FstkError(f"{ws.episode}: there is no sound to choose (one kind of sound, or a DVD episode)")
         steps[0]["params"] = {"choice": choice, "chosen_utc": utc_now_iso()}
+        validate_plan(plan)
+        path = ws.state_dir / "plans" / f"{plan['job']}.plan.json"
+        atomic_write_json(path, plan)
+        return path
+
+    def programme_end_needed(self, episode: str | EpisodeId) -> bool:
+        """A side that another side follows: the person chooses where it ends (ADR 0017)."""
+        from fstk.stages.programme_end import needs_end_choice
+
+        ws = self.workspace(episode)
+        return needs_end_choice(ws.episode, ws.store.load())
+
+    def programme_end_view(self, episode: str | EpisodeId) -> dict[str, Any]:
+        """The side's last-two-minutes thumbnails (``[{second, master_frame, before_end_s, path}]``) and the choice."""
+        from fstk.stages.programme_end import INDEX, THUMB_DIR
+
+        ws = self.workspace(episode)
+        folder = self.profile.root("evidence", ws.episode) / THUMB_DIR
+        thumbs: list[dict[str, Any]] = []
+        with contextlib.suppress(OSError, ValueError):
+            doc = json.loads((folder / INDEX).read_text(encoding="utf-8"))
+            thumbs = [{**row, "path": str(folder / row["file"])} for row in doc.get("thumbs", [])
+                      if (folder / row["file"]).is_file()]
+        return {"thumbs": thumbs, "chosen": ws.store.load().get("video.programme_end", None)}
+
+    def write_programme_end_plan(self, episode: str | EpisodeId, end: str | int) -> Path:
+        """The delivery plan with the person's side end on its ``programme-end`` step."""
+        from fstk.core.fsio import atomic_write_json
+        from fstk.core.timeutil import utc_now_iso
+        from fstk.stages.programme_end import parse_end
+        from fstk.workflow.engine import validate_plan
+        from fstk.workflow.plans import delivery_plan
+
+        end = parse_end(end)
+        self.localize_adopted(episode)
+        ws = self.workspace(episode)
+        plan = delivery_plan(ws.store.load())
+        steps = [s for s in plan["steps"] if s["stage"] == "programme-end"]
+        if not steps:
+            raise FstkError(f"{ws.episode}: no other side follows this one")
+        steps[0]["params"] = {"end": end, "chosen_utc": utc_now_iso()}
         validate_plan(plan)
         path = ws.state_dir / "plans" / f"{plan['job']}.plan.json"
         atomic_write_json(path, plan)
@@ -1803,8 +1853,10 @@ class Services:
         from fstk.workflow.engine import PLAN_SCHEMA, validate_plan
 
         ws = self.workspace(episode)
-        if not _pair_join_step(ws.store.load()):
-            raise FstkError("only Part II of a linked two-part story is joined; choose Part II")
+        joins = _pair_join_step(ws.store.load())
+        if not joins:
+            raise FstkError("only Part II of a linked two-part story, or the last side of a film on several sides, is "
+                            "joined; choose that one")
         from fstk.workflow.queue import ATTENTION, HELD, QUEUED, RUNNING
 
         for it in reversed(self.queue_store().items):     # a join already waiting, running or stopped: that one again
@@ -1813,11 +1865,19 @@ class Services:
                 return Path(it.plan)
         job = f"join-{ws.episode.slug}-{utc_stamp()[:15].lower()}"
         plan = {"schema": PLAN_SCHEMA, "episode": ws.episode.canonical, "job": job,
-                "steps": [{"id": "pair-join", "stage": "pair-join", "after": [], "params": {}}]}
+                "steps": [{"id": joins[0][0], "stage": joins[0][1], "after": [], "params": {}}]}
         validate_plan(plan)
         path = ws.state_dir / "plans" / f"{job}.plan.json"
         atomic_write_json(path, plan)
         return path
+
+    def join_label(self, episode: str | EpisodeId) -> str:
+        """"Join the two parts" or "Join the sides" for the project that joins, else ""."""
+        try:
+            joins = _pair_join_step(self.workspace(episode).store.load())
+        except (FstkError, OSError, ValueError):
+            return ""
+        return {"pair-join": "Join the two parts", "side-join": "Join the sides"}.get(joins[0][0], "") if joins else ""
 
     def is_second_part(self, episode: str | EpisodeId) -> bool:
         try:

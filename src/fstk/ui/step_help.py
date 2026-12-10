@@ -16,7 +16,7 @@ STEP_NAMES: dict[str, str] = {
     "fix-preview": "Fix preview", "video-quality": "Video quality", "encode-final": "Encode",
     "audio-quality": "Audio quality", "remux": "Remux", "qc-report": "QC", "av-correction": "A/V correction",
     "episode-report": "Episode report", "pair-join": "Join the two parts", "programme-start": "Programme start", "sound-tracks": "Sound",
-    "picture": "Picture",
+    "picture": "Picture", "programme-end": "Side end", "side-join": "Join the sides",
 }
 
 
@@ -71,6 +71,16 @@ STEP_HELP: dict[str, tuple[str, str, str]] = {
         "Matches every LaserDisc picture to its DVD picture, act by act, and checks the match on real pictures.",
         "Which DVD frame each LD frame shows, used for trims, audio timing and DVD frame fixes.",
         "Stops for your review (pictures side by side) when any automatic check is unsure."),
+    "programme-end": (
+        "For a film on several sides, on every side but the last: makes one picture per second of the side's last two "
+        "minutes, so you can choose where it ends before the next side, or cut only black at the change.",
+        "Where this side ends in the joined film.",
+        "Waits for your choice (Episode › Side end…, or the banner's buttons)."),
+    "side-join": (
+        "On the last side of a film on several sides, once every side's delivery is approved: puts the sides end to "
+        "end in one file by stream copy, a chapter per side, and checks it.",
+        "The film as one file, named for the film; each side's own file stays.",
+        "Waits until every side is approved; Episode › Join the sides runs it again on its own."),
     "picture": (
         "For a disc that is not Star Trek and has no DVD: decides whether the picture is film (pulldown removed, or "
         "PAL fields matched), video (every field a frame) or kept interlaced, from the film pattern measured before.",

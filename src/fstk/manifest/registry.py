@@ -213,6 +213,9 @@ FIELDS: tuple[FieldDef, ...] = (
     _F("video.programme_start", "choice", "dict",
        "Where the programme starts, chosen from thumbnails (not Star Trek, no DVD; ADR 0015): "
        "{start: 'all'|second, master_frame, seconds, by, chosen_utc}"),
+    _F("video.programme_end", "choice", "dict",
+       "Where a side of a film on several sides ends, before the next side (ADR 0017): "
+       "{end: 'auto'|'all'|thumbnail, master_frame (first frame not kept), before_end_s, by, chosen_utc}"),
     _F("video.hybrid_choices", "setting", "dict",
        "Per-stretch treatment of video-origin stretches {first_cycle: nearest|interpolate} (default nearest)"),
     # ---------------------------------------------------------------- picture quality (video-quality stage)
