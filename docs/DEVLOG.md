@@ -3549,3 +3549,27 @@ seconds, the PAL cadence step (no TFM run), a PAL video-trim through the engine 
 route refused, the plan estimate. Full suite 1122 passed.
 
 Owed on real material: a PAL capture through Orc (decoder name, raster, field order) and TFM on a PAL film disc.
+
+## CP179 - video-native output: film, every field a frame, or interlaced (ADR 0016; owner, 2026-12-10)
+
+Phase 2 step 3. Owner: video-native defaults to 59.94p (every field a frame), 29.97i the option.
+
+- New stage `picture` (stages/picture.py; plan step "picture" after cadence, before video-trim) for a project that is
+  not Star Trek and has no DVD. NTSC with the film pattern inside the Star Trek ranges: film, recorded without
+  asking. Outside them it stops and asks, recommending every field a frame when the steady pattern covers under 50 %
+  (`VIDEO_BELOW`), film otherwise. PAL: film without asking. The choice (`mode.picture`, with `chosen_utc`; an older
+  job never puts back a newer choice) is written to reports/picture-choice.json, left untouched when unchanged, and
+  is an input of video-trim (which requires it).
+- `cadence-evidence`: a non-Trek no-DVD project outside the ranges is no longer held for the cadence review (the
+  picture step asks); Star Trek is held as before.
+- The non-IVTC pictures skip the video-origin stretches: stretch-preview has nothing to render, video-quality's
+  cadence row says "no 3:2 pulldown removed (59.94p)", the app's stretch list is empty.
+- App: Episode › Picture… (shown where the step applies) and the banner "How should the picture be delivered?" with
+  the three choices and their rates, the recommended one first. Services: `picture_choice_view`,
+  `write_picture_plan`. Step help, progress estimate, overview group.
+
+Tests: tests/unit/test_picture_choice.py (9: recommendations, film and PAL recorded without asking, video waits then
+keeps the choice and its file, older choices never win, the plan's step only off Star Trek without a DVD, the trim
+waits, services, the cadence review held for Star Trek only); test_ui (the choice offered with rates, recommended
+first, banner and dialog). test_programme_start and test_rates_and_pal set the picture where a non-Trek trim runs.
+Full suite 1132 passed.

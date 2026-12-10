@@ -44,6 +44,10 @@ def _setup(tmp_path, episode=FILM):
         m.set(k, v, by="t")
     m.set_artifact("stack_master", root="prores", name="master.mov")
     m.set_artifact("di_map", root="probe", name="di.txt")
+    # how the picture is delivered (picture step, ADR 0016): film, as cadence would record it without asking
+    m.set("mode.picture", "film", by="t")
+    prof.root("reports", episode).mkdir(parents=True, exist_ok=True)
+    (prof.root("reports", episode) / "picture-choice.json").write_text(json.dumps({"choice": "film", "by": "measured"}))
     ws = EpisodeWorkspace(prof, episode)
     ws.store.create(m, by="t", reason="setup")
     return prof, ws
@@ -63,9 +67,10 @@ def test_only_a_disc_that_is_not_star_trek_and_has_no_dvd_chooses_its_start():
     m.set("mode.dvd_reference_available", False, by="op")
     m.set("stack.frames", 83335, by="t")
     stages = [s["stage"] for s in delivery_plan(m)["steps"]]
-    assert stages[:5] == ["stack-render", "sound-tracks", "cadence-evidence", "programme-start", "video-trim"]
+    assert stages[:6] == ["stack-render", "sound-tracks", "cadence-evidence", "picture", "programme-start",
+                          "video-trim"]
     trim = next(s for s in delivery_plan(m)["steps"] if s["stage"] == "video-trim")
-    assert trim["after"] == ["cadence", "programme-start"]
+    assert trim["after"] == ["picture", "programme-start"]
     m.set("mode.dvd_reference_available", True, by="op")
     assert "programme-start" not in [s["stage"] for s in delivery_plan(m)["steps"]]
     ds9 = Manifest.new(EpisodeId.parse("DS9:S02E08"), title="t")

@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 GROUPS: list[tuple[str, frozenset[str]]] = [
     ("Download", frozenset({"download"})),
     ("Stack", frozenset({"inventory", "stack-reference", "stack-render"})),
-    ("Align", frozenset({"dvd-probe", "dvd-alignment", "cadence", "programme-start", "video-trim"})),
+    ("Align", frozenset({"dvd-probe", "dvd-alignment", "cadence", "picture", "programme-start", "video-trim"})),
     ("Audio", frozenset({"efm-decode", "efm-select", "sound", "ld-audio", "retime", "audio-quality"})),
     ("Video", frozenset({"stretch-preview", "frame-fixes", "video-quality"})),
     ("Encode", frozenset({"encode"})),

@@ -39,10 +39,14 @@ def apply_app_prefs(profile) -> None:
         logging.getLogger("fstk").setLevel(getattr(logging, str(prefs["log_level"]), logging.INFO))
 
 
-def _output_fps(manifest) -> float:
+def _rates(manifest):
     from fstk.media.rates import project_rates
 
-    return project_rates(manifest).output_fps
+    return project_rates(manifest)
+
+
+def _output_fps(manifest) -> float:
+    return _rates(manifest).output_fps
 
 
 @dataclass(frozen=True)
@@ -580,6 +584,46 @@ class Services:
         steps = [s for s in plan["steps"] if s["stage"] == "sound-tracks"]
         if not steps:
             raise FstkError(f"{ws.episode}: there is no sound to choose (one kind of sound, or a DVD episode)")
+        steps[0]["params"] = {"choice": choice, "chosen_utc": utc_now_iso()}
+        validate_plan(plan)
+        path = ws.state_dir / "plans" / f"{plan['job']}.plan.json"
+        atomic_write_json(path, plan)
+        return path
+
+    def picture_choice_view(self, episode: str | EpisodeId) -> dict[str, Any]:
+        """What the picture choice offers (ADR 0016): whether the project has the step, the choice on record, the
+        recommendation and why (from the cadence report, when it exists), and each choice's rate label."""
+        from fstk.media.rates import PICTURES, rates_for
+        from fstk.stages.picture import needs_picture_step, recommendation
+
+        ws = self.workspace(episode)
+        m = ws.store.load()
+        cadence = None
+        if m.artifact("cadence_summary"):
+            p = self.profile.root("reports", ws.episode) / m.artifact("cadence_summary")["name"]
+            with contextlib.suppress(OSError, ValueError):
+                cadence = json.loads(p.read_text(encoding="utf-8"))
+        system = m.get("video.system")
+        recommended, ask, why = recommendation(system, cadence) if cadence else ("film", False, "")
+        return {"offered": needs_picture_step(m.episode, m), "chosen": m.get("mode.picture"),
+                "recommended": recommended, "ask": ask, "why": why, "system": system or "NTSC",
+                "labels": {p: rates_for(system, p).label for p in PICTURES}}
+
+    def write_picture_plan(self, episode: str | EpisodeId, choice: str) -> Path:
+        """The delivery plan with the person's picture choice (film, video or interlaced) on its ``picture`` step."""
+        from fstk.core.fsio import atomic_write_json
+        from fstk.core.timeutil import utc_now_iso
+        from fstk.stages.picture import parse_choice
+        from fstk.workflow.engine import validate_plan
+        from fstk.workflow.plans import delivery_plan
+
+        choice = parse_choice(choice)
+        self.localize_adopted(episode)
+        ws = self.workspace(episode)
+        plan = delivery_plan(ws.store.load())
+        steps = [s for s in plan["steps"] if s["stage"] == "picture"]
+        if not steps:
+            raise FstkError(f"{ws.episode}: its picture is NTSC film (Star Trek, or the DVD route)")
         steps[0]["params"] = {"choice": choice, "chosen_utc": utc_now_iso()}
         validate_plan(plan)
         path = ws.state_dir / "plans" / f"{plan['job']}.plan.json"
@@ -1323,7 +1367,7 @@ class Services:
 
         ws = self.workspace(episode)
         m = ws.store.load()
-        if not m.artifact("hybrid_plan"):
+        if not m.artifact("hybrid_plan") or not _rates(m).ivtc:
             return []
         root = self.profile.root("probe", ws.episode)
         doc = json.loads((root / m.artifact("hybrid_plan")["name"]).read_text(encoding="utf-8"))

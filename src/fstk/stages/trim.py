@@ -63,6 +63,16 @@ def _start_chosen(ctx, manifest):
     return ok, "programme start chosen" if ok else "choose where the programme starts first (programme-start)"
 
 
+def _picture_chosen(ctx, manifest):
+    """Not Star Trek and no DVD: how the picture is delivered is recorded (picture, ADR 0016)."""
+    from fstk.stages.picture import CHOICE_FILE, needs_picture_step
+
+    if not needs_picture_step(ctx.episode, manifest):
+        return True, "NTSC film (Star Trek or the DVD route)"
+    ok = manifest.is_set("mode.picture") and (ctx.root("reports") / CHOICE_FILE).is_file()
+    return ok, "picture recorded" if ok else "choose how the picture is delivered first (picture)"
+
+
 def tail_probe(master_frames: int, tail_cut: int | None) -> int:
     """Output frames to probe at the tail: the usual window, or enough to reach back past an LD-only tail that is
     longer (Part I of a story the DVD has as one feature may end on credits or a "to be continued" the DVD does
@@ -79,7 +89,7 @@ class VideoTrim(Stage):
     description = ("Exact IVTC frame map (tagged probe); head at the programme's fade-up (DVD origin, or the "
                    "v38-prior fade-up without a DVD); tail only if the LD has picture the DVD lacks; writes "
                    "the verified encode script.")
-    requires = (Custom("route", _route), Custom("programme start", _start_chosen), ValueSet("audio.pad_frames"),
+    requires = (Custom("route", _route), Custom("programme start", _start_chosen), Custom("picture", _picture_chosen), ValueSet("audio.pad_frames"),
                 ValueSet("stack.frames"),
                 ValueSet("video.repair_frames"), ArtifactExists("stack_master"), ArtifactExists("di_map"))
     writes = ("video.head_trim", "video.tail_trim", "video.frames", "video.duration_s", "video.delta_s",
@@ -111,8 +121,12 @@ class VideoTrim(Stage):
         dvd = m.get("mode.dvd_reference_available") is True
         keys = ("stack_master", "di_map") + (("master_descriptors", "alignment_report") if dvd else ())
         inputs = [ctx.artifact_path(k, m) for k in keys]
+        from fstk.stages.picture import CHOICE_FILE as PICTURE_FILE
+        from fstk.stages.picture import needs_picture_step
         from fstk.stages.programme_start import CHOICE_FILE, needs_choice
 
+        if needs_picture_step(ctx.episode, m):
+            inputs.append(ctx.root("reports") / PICTURE_FILE)      # a new choice makes the trim out of date
         chosen = None
         if needs_choice(ctx.episode, m):
             # the person's choice (a file, so a new choice makes this step out of date)

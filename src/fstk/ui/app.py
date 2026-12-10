@@ -589,6 +589,9 @@ class MainWindow(QMainWindow):
         self.sound_action = A("Sound…", self.choose_sound,
                               "This disc has digital and analogue sound: deliver one of them, or both as separate "
                               "tracks.")
+        self.picture_action = A("Picture…", self.choose_picture,
+                                "How this disc's picture is delivered: film (23.976p / 25p), every field a frame "
+                                "(59.94p / 50p) or interlaced (29.97i / 25i). Discs that are not Star Trek, no DVD.")
         self.efm_button = A("EFM capture choice…", self.open_efm_review,
                             "Review the decoded EFM audio of this episode's captures and choose which one to use.")
         self.delivery_button = A("Delivery A/V check…", self.open_delivery_review,
@@ -652,7 +655,7 @@ class MainWindow(QMainWindow):
         m.addSeparator()
         m.addAction(quit_action)
         m = bar.addMenu("&Episode")
-        for a in (self.pick_button, self.add_folder_action, None, self.dvd_button, self.start_action, self.sound_action, self.efm_button,
+        for a in (self.pick_button, self.add_folder_action, None, self.dvd_button, self.start_action, self.sound_action, self.picture_action, self.efm_button,
                   self.delivery_button, None, self.release_action, self.join_action, self.leftovers_action,
                   self.handoff_button, self.bring_media_action, self.remove_button):
             m.addSeparator() if a is None else m.addAction(a)
@@ -898,7 +901,7 @@ class MainWindow(QMainWindow):
         if item is not None:
             self.episodes.setCurrentItem(item)
         menu = QMenu(self)
-        for a in (self.pick_button, None, self.dvd_button, self.start_action, self.sound_action, self.efm_button, self.delivery_button,
+        for a in (self.pick_button, None, self.dvd_button, self.start_action, self.sound_action, self.picture_action, self.efm_button, self.delivery_button,
                   None,
                   self.release_action, self.join_action, self.leftovers_action, self.handoff_button,
                   self.remove_button):
@@ -962,6 +965,11 @@ class MainWindow(QMainWindow):
             both = view["offered"] and len(view["available"]) > 1
         self.sound_action.setVisible(both)
         self.sound_action.setEnabled(both and not frozen)
+        picture = False
+        with contextlib.suppress(FstkError, OSError, ValueError):
+            picture = self.services.picture_choice_view(episode)["offered"]
+        self.picture_action.setVisible(picture)
+        self.picture_action.setEnabled(picture and not frozen)
 
     def refresh_reviews(self, episode: str | None = None) -> None:
         """Rebuild the Reviews list from the saved runs (also when a queue run reaches or passes a review: on the
@@ -1400,6 +1408,9 @@ class MainWindow(QMainWindow):
                 actions = [("Digital", lambda e=episode: self.set_sound(e, "digital")),
                            ("Analogue", lambda e=episode: self.set_sound(e, "analogue")),
                            ("Both as separate tracks", lambda e=episode: self.set_sound(e, "all"))]
+            elif (worst.id == "picture" and worst.status == "blocked"
+                  and "choose how the picture is delivered" in (worst.detail or "")):
+                msg, tn, actions = self._picture_banner(episode)
             elif self.progress_panel.can_restart(worst.id, worst.status):
                 actions.append(("Restart from here", lambda sid=worst.id: self.restart_step(sid)))
             else:                                       # the steps before it need doing again first
@@ -1572,6 +1583,60 @@ class MainWindow(QMainWindow):
         choice = picks.get(box.clickedButton())
         if choice:
             self.set_sound(episode, choice)
+
+    def _picture_choices(self, episode: str) -> tuple[dict, list[tuple[str, str]]]:
+        """The picture view and its choices as (button text, choice), the recommended one first."""
+        view = self.services.picture_choice_view(episode)
+        lab = view["labels"]
+        words = {"film": f"Film ({lab['film']})", "video": f"Every field a frame ({lab['video']})",
+                 "interlaced": f"Interlaced ({lab['interlaced']})"}
+        order = [view["recommended"]] + [p for p in ("film", "video", "interlaced") if p != view["recommended"]]
+        return view, [(words[p] + (" — recommended" if p == view["recommended"] else ""), p) for p in order]
+
+    def _picture_banner(self, episode: str):
+        try:
+            view, choices = self._picture_choices(episode)
+        except (FstkError, OSError, ValueError):
+            return "Choose how the picture is delivered.", "info", [("Picture…", self.choose_picture)]
+        msg = f"How should the picture be delivered? {view['why'][:1].upper() + view['why'][1:]}."
+        return msg, "info", [(text, lambda e=episode, p=p: self.set_picture(e, p)) for text, p in choices]
+
+    def choose_picture(self) -> None:
+        """Episode › Picture…: film, every field a frame, or interlaced (ADR 0016)."""
+        episode = self.episode
+        if not episode:
+            return
+        try:
+            view, choices = self._picture_choices(episode)
+        except (FstkError, OSError, ValueError) as exc:
+            QMessageBox.warning(self, "Picture", str(exc))
+            return
+        box = QMessageBox(self)
+        box.setWindowTitle(f"{episode} — picture")
+        box.setText("How should the picture be delivered?")
+        info = ("Film: a film transferred to the disc (3:2 pulldown removed, or PAL fields matched). Every field a "
+                "frame: programmes shot on video (concerts, TV), smooth motion. Interlaced: the fields as on the disc, "
+                "for players that deinterlace.")
+        if view.get("why"):
+            info = f"Measured: {view['why']}.\n\n{info}"
+        if view.get("chosen"):
+            info += f"\n\nNow: {view['chosen']}."
+        box.setInformativeText(info)
+        picks = {box.addButton(text, QMessageBox.ButtonRole.AcceptRole): p for text, p in choices}
+        box.addButton(QMessageBox.StandardButton.Cancel)
+        box.exec()
+        choice = picks.get(box.clickedButton())
+        if choice:
+            self.set_picture(episode, choice)
+
+    def set_picture(self, episode: str, choice: str) -> None:
+        try:
+            path = self.services.write_picture_plan(episode, choice)
+        except FstkError as exc:
+            QMessageBox.warning(self, "Picture choice not recorded", str(exc))
+            return
+        what = {"film": "Film", "video": "Every field a frame", "interlaced": "Interlaced"}
+        self.run_from_window(str(path), f"Picture: {what[choice]}")
 
     def set_sound(self, episode: str, choice: str) -> None:
         try:

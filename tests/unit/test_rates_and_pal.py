@@ -226,13 +226,14 @@ def test_pal_trim_writes_a_25p_script_with_exact_delta(tmp_path):
     reports = prof.root("reports", FILM)
     reports.mkdir(parents=True)
     (reports / "programme-start-choice.json").write_text(json.dumps({"start": 10, "master_frame": 250}))
+    (reports / "picture-choice.json").write_text(json.dumps({"choice": "film", "by": "measured"}))
     m = Manifest.new(FILM, title="Volcanoes")
     m.set("mode.dvd_reference_available", False, by="op")
     m.set("mode.no_dvd_proceed_approved", True, by="op")
     m.set("video.programme_start", {"start": 10, "master_frame": 250, "seconds": 10.0, "by": "op",
                                     "chosen_utc": "2026-12-10T00:00:00Z"}, by="op")
     for k, v in (("audio.pad_frames", pad), ("stack.frames", stack), ("video.repair_frames", 0),
-                 ("video.system", "PAL")):
+                 ("video.system", "PAL"), ("mode.picture", "film")):
         m.set(k, v, by="t")
     m.set_artifact("stack_master", root="prores", name=master.name)
     m.set_artifact("di_map", root="probe", name="di.txt")

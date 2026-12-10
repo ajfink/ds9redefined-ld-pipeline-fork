@@ -37,6 +37,12 @@ about thirty places (descriptors, trim, the audio budget, the encode and QC chec
 6. An interlaced output is encoded as whole frames and flagged top field first (`-field_order tt`); HEVC's field
    coding is not used because players handle it poorly.
 
+7. **Who decides the picture** (CP179): a project that is not Star Trek and has no DVD gets a `picture` step after
+   `cadence-evidence`. NTSC inside the Star Trek ranges: film, recorded without asking. Otherwise it asks, recommending
+   every field a frame when the steady film pattern covers less than half the programme, else film. PAL: film,
+   recorded without asking (nothing measures it); Episode › Picture… changes it. Such a project is not held for the
+   cadence review (the picture step asks instead); Star Trek is. The choice file is a `video-trim` input.
+
 ## Consequences
 - New code must take rates from `project_rates(manifest)`, not from a constant. The constants that remain are on the
   DVD route or in v38-era evidence readers.

@@ -1783,3 +1783,36 @@ def test_the_picker_offers_no_dvd_beside_begin_download(services, qtbot):
     dlg = EpisodePicker(services, actor="op")
     qtbot.addWidget(dlg)
     assert dlg.no_dvd.text() == "No DVD (LaserDisc only)" and not dlg.no_dvd.isChecked()
+
+
+def test_the_picture_choice_is_offered_only_where_it_applies(services, qtbot, monkeypatch):
+    """ADR 0016: Episode › Picture… is for discs that are not Star Trek and have no DVD; the choices name their rates,
+    the recommended one first; a pick writes the delivery plan with it."""
+    from PySide6.QtWidgets import QMessageBox
+
+    from fstk.ui.app import MainWindow
+
+    w = MainWindow(services, actor="op")
+    qtbot.addWidget(w)
+    w.show_episode("S01E20")
+    assert not w.picture_action.isVisible()
+    monkeypatch.setattr(w.services, "picture_choice_view", lambda ep: {
+        "offered": True, "chosen": None, "recommended": "video", "ask": True, "why": "it looks like video",
+        "system": "NTSC", "labels": {"film": "23.976p", "video": "59.94p", "interlaced": "29.97i"}})
+    view, choices = w._picture_choices("S01E20")
+    assert [p for _, p in choices] == ["video", "film", "interlaced"]
+    assert choices[0][0] == "Every field a frame (59.94p) — recommended"
+    picked = []
+    monkeypatch.setattr(w, "set_picture", lambda ep, p: picked.append(p))
+    msg, tone, actions = w._picture_banner("S01E20")
+    assert "It looks like video" in msg and [a[0] for a in actions][2] == "Interlaced (29.97i)"
+    actions[2][1]()
+
+    def fake_exec(box):
+        box._clicked = next(b for b in box.buttons() if b.text().startswith("Film"))
+        return 0
+
+    monkeypatch.setattr(QMessageBox, "exec", fake_exec)
+    monkeypatch.setattr(QMessageBox, "clickedButton", lambda box: box._clicked)
+    w.choose_picture()
+    assert picked == ["interlaced", "film"]

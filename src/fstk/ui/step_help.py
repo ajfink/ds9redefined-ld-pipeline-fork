@@ -16,6 +16,7 @@ STEP_NAMES: dict[str, str] = {
     "fix-preview": "Fix preview", "video-quality": "Video quality", "encode-final": "Encode",
     "audio-quality": "Audio quality", "remux": "Remux", "qc-report": "QC", "av-correction": "A/V correction",
     "episode-report": "Episode report", "pair-join": "Join the two parts", "programme-start": "Programme start", "sound-tracks": "Sound",
+    "picture": "Picture",
 }
 
 
@@ -70,6 +71,11 @@ STEP_HELP: dict[str, tuple[str, str, str]] = {
         "Matches every LaserDisc picture to its DVD picture, act by act, and checks the match on real pictures.",
         "Which DVD frame each LD frame shows, used for trims, audio timing and DVD frame fixes.",
         "Stops for your review (pictures side by side) when any automatic check is unsure."),
+    "picture": (
+        "For a disc that is not Star Trek and has no DVD: decides whether the picture is film (pulldown removed, or "
+        "PAL fields matched), video (every field a frame) or kept interlaced, from the film pattern measured before.",
+        "The delivered picture's rate: 23.976p or 25p for film, 59.94p or 50p for video, 29.97i or 25i interlaced.",
+        "Waits for your choice only when the film pattern is unclear (Episode › Picture…, or the banner's buttons)."),
     "sound-tracks": (
         "Finds the disc's sound: digital (decoded from the EFM data) and analogue (written by ld-decode next to the "
         "capture), and measures whether each is stereo or mono.",

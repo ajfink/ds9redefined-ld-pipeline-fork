@@ -154,7 +154,10 @@ class CadenceEvidence(Stage):
                                         "auto_accept_issues": issues,
                                         "review_summary": view["headline"], "review_view": view})
         out = StepOutput(report=Path(d["report"]))
-        out.needs_review = bool(issues)
+        from fstk.stages.picture import needs_picture_step
+
+        # not Star Trek: the picture step asks about film or video instead of holding the cadence review (ADR 0016)
+        out.needs_review = bool(issues) and not needs_picture_step(ctx.episode, ctx.manifest)
         out.notes += issues
         out.measure("video.tfm_period5_pct", float(analysis["period5_agreement_pct"]))
         out.measure("video.tfm_unmatched", int(analysis["unmatched_count"]))

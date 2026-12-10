@@ -441,6 +441,12 @@ class VideoQuality(Stage):
 
         if not m.artifact("hybrid_plan"):
             return {"status": "SKIP", "reason": "no hybrid plan recorded (cadence-evidence predates it)"}
+        from fstk.media.rates import project_rates
+
+        rates = project_rates(m)
+        if not rates.ivtc:
+            return {"status": "NOT NEEDED", "reason": f"no 3:2 pulldown removed ({rates.label})",
+                    "video_segments": 0, "video_seconds": 0.0, "segments": []}
         doc = read_json(ctx.artifact_path("hybrid_plan", m))
         segs = hybrid.apply_choices([hybrid.Segment.from_dict(x) for x in doc["segments"]],
                                     m.get("video.hybrid_choices"))

@@ -57,7 +57,7 @@ def delivery_plan(manifest, *, job: str | None = None) -> dict[str, Any]:
     DVD:    stack-render → dvd-probe → dvd-alignment → cadence-evidence → video-trim →
             dvd-ld-audio → dvd-retime → frame-fixes → video-quality → encode-final → remux → qc-report →
             episode-report (stretch-preview after video-trim)
-    no DVD: stack-render → cadence-evidence → video-trim → dvd-free-audio → frame-fixes →
+    no DVD: stack-render → cadence-evidence → (picture, not Star Trek) → video-trim → dvd-free-audio → frame-fixes →
             video-quality → encode-final → remux → qc-report → episode-report (stretch-preview after video-trim)
 
     There is no PAD step: the stack master no longer contains Orc's CLV time-code PAD frames (ADR 0004).
@@ -103,14 +103,20 @@ def delivery_plan(manifest, *, job: str | None = None) -> dict[str, Any]:
         audio_done = ["retime"]
         trim_done = ["video-trim"]
     else:
+        from fstk.stages.picture import needs_picture_step
         from fstk.stages.programme_start import needs_choice
 
+        before_trim = ["cadence"]
+        if needs_picture_step(ep, manifest):
+            # not Star Trek: film, every field a frame, or interlaced (ADR 0016; asked only when unclear)
+            add("picture", "picture", ["cadence"])
+            before_trim = ["picture"]
         if needs_choice(ep, manifest):
             # not Star Trek: the person picks the start from thumbnails of the first two minutes (owner 2026-12-10)
             add("programme-start", "programme-start", ["stack-render"])
-            add("video-trim", "video-trim", ["cadence", "programme-start"])
+            add("video-trim", "video-trim", [*before_trim, "programme-start"])
         else:
-            add("video-trim", "video-trim", ["cadence"])
+            add("video-trim", "video-trim", before_trim)
         add("ld-audio", "dvd-free-audio", ["video-trim"] + (["sound"] if sound else []))
         audio_done = ["ld-audio"]
         trim_done = ["video-trim"]

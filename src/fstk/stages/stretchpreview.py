@@ -98,6 +98,10 @@ class StretchPreview(Stage):
         m = ctx.manifest
         doc = read_json(ctx.artifact_path("hybrid_plan", m))
         segs = [s for s in (hybrid.Segment.from_dict(x) for x in doc["segments"]) if s.active]
+        from fstk.media.rates import project_rates
+
+        if not project_rates(m).ivtc:
+            segs = []           # no pulldown removed (ADR 0016): no stretches are converted, nothing to preview
         run = utc_stamp()[:15].lower()
         folder = ctx.root("probe") / f"stretch-preview-{ctx.episode.slug}-{run}"
         report = ctx.root("reports") / f"stretch-preview-{run}.json"
