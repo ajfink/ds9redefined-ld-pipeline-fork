@@ -14,6 +14,7 @@ import numpy as np
 import pytest
 
 from fstk.config.profile import SCHEMA, Profile
+from fstk.core.errors import ArtifactError
 from fstk.manifest.model import Manifest
 from fstk.media.encode import final_encode_args
 from fstk.stages.remux import episode_stem, final_stem
@@ -74,6 +75,32 @@ def test_the_encode_puts_a_closed_key_frame_at_each_start():
     assert "forced-idr=1" in args[args.index("-x265-params") + 1]
     assert "-force_key_frames" not in final_encode_args(aspect="4:3", frames=100, duration_s=4.2, capture="C1",
                                                        out="o.mkv")
+
+
+def test_the_split_encode_closes_its_groups_of_pictures_and_keeps_b_frames():
+    """2026-12-11: x265's open GOPs put a key frame's leading pictures after it in the file, so the segment muxer
+    (which counts packets) cut 24/48 instead of 24/24/24. Each encoder that can split closes its GOPs, last so an
+    extra setting cannot reopen them; ordinary encodes are unchanged; SVT-AV1 cannot place the key frames."""
+    from fstk.config.output import DEFAULTS, OutputSettings
+
+    def args(encoder, keyframes, extra=""):
+        video = dict(DEFAULTS["video"], encoder=encoder, extra=extra)
+        if encoder == "av1-10":
+            video.update(chroma="420", preset=8)
+        elif encoder.startswith("x264"):
+            video.update(preset="slow")
+        return final_encode_args(aspect="4:3", frames=100, duration_s=4.2, capture="C1", out="o.mkv",
+                                 keyframes=keyframes, settings=OutputSettings(video, dict(DEFAULTS["audio"])))
+
+    x265 = args("x265-10", [1.0], extra="open-gop=1")
+    params = x265[x265.index("-x265-params") + 1]
+    assert params.endswith(":open-gop=0") and "bframes=0" not in params and "-bf" not in x265
+    x264 = args("x264-10", [1.0])
+    assert x264[x264.index("-x264-params") + 1].endswith(":open-gop=0") and "-forced-idr" in x264
+    assert "open-gop=0" not in " ".join(args("x265-10", None))            # ordinary encodes unchanged
+    with pytest.raises(ArtifactError, match="cannot put a key frame"):
+        args("av1-10", [1.0])
+    assert "-force_key_frames" not in args("av1-10", None)
 
 
 def test_lossy_tracks_are_made_again_from_the_lossless_one():
@@ -193,7 +220,7 @@ def test_an_approved_side_becomes_one_file_per_episode(prof):
     subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=160x120:rate=24000/1001", "-f",
                     "lavfi", "-i", "sine=frequency=440:sample_rate=48000", "-map", "0:v", "-map", "1:a", "-map", "1:a",
                     "-frames:v", str(frames), "-t", f"{frames / FPS:.6f}", "-c:v", "libx265", "-x265-params",
-                    "log-level=error:forced-idr=1", "-force_key_frames", keys, "-pix_fmt", "yuv420p",
+                    "log-level=error:forced-idr=1:open-gop=0", "-force_key_frames", keys, "-pix_fmt", "yuv420p",
                     "-c:a:0", "flac", "-sample_fmt:a:0", "s32", "-c:a:1", "aac", "-b:a:1", "128k", "-ac", "2",
                     "-metadata:s:a:0", "title=LD analogue stereo", "-metadata:s:a:0", "language=eng",
                     "-metadata:s:a:1", "title=compatibility", "-metadata:s:a:1", "language=eng",
@@ -216,8 +243,16 @@ def test_an_approved_side_becomes_one_file_per_episode(prof):
             "steps": [{"id": "split", "stage": "episode-split", "params": {}, "after": []}]}
     st = Engine(prof, plan, actor="op", tool_overrides={"ffmpeg": FFmpeg("ffmpeg", "ffprobe")}).run()["steps"]["split"]
     assert st["status"] == "passed", st.get("issues")
+    src_info = json.loads(subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+                                          "stream=has_b_frames", "-of", "json", str(out / name)],
+                                         capture_output=True, text=True, check=True).stdout)
+    assert src_info["streams"][0]["has_b_frames"] > 0                     # B-frames stay on with closed GOPs
     for k in range(3):
         f = out / f"Columbo - S02E0{k + 1} - LD.mkv"
+        decoded = subprocess.run(["ffprobe", "-v", "error", "-count_frames", "-select_streams", "v:0",
+                                  "-show_entries", "stream=nb_read_frames", "-of", "csv=p=0", str(f)],
+                                 capture_output=True, text=True, check=True).stdout.strip()
+        assert decoded == "24"                                             # whole pictures, not only packets
         info = json.loads(subprocess.run(["ffprobe", "-v", "error", "-count_packets", "-show_streams", "-show_format",
                                           "-of", "json", str(f)], capture_output=True, text=True, check=True).stdout)
         v = next(s for s in info["streams"] if s["codec_type"] == "video")
@@ -230,3 +265,39 @@ def test_an_approved_side_becomes_one_file_per_episode(prof):
                           "-f", "s32le", "-"], capture_output=True, check=True).stdout
     t0, t1 = Fraction(24 * 1001, 24000), Fraction(48 * 1001, 24000)
     assert len(raw) // 8 == round(t1 * 48000) - round(t0 * 48000)      # the sound cut at the exact sample
+
+
+@pytest.mark.media
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg")
+def test_an_open_gop_side_is_refused_and_nothing_is_written(prof):
+    """A key frame that opens a GOP (its leading pictures after it in the file) is not packet n: the muxer would cut
+    elsewhere, so the split refuses before cutting and publishes nothing (x264 open-gop reproduces it with FFmpeg
+    6.1; x265's default did with FFmpeg 9.0.2)."""
+    m = side()
+    ep = m.episode
+    out = prof.root("out", ep)
+    out.mkdir(parents=True)
+    frames, points = 72, [24, 48]
+    keys = ",".join(f"{(p - 0.5) / FPS:.6f}" for p in points)
+    name = "Columbo - S02E01-E03 - LD.mkv"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=160x120:rate=24000/1001", "-f",
+                    "lavfi", "-i", "sine=frequency=440:sample_rate=48000", "-map", "0:v", "-map", "1:a",
+                    "-frames:v", str(frames), "-t", f"{frames / FPS:.6f}", "-c:v", "libx264", "-bf", "3",
+                    "-x264-params", "open-gop=1:b-pyramid=normal", "-force_key_frames", keys, "-pix_fmt", "yuv420p",
+                    "-c:a", "flac", str(out / name)], check=True)
+    m.set("video.frames", frames, by="t")
+    m.set("video.duration_s", frames / FPS, by="t")
+    m.set_artifact("padfixed", root="out", name=name)
+    m.set("video.splits", {"points": points, "master_frames": [30, 60], "by": "op",
+                           "chosen_utc": "2026-12-10T00:00:00Z"}, by="op")
+    m.set("deliverable.audio_layout", [{"role": "ld", "codec": "flac", "codec_name": "flac", "channels": 2,
+                                        "bitrate_kbps": 0, "title": "LD", "default": True}], by="t")
+    m.set("qc.video_md5", "x" * 32, by="op")
+    EpisodeWorkspace(prof, ep).store.create(m, by="t", reason="setup")
+    from fstk.tools.ffmpeg import FFmpeg
+
+    plan = {"schema": PLAN_SCHEMA, "episode": str(ep), "job": "x",
+            "steps": [{"id": "split", "stage": "episode-split", "params": {}, "after": []}]}
+    st = Engine(prof, plan, actor="op", tool_overrides={"ffmpeg": FFmpeg("ffmpeg", "ffprobe")}).run()["steps"]["split"]
+    assert st["status"] == "failed" and "closed group of pictures" in " ".join(st.get("issues") or [])
+    assert sorted(p.name for p in out.glob("*.mkv")) == [name]             # no episode file published

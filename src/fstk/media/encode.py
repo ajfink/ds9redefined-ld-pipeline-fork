@@ -73,6 +73,11 @@ PRESETS = ("ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "sl
 DEFAULT_PRESET = "slow"
 
 
+#: encoders whose key frames FFmpeg can place at each episode start (ADR 0018). SVT-AV1 through FFmpeg ignores
+#: -force_key_frames (checked 2026-12-11, SVT-AV1 1.7 / FFmpeg 6.1, with and without force-key-frames=1).
+SPLIT_ENCODERS = ("libx265", "libx264", "ffv1")
+
+
 def final_encode_args(*, aspect: str, frames: int, duration_s: float, capture: str, out: str,
                       chroma: str | None = None, preset: str | None = None, settings=None,
                       pass_no: int | None = None, stats: str | None = None, rates=None,
@@ -108,9 +113,20 @@ def final_encode_args(*, aspect: str, frames: int, duration_s: float, capture: s
     codec = video_args(settings, base_params=base, pass_no=pass_no, stats=stats, colour=(prim, trc, mat))
     forced: list[str] = []
     if keyframes:
+        if settings.encoder.codec not in SPLIT_ENCODERS:
+            raise ArtifactError(f"{settings.encoder.label} cannot put a key frame at each episode start through "
+                                "FFmpeg: choose an H.265, H.264 or FFV1 encode for a side with several episodes")
         forced = ["-force_key_frames", ",".join(f"{t:.6f}" for t in keyframes)]
         if settings.encoder.codec == "libx264":
             forced += ["-forced-idr", "1"]
+        # a closed group of pictures at each start, last so a person's extra settings cannot reopen it. With open
+        # GOPs (x265's default) the key frame's leading pictures follow it in the file, so it is not packet n of
+        # the stream, and the segment muxer, which counts packets, cuts in the wrong place (2026-12-11, x265 with
+        # FFmpeg 9.0.2: parts of 24 and 48 frames for 24/24/24). B-frames stay on.
+        for opt in ("-x265-params", "-x264-params"):
+            if opt in codec:
+                i = codec.index(opt) + 1
+                codec[i] = f"{codec[i]}:open-gop=0"
     target = ["-f", "null", "-"] if pass_no == 1 else [out]
     if rates is None or rates.ivtc:
         title = ["-metadata:s:v:0", f"title=LaserDisc {capture}, measured IVTC, 23.976p"]

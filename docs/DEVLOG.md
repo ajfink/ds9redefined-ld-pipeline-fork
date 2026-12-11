@@ -3838,3 +3838,28 @@ From the Mac's S03E03 bundle (CP188):
 
 Tests: test_quality_geometry + 1, test_quality_report + 1, test_audio_quality_stage (the counts), test_review_fixes
 + 1. Full suite 1188 passed.
+
+## CP193 — Episode splits need closed GOPs (2026-12-11)
+
+Another agent's report: `test_an_approved_side_becomes_one_file_per_episode` failed with FFmpeg 9.0.2. x265's
+default open GOPs put a forced key frame's leading B-pictures after it in the file. The segment muxer counts
+packets, so the key frame of output frame 48 was packet 47 and the cut made parts of 24 and 48 frames, not
+24/24/24. `forced-idr=1` alone did not close it there. It did not reproduce with this container's FFmpeg 6.1 / x265
+3.5; x264 with `open-gop=1` reproduces the same failure here (parts of 45 and 24, with decode errors).
+
+- `media/encode.final_encode_args`: with episode-split key frames, `:open-gop=0` is appended last to
+  `-x265-params` / `-x264-params`, so a person's extra settings cannot reopen it. B-frames stay on. Ordinary
+  encodes are unchanged.
+- `SPLIT_ENCODERS` (x265, x264, FFV1): SVT-AV1 through FFmpeg ignores `-force_key_frames` (checked here with
+  SVT-AV1 1.7, with and without `force-key-frames=1`), so a split encode with it is refused with a clear message.
+  FFV1 is intra-only.
+- `stages/splits.EpisodeSplit`: before cutting, each split point must be packet n, a key frame, with exactly the
+  pictures before it in time ahead of it in the file (`_not_closed`); otherwise it refuses ("encode the side
+  again"). After cutting, the parts' packet counts must equal the episode lengths, and an extra part fails too.
+  Nothing is published unless every part passes, as before.
+- `-segment_times` was not used: the other agent found it gives uneven parts.
+
+Tests: test_episode_splits + 2 (the encode arguments per encoder; an open-GOP side refused with no files written)
+and the real-FFmpeg split test now checks each part's decoded frame count and that the source keeps B-frames.
+With the GOP check switched off, the cut-count check alone also fails closed. Not run with FFmpeg 9.0.2 here
+(this container has 6.1.1). Full suite 1190 passed.

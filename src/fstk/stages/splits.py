@@ -325,11 +325,18 @@ class EpisodeSplit(Stage):
         bounds, rate = d["bounds"], Fraction(d["rate"])
         info = ff._probe_json(["-show_streams", "-show_format"], src, what="streams")
         streams = info.get("streams") or []
-        key = self._keyframes(ff, src)
+        idx = ff.packet_index(src)
+        key = self._keyframes(idx)
         missing = [b for b in bounds[1:-1] if b not in key]
         if missing:
             raise ArtifactError(f"no key frame at output frame(s) {missing}: encode the side again (its encode puts "
                                 "one at each episode start)")
+        open_gop = self._not_closed(idx, bounds[1:-1])
+        if open_gop:
+            # the segment muxer counts packets: a key frame whose leading pictures follow it in the file (an open
+            # GOP) is not packet n, and the cut would land elsewhere
+            raise ArtifactError(f"the key frame at output frame(s) {open_gop} does not start a closed group of "
+                                "pictures, so the picture cannot be cut there exactly: encode the side again")
         ctx.report(0.05, "cutting the picture at the episode starts (stream copy)")
         seg = work / "video-%03d.mkv"
         for old in work.glob("video-*.mkv"):
@@ -338,8 +345,12 @@ class EpisodeSplit(Stage):
                 "-segment_frames", ",".join(str(b) for b in bounds[1:-1]), "-reset_timestamps", "1", str(seg)],
                name="episode-split-video", cancel=ctx.cancel)
         videos = [work / f"video-{k:03d}.mkv" for k in range(len(bounds) - 1)]
-        if not all(v.is_file() for v in videos):
+        if not all(v.is_file() for v in videos) or (work / f"video-{len(videos):03d}.mkv").exists():
             raise ArtifactError(f"the picture was not cut into {len(videos)} parts")
+        cut = [ff.count_packets(v, "v:0", cancel=ctx.cancel) for v in videos]
+        want = [b - a for a, b in itertools.pairwise(bounds)]
+        if cut != want:
+            raise ArtifactError(f"the picture was cut into parts of {cut} frames, not {want}: nothing was written")
         checks, outs = [], [Path(o) for o in d["outs"]]
         for k, (a, b) in enumerate(itertools.pairwise(bounds)):
             ctx.check_cancel()
@@ -404,10 +415,23 @@ class EpisodeSplit(Stage):
         return out
 
     @staticmethod
-    def _keyframes(ff, path: Path) -> set[int]:
-        idx = ff.packet_index(path)
+    def _keyframes(idx: dict) -> set[int]:
+        """Output frames (presentation order) that are key frames."""
         order = sorted(range(len(idx["pts"])), key=lambda i: idx["pts"][i])
         return {n for n, i in enumerate(order) if idx["key"][i]}
+
+    @staticmethod
+    def _not_closed(idx: dict, points: list[int]) -> list[int]:
+        """The split points where packet n of the file is not the key frame of output frame n with exactly the
+        pictures before it in time ahead of it in the file (a closed GOP), so a cut after n packets is not a cut
+        at output frame n."""
+        order = sorted(range(len(idx["pts"])), key=lambda i: idx["pts"][i])
+        rank = {i: n for n, i in enumerate(order)}
+        bad = []
+        for p in points:
+            if p >= len(order) or not idx["key"][p] or rank[p] != p or any(rank[i] >= p for i in range(p)):
+                bad.append(p)
+        return bad
 
     @staticmethod
     def _check(ctx, ff, path: Path, frames: int, seconds: float, n: int) -> dict:
