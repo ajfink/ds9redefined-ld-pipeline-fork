@@ -1937,16 +1937,22 @@ class MainWindow(QMainWindow):
             item = self.services.queue_item(plan["episode"])
         except (FstkError, OSError, ValueError, KeyError):
             return False
-        if item is None or item.status not in (RUNNING, QUEUED, HELD) or str(item.plan) == str(path):
+        store = self.queue_runner.store
+        mine = [i for i in store.items if i.episode == item.episode and i.status in (RUNNING, QUEUED, HELD)] \
+            if item is not None else []
+        if not mine or all(str(i.plan) == str(path) for i in mine):
             return False
-        if item.status in (QUEUED, HELD):
+        running = next((i for i in mine if i.status == RUNNING), None)
+        if running is None:
+            # waiting (perhaps more than one, Legion 2026-12-10): this plan takes their place
             try:
-                self.queue_runner.store.replace_plan(item.id, path, plan["job"])
+                store.supersede(str(item.episode), path, plan["job"])
             except FstkError:
                 return False
             self.queue_panel.refresh()
             self.set_banner(f"{what} — {item.episode}'s waiting {item.kind} will run with it.", "info")
             return True
+        item = running
         if QMessageBox.question(
                 self, "Stop the running work?",
                 f"{item.episode}'s {item.kind} is running ({item.step or 'working'}). {what} needs it to run again "
@@ -1976,8 +1982,16 @@ class MainWindow(QMainWindow):
             self.set_banner(f"{what} — the running work did not stop; stop it on the Queue tab, then choose again.",
                             "warn")
             return
-        with contextlib.suppress(FstkError):
-            self.queue_runner.store.remove(item_id)        # the stopped job: the new plan carries its finished steps
+        from fstk.core.fsio import read_json
+
+        try:
+            # the stopped job and any other waiting or stopped delivery of the episode give way to this plan (its
+            # finished steps are carried over); otherwise the queue would run one of them instead
+            plan = read_json(path)
+            self.queue_runner.store.supersede(str(plan["episode"]), path, plan["job"])
+        except (FstkError, OSError, ValueError, KeyError) as exc:
+            self.set_banner(f"{what} — could not start: {exc}", "warn")
+            return
         if self.start_plan(path):
             self.set_banner(f"{what} — the work has started. Follow it on the Progress tab.", "good")
         else:

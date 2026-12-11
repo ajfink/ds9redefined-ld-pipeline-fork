@@ -275,6 +275,7 @@ class QueueStore:
                 if it.episode == episode and it.status in ATTENTION and it.job == job:
                     it.plan, it.status, it.detail, it.finished_utc = plan, QUEUED, "carries on where it stopped", ""
                     it.added_utc = utc_now_iso()
+                    self._drop_stopped(episode, kind, keep=it.id)
                     self.save()
                     return it, True
             parts = None
@@ -286,6 +287,29 @@ class QueueStore:
             self.items.append(it)
             self.save()
             return it, True
+
+    def _drop_stopped(self, episode: str, kind: str, keep: str = "") -> None:
+        """When a stopped job is restarted, other stopped items of the same work for the episode leave the queue: one
+        episode never has two deliveries waiting to run one after the other (Legion 2026-12-10: restarting the older
+        delivery left the newer stopped one in the queue, and it ran afterwards). Their jobs stay on disk. Caller
+        holds the lock."""
+        if kind == "run":
+            return
+        self.items = [i for i in self.items if not (i.episode == episode and i.kind == kind and i.id != keep
+                                                    and i.status in ATTENTION)]
+
+    def supersede(self, episode: str, plan: str | Path, job: str) -> Item:
+        """This plan replaces every waiting or stopped item of the same work for the episode (a choice made in a
+        review window). A running item must be stopped first."""
+        kind = kind_of_job(job)
+        with self.lock:
+            if any(i.episode == episode and i.kind == kind and i.status == RUNNING for i in self.items):
+                raise FstkError(f"{episode}'s {kind} is running; stop it first")
+            self.items = [i for i in self.items if not (i.episode == episode and i.kind == kind
+                                                        and i.status in (QUEUED, HELD, *ATTENTION))]
+            self.save()
+        item, _new = self.add_plan(episode, plan, job)
+        return item
 
     def replace_plan(self, item_id: str, plan: str | Path, job: str) -> Item:
         """A waiting item takes a newer plan for its episode (a choice made in a review window while it waited), so

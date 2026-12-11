@@ -275,3 +275,33 @@ def test_a_lossless_intermediate_that_cannot_be_resumed_does_not_fail_the_step(e
     report = json.loads(next(prof.root("reports", EP).glob("quality-video-*.json")).read_text())
     assert report["lossless_intermediate"]["used"] is False
     assert "could not be proven complete" in report["lossless_intermediate"]["note"]
+
+
+def test_a_scan_that_ends_early_or_is_cancelled_never_passes(env):
+    """Legion 2026-12-10: the app closed during video-quality's scan; iter_planes ended quietly on the cancel and the
+    step passed on 1393 of 66178 frames. A cancel now raises, and a scan short of the chain's frames is an error."""
+    import threading
+
+    import fstk.stages.quality as q
+    from fstk.core.errors import ArtifactError, WorkflowError
+    from fstk.stages.base import StageContext
+
+    prof, ws = env
+    script = prof.root("scripts", EP) / "ivtc-encode.vpy"
+    d = {"frames": FRAMES, "conceal": True, "chroma": "422"}
+    info = FakeVS().info(script)
+
+    class Short(FakeVS):
+        def iter_planes(self, script, first=None, last=None, cancel=None):
+            for i, p in enumerate(super().iter_planes(script, first, last, cancel), start=first or 0):
+                if i == 30:
+                    return                                  # a quiet early end
+                yield p
+
+    ctx = StageContext(prof, EP, ws.store, "op")
+    with pytest.raises(ArtifactError, match="up to 29"):
+        q.VideoQuality()._scan(ctx, Short(), script, d, info)
+    ctx = StageContext(prof, EP, ws.store, "op", cancel=threading.Event())
+    ctx.cancel.set()
+    with pytest.raises(WorkflowError, match="cancelled"):
+        q.VideoQuality()._scan(ctx, Short(), script, d, info)

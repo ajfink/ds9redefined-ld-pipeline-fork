@@ -22,7 +22,7 @@ from datetime import UTC
 from fractions import Fraction
 from pathlib import Path
 
-from fstk.core.errors import ArtifactError, FstkError, GateError
+from fstk.core.errors import ArtifactError, FstkError, GateError, WorkflowError
 from fstk.core.fsio import atomic_write_json
 from fstk.core.timeutil import utc_now_iso
 from fstk.media import fidelity as fid
@@ -321,6 +321,8 @@ def _read_source_luma(vs, script: Path, runs, *, cancel=None) -> dict:
                 got = {i: p.y for i, p in enumerate(vs.iter_planes(script, run[0], run[-1], cancel=cancel),
                                                     start=run[0])}
                 break
+            except WorkflowError:
+                raise                                    # cancelled: not a vspipe failure to retry
             except FstkError:
                 if attempt == 2:
                     break

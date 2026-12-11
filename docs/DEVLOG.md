@@ -3790,3 +3790,31 @@ material, a dark scene.
 
 Tests: test_programme_start + 1 (a waiting item takes the plan; a running one is stopped with a yes and the plan
 starts after); test_qc_stage + 2 (black in a dark scene passes; the neighbour rule). Full suite 1183 passed.
+
+## CP191 — The choice really runs; a cancelled scan never passes (2026-12-10)
+
+Legion, S04E15 on CP190, two problems in one bundle.
+
+**Programme start… still did not run.** The queue held two deliveries for S04E15: the old job (running) and the
+15:04 "Include everything" job (stopped earlier, then waiting behind it). CP190 stopped the running one and
+removed it, but the new plan was then handed to `add_plan`, which found the other waiting delivery and returned
+it. That one ran (Include everything again), and the new plan never did.
+
+- `QueueStore.supersede(episode, plan, job)`: every waiting or stopped item of the same work for the episode
+  leaves the queue and this plan takes their place (a running one must be stopped first). `_supersede` /
+  `_after_stop` use it, so a review-window choice is what runs.
+- `add_plan`, carrying a stopped job on (restart from a step): the episode's other stopped items of the same work
+  leave the queue (`_drop_stopped`), so a second delivery does not come back after the restarted one. Their jobs
+  stay on disk.
+
+**video-quality passed on 1393 of 66178 frames.** The app was closed mid-scan. `iter_planes` ended quietly on
+the cancel, the scan took the frames so far for the whole episode, and the step went on to "levels, geometry,
+decisions" and passed.
+
+- `tools/vapoursynth.iter_planes` raises WorkflowError("cancelled by operator") on a cancel, instead of ending.
+  encode's fidelity read re-raises it instead of retrying.
+- `VideoQuality._scan_frames` checks the cancel and that the last frame read is the chain's last; otherwise
+  ArtifactError, never a pass.
+
+Tests: test_programme_start + 1 and the supersede test extended (a held second delivery); test_quality_stage + 1.
+Full suite 1185 passed (test_lossless_segments_survive_an_interrupted_scan is the known -n 4 flake; it passes alone).

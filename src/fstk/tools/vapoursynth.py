@@ -175,7 +175,11 @@ class VapourSynth:
                         tee("frame", line + buf)
                     yield split_frames(buf, width, height, pix)[0]
                     if cancel is not None and cancel.is_set():
-                        return
+                        # never a quiet early end: a reader would take the frames so far for the whole clip
+                        # (Legion 2026-12-10: video-quality passed on 1393 of 66178 frames when the app closed)
+                        from fstk.core.errors import WorkflowError
+
+                        raise WorkflowError("cancelled by operator")
                 if proc.wait() != 0:
                     raise ToolError(f"vspipe failed reading {script}: {why()}")
             finally:

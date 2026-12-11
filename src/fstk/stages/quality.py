@@ -257,7 +257,9 @@ class VideoQuality(Stage):
 
     def _scan_frames(self, ctx, planes, first, resume_at, frames, want, samples_y, metrics, found, flagged_frames,
                      fixes, residual, win, pending, grain_default, d, checkpoint):
+        last = first - 1
         for i, p in enumerate(planes, start=first):
+            last = i
             if i < resume_at:
                 pending.append((i, p.y))
                 if len(pending) == 3:
@@ -301,6 +303,10 @@ class VideoQuality(Stage):
                             fixes.append(fix)
                         else:
                             residual.append({"frame": jc, "x": b.x, "y": b.y, "w": b.w, "h": b.h, "reason": why})
+        ctx.check_cancel()
+        if last != frames - 1:
+            # the chain ended early: the scan is not of the whole episode, so nothing is decided from it
+            raise ArtifactError(f"the scan read frames up to {last}, the chain has {frames}: run video-quality again")
         return samples_y, metrics, found, fixes, residual, flagged_frames
 
     def run(self, ctx, plan):

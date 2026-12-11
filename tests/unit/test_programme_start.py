@@ -279,9 +279,18 @@ def test_a_choice_made_while_the_episode_waits_or_runs_is_not_dropped(tmp_path, 
                            queue_runner=SimpleNamespace(store=store, cancel=cancelled.append),
                            start_plan=lambda p: started.append(p) or True)
     fake._after_stop = lambda *a, **k: MainWindow._after_stop(fake, *a, **k)
+    # a second, older delivery waiting behind it (Legion 2026-12-10: it ran instead of the choice)
+    held = ws.state_dir / "plans" / "delivery-ds9-s04e15-held.plan.json"
+    held.write_text(json.dumps({**doc, "job": "delivery-ds9-s04e15-held"}))
+    store.items.append(type(item)("h1", str(TREK), "delivery", plan=str(held), job="delivery-ds9-s04e15-held",
+                                  added_utc="x", status="held"))
     assert MainWindow._supersede(fake, str(new), "Finding where the programme starts")
-    assert store.get(item.id).plan == str(new) and started == []          # the waiting item runs the choice
+    open_items = [i for i in store.items if i.episode == str(TREK) and i.kind == "delivery"]
+    assert [i.plan for i in open_items] == [str(new)] and started == []     # the choice alone waits to run
     assert not MainWindow._supersede(fake, str(new), "again")               # same plan: nothing to do
+    item = open_items[0]
+    store.items.append(type(item)("h2", str(TREK), "delivery", plan=str(held), job="delivery-ds9-s04e15-held",
+                                  added_utc="x", status="stopped"))
     store.get(item.id).status = RUNNING
     newer = Path(str(new).replace(".plan.json", "-newer.plan.json"))
     newer.write_text(Path(new).read_text())
@@ -292,4 +301,24 @@ def test_a_choice_made_while_the_episode_waits_or_runs_is_not_dropped(tmp_path, 
     assert cancelled == [item.id] and started == [] and calls               # waits for the step to stop
     store.get(item.id).status = "stopped"
     calls.pop()()
-    assert started == [str(newer)] and all(i.id != item.id for i in store.items)
+    assert started == [str(newer)]
+    assert [i.plan for i in store.items if i.episode == str(TREK) and i.kind == "delivery"] == [str(newer)]
+
+
+def test_restarting_a_stopped_delivery_drops_the_other_stopped_one(tmp_path):
+    """Legion 2026-12-10: restart-from on the older delivery left the newer stopped delivery in the queue; it came
+    back and ran after the restarted one. Restarting a stopped job now drops the episode's other stopped deliveries
+    (their jobs stay on disk)."""
+    from fstk.workflow.queue import STOPPED, QueueStore
+
+    store = QueueStore(tmp_path / "queue.json")
+    old, _ = store.add_plan(str(TREK), tmp_path / "old.json", "delivery-ds9-s04e15-old")
+    new, _ = store.add_plan(str(TREK), tmp_path / "new.json", "delivery-ds9-s04e15-new")
+    assert new is old                                   # one waiting delivery per episode
+    old.status = STOPPED
+    newer, made = store.add_plan(str(TREK), tmp_path / "new.json", "delivery-ds9-s04e15-new")
+    assert made and newer is not old
+    newer.status = STOPPED
+    again, made = store.add_plan(str(TREK), tmp_path / "old.json", "delivery-ds9-s04e15-old")
+    assert made and again is old
+    assert [i.job for i in store.items if i.kind == "delivery"] == ["delivery-ds9-s04e15-old"]
