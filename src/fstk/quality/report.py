@@ -68,14 +68,23 @@ def _audio_rows(a: dict) -> list[dict]:
     rows: list[dict] = []
     ld = a.get("ld", {})
     if ld:
-        left = len(ld.get("left_as_captured", []))
-        rows.append(_row("Audio", "LD clicks/gaps", "FLAG" if left else "PASS",
-                         f"{ld.get('events_found', 0)} found, {ld.get('repaired', 0)} repaired by prediction, "
-                         f"{left} left as captured"))
+        if "left_count" in ld:
+            left, prog = int(ld["left_count"]), int(ld.get("left_programme_material", 0))
+            defects = left - prog                     # long gaps and the rest: what a person should hear
+            detail = (f"{ld.get('events_found', 0)} found, {ld.get('repaired', 0)} repaired by prediction, {left} left "
+                      f"as captured ({prog} look like programme material, {ld.get('left_long_gaps', 0)} gaps too "
+                      f"long to fill, {ld.get('left_other', 0)} other)")
+        else:                                         # reports before CP192 kept only up to 300 examples
+            defects = left = len(ld.get("left_as_captured", []))
+            detail = (f"{ld.get('events_found', 0)} found, {ld.get('repaired', 0)} repaired by prediction, "
+                      f"{left} left as captured (examples only)")
+        rows.append(_row("Audio", "LD clicks/gaps", "FLAG" if defects else "PASS", detail))
         lo = ld.get("loudness") or {}
         if lo:
+            lra = lo.get("lra_lu", lo.get("lra"))
+            peak = lo.get("true_peak_dbfs", lo.get("true_peak_dbtp"))
             rows.append(_row("Audio", "loudness (R128, not normalised)", "NOTE",
-                             f"{lo.get('integrated_lufs')} LUFS, LRA {lo.get('lra')}, true peak {lo.get('true_peak_dbtp')} dBTP"))
+                             f"{lo.get('integrated_lufs')} LUFS, LRA {lra} LU, true peak {peak} dBTP"))
     for f in a.get("flags", []):
         rows.append(_row("Audio", f.get("check", "channel/phase"), "FLAG", str(f.get("detail", f))))
     f5 = a.get("fiveone", {})

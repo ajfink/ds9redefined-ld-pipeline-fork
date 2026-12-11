@@ -71,3 +71,4 @@ def test_repairs_short_defects_only_and_is_bit_identical_elsewhere(env):
     import json
     rep = json.loads((prof.root("reports", EP) / m.artifact("audio_quality_report")["name"]).read_text())
     assert rep["ld"]["left_as_captured"] and "longer than" in rep["ld"]["left_as_captured"][0]["why"]
+    assert rep["ld"]["left_count"] == 1 and rep["ld"]["left_long_gaps"] == 1 and rep["ld"]["left_programme_material"] == 0

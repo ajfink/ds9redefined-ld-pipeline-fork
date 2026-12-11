@@ -47,3 +47,20 @@ def test_equally_ranked_moments_are_spread_over_the_episode_not_the_opening():
     ms = report.pick_moments(None, None, None, fixes, duration_s=100.0, frames=2400, limit=4)
     assert len(ms) == 4
     assert max(m["time_s"] for m in ms) > 50
+
+
+def test_audio_row_counts_everything_left_and_reads_the_loudness_it_was_given():
+    """Mac 2026-12-10, S03E03: "300 left as captured" was the length of the example list (213,962 were left, nearly
+    all programme material the detector caught), and the loudness row read keys the report never had (LRA None)."""
+    from fstk.quality.report import _audio_rows
+
+    ld = {"events_found": 219211, "repaired": 5249, "left_count": 213962, "left_programme_material": 213960,
+          "left_long_gaps": 2, "left_other": 0, "left_as_captured": [{"time_s": 1.0}] * 300,
+          "loudness": {"integrated_lufs": -24.5, "lra_lu": 11.7, "true_peak_dbfs": -2.2}}
+    rows = {r["check"]: r for r in _audio_rows({"ld": ld})}
+    clicks = rows["LD clicks/gaps"]
+    assert clicks["status"] == "FLAG" and "213962 left as captured (213960 look like programme material, 2 gaps" \
+        in clicks["detail"]
+    assert rows["loudness (R128, not normalised)"]["detail"] == "-24.5 LUFS, LRA 11.7 LU, true peak -2.2 dBTP"
+    ld.update(left_count=5, left_programme_material=5, left_long_gaps=0)
+    assert {r["check"]: r for r in _audio_rows({"ld": ld})}["LD clicks/gaps"]["status"] == "PASS"

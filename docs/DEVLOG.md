@@ -3818,3 +3818,23 @@ decisions" and passed.
 
 Tests: test_programme_start + 1 and the supersede test extended (a held second delivery); test_quality_stage + 1.
 Full suite 1185 passed (test_lossless_segments_survive_an_interrupted_scan is the known -n 4 flake; it passes alone).
+
+## CP192 — The Mac report's false alarms (2026-12-10)
+
+From the Mac's S03E03 bundle (CP188):
+
+- **Aspect FAIL:** `quality.geometry.check_colour_tags` compares the DAR within the same 1e-4 tolerance as the SAR.
+  A DAR measured from the DVD (189857:145760) goes out through ffmpeg's `-aspect`, whose terms are at most 255,
+  as 155:119, 8 ppm apart; the exact comparison failed every such episode. 4:3 against it still fails.
+- **"300 left as captured":** that was the length of the example list. audio-quality now records `left_count`,
+  `left_programme_material` (the detector's catches the prediction check says are programme: a drum hit, a
+  consonant), `left_long_gaps` and `left_other`, and keeps up to 300 examples, defects first. The report's
+  "LD clicks/gaps" row gives the counts and flags only what is not programme material. Reports from before CP192
+  read as before, marked "examples only".
+- **Loudness "LRA None, true peak None":** the report read `lra` / `true_peak_dbtp`; the audio report has
+  `lra_lu` / `true_peak_dbfs` (both read now).
+- **Share warnings:** `SharedTree.peers` says "could not list the other machines" once until the folder lists
+  again (then "listed again"), not every two seconds (4,250 lines in two hours on the Mac).
+
+Tests: test_quality_geometry + 1, test_quality_report + 1, test_audio_quality_stage (the counts), test_review_fixes
++ 1. Full suite 1188 passed.

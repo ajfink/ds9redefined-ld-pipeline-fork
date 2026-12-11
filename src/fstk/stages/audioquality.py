@@ -31,6 +31,24 @@ LABELS_51 = ["FL", "FR", "FC", "LFE", "BL", "BR"]
 LOSSLESS = {"flac", "pcm_s16le", "pcm_s24le", "pcm_s32le", "truehd", "alac"}
 
 
+#: what "left as captured" means: most are programme material the click detector caught (a drum hit, a consonant)
+PROGRAMME = "looks like programme material"
+
+
+def left_summary(skipped: list) -> dict:
+    """The events left as captured, counted by why (Mac 2026-12-10: the report said 300, the length of the example
+    list, while 213,962 were left). Examples: up to 300, defects first, then programme material."""
+    def row(b, e, why):
+        return {"time_s": round(b + e.start / 48000, 3), "kind": e.kind, "amount": round(e.amount, 2), "why": why}
+
+    programme = [x for x in skipped if x[2].startswith(PROGRAMME)]
+    other = [x for x in skipped if not x[2].startswith(PROGRAMME)]
+    long_gaps = [x for x in other if x[1].kind == "gap" and "longer than" in x[2]]
+    return {"left_count": len(skipped), "left_programme_material": len(programme),
+            "left_long_gaps": len(long_gaps), "left_other": len(other) - len(long_gaps),
+            "left_as_captured": [row(*x) for x in (other + programme)[:300]]}
+
+
 @register
 class AudioQuality(Stage):
     id = "audio-quality"
@@ -109,8 +127,7 @@ class AudioQuality(Stage):
 
         report: dict = {"schema": SCHEMA, "created_utc": utc_now_iso(), "episode": str(ctx.episode),
                         "ld": {"codec": info.raw.get("codec_name"), "events_found": len(events), "repaired": len(repaired),
-                               "left_as_captured": [{"time_s": round(b + e.start / 48000, 3), "kind": e.kind,
-                                                     "amount": round(e.amount, 2), "why": why} for b, e, why in skipped][:300]}}
+                               **left_summary(skipped)}}
         finished = None
         if repaired:
             ctx.report(0.75, "writing repaired LD audio (24-bit FLAC)")

@@ -40,6 +40,8 @@ from fstk.manifest.store import MANIFEST_NAME, ManifestStore
 from . import portable
 from .device import DeviceIdentity, claim_folder, load_or_create
 
+#: shared folders whose machine list failed and has not listed since (the warning is said once)
+_UNLISTED: set[str] = set()
 STATUS_SCHEMA = "fstk-shared-episode-status-v1"
 SNAPSHOT_SCHEMA = "fstk-shared-snapshot-v1"
 HANDOFF_MARKER = "handoff.json"
@@ -126,14 +128,24 @@ class SharedTree:
         """The other machines in the shared folder. A folder on a network share can fail to list for a moment
         (the Mac, 2026-12-07: ``OSError: [Errno 22] Invalid argument`` listing ``FSTK Shared/devices`` on SMB while
         the app updated, and opening the episode list crashed the window): then none are listed this time."""
+        log = logging.getLogger("fstk.shared")
         try:
             if not self.devices.is_dir():
                 return []
-            return sorted(p.name for p in self.devices.iterdir()
-                          if p.is_dir() and p.name != self.device and (p / "device.json").is_file())
+            found = sorted(p.name for p in self.devices.iterdir()
+                           if p.is_dir() and p.name != self.device and (p / "device.json").is_file())
         except OSError as exc:
-            logging.getLogger("fstk.shared").warning("could not list the other machines in %s: %s", self.devices, exc)
+            # said once until it lists again (the Mac 2026-12-10: 4,250 lines in two hours while the share was gone)
+            key = str(self.devices)
+            if key not in _UNLISTED:
+                _UNLISTED.add(key)
+                log.warning("could not list the other machines in %s: %s (said once until it lists again)",
+                            self.devices, exc)
             return []
+        if str(self.devices) in _UNLISTED:
+            _UNLISTED.discard(str(self.devices))
+            log.info("the other machines in %s are listed again", self.devices)
+        return found
 
     # ------------------------------------------------------------------ presence
     def presence(self, episode: EpisodeId) -> list[Presence]:

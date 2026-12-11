@@ -365,7 +365,9 @@ def check_colour_tags(stream: dict, *, expect_dar: str | None = None, expect_sar
     for key, want in (("sample_aspect_ratio", expect_sar), ("display_aspect_ratio", expect_dar)):
         if want:
             got = stream.get(key)
-            same = got == want or (key == "sample_aspect_ratio" and _same_ratio(got, want, SAR_TOLERANCE))
+            # both within tolerance: the muxer re-reduces the SAR, and ffmpeg's ``-aspect`` signals the DAR with
+            # terms of at most 255 (Mac 2026-12-10, S03E03: 189857:145760 went out as 155:119, 8 ppm apart)
+            same = got == want or _same_ratio(got, want, SAR_TOLERANCE)
             rows.append({"check": key, "value": got, "expected": want, "status": "PASS" if same else "FAIL"})
     return rows
 
@@ -374,7 +376,7 @@ SAR_TOLERANCE = 1e-4          # the muxer re-reduces a signalled SAR to bounded 
 
 
 def _same_ratio(got, want, tolerance: float) -> bool:
-    """Two ``n:d`` ratios that are equal within ``tolerance`` (relative); the DAR check stays exact."""
+    """Two ``n:d`` ratios that are equal within ``tolerance`` (relative)."""
     try:
         a, b = (Fraction(*[int(x) for x in str(v).split(":")]) for v in (got, want))
     except (ValueError, ZeroDivisionError, TypeError):

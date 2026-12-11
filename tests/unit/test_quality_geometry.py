@@ -81,3 +81,17 @@ def test_registration_finds_where_the_dvd_sits_on_the_ld_and_sets_the_pixel_shap
     assert checks["top"]["status"] == "PASS" and checks["left"]["status"] == "PASS"
     cut = {c["side"]: c for c in dvd_cross_check(Crop(20, 4, 4, 0), 320, 200, reg, Crop(0, 0, 0, 0), 296, 190)}
     assert cut["left"]["status"] == "FLAG" and "trims picture the DVD shows" in cut["left"]["note"]
+
+
+def test_a_measured_dar_signalled_with_small_terms_passes():
+    """Mac 2026-12-10, S03E03: a DAR measured from the DVD (189857:145760) goes out through ffmpeg's -aspect, whose
+    terms are at most 255, as 155:119 (8 ppm apart). That is the same picture, not a FAIL; 4:3 still fails."""
+    from fstk.quality.geometry import check_colour_tags
+
+    tags = {"color_primaries": "smpte170m", "color_transfer": "smpte170m", "color_space": "smpte170m",
+            "color_range": "tv", "sample_aspect_ratio": "37200:44387", "display_aspect_ratio": "155:119"}
+    rows = {r["check"]: r["status"] for r in check_colour_tags(tags, expect_dar="189857:145760", expect_sar="1527:1822")}
+    assert rows["display_aspect_ratio"] == "PASS" and rows["sample_aspect_ratio"] == "PASS"
+    rows = {r["check"]: r["status"] for r in check_colour_tags(dict(tags, display_aspect_ratio="4:3"),
+                                                               expect_dar="189857:145760")}
+    assert rows["display_aspect_ratio"] == "FAIL"

@@ -627,3 +627,33 @@ def test_a_shared_folder_that_cannot_be_listed_lists_no_other_machines(tmp_path,
     monkeypatch.setattr(Path, "iterdir", flaky)
     assert tree.peers() == []
     assert tree.all_presence() == {}
+
+
+def test_a_share_that_will_not_list_is_said_once_until_it_lists_again(tmp_path, caplog):
+    """The Mac 2026-12-10: 4,250 identical warnings in two hours while /Volumes/Swap Folder was gone."""
+    import logging
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    from fstk.workspace import shared
+
+    tree = SimpleNamespace(devices=tmp_path / "devices", device="me")
+    (tmp_path / "devices" / "other").mkdir(parents=True)
+    (tmp_path / "devices" / "other" / "device.json").write_text("{}")
+    real = Path.iterdir
+
+    def broken(self):
+        if self == tree.devices:
+            raise OSError(22, "Invalid argument")
+        return real(self)
+
+    with caplog.at_level(logging.INFO, logger="fstk.shared"):
+        Path.iterdir = broken
+        try:
+            for _ in range(5):
+                assert shared.SharedTree.peers(tree) == []
+        finally:
+            Path.iterdir = real
+        assert shared.SharedTree.peers(tree) == ["other"]
+    lines = [r.getMessage() for r in caplog.records]
+    assert sum("could not list" in t for t in lines) == 1 and any("listed again" in t for t in lines)
