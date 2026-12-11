@@ -225,6 +225,136 @@
     "opening_dvd_frame": 56,
     "seconds": 12.012,
     "runner_up_ncc": 0.121
+   },
+   {
+    "code": "S02E16",
+    "title": "Shadowplay",
+    "disc": null,
+    "opening_dvd_frame": 51,
+    "seconds": 12.012,
+    "runner_up_ncc": 0.13
+   },
+   {
+    "code": "S02E17",
+    "title": "Playing God",
+    "disc": null,
+    "opening_dvd_frame": 41,
+    "seconds": 12.012,
+    "runner_up_ncc": 0.135
+   },
+   {
+    "code": "S02E20",
+    "title": "The Maquis, Part I",
+    "disc": null,
+    "opening_dvd_frame": 33,
+    "seconds": 12.012,
+    "runner_up_ncc": 0.172
+   },
+   {
+    "code": "S02E22",
+    "title": "The Wire",
+    "disc": null,
+    "opening_dvd_frame": 61,
+    "seconds": 12.012,
+    "runner_up_ncc": 0.133
+   },
+   {
+    "code": "S02E23",
+    "title": "Crossover",
+    "disc": null,
+    "opening_dvd_frame": 73,
+    "seconds": 12.012,
+    "runner_up_ncc": 0.211
+   },
+   {
+    "code": "S02E24",
+    "title": "The Collaborator",
+    "disc": null,
+    "opening_dvd_frame": 61,
+    "seconds": 12.012,
+    "runner_up_ncc": 0.211
+   },
+   {
+    "code": "S02E25",
+    "title": "Tribunal",
+    "disc": null,
+    "opening_dvd_frame": 62,
+    "seconds": 12.012,
+    "runner_up_ncc": 0.142
+   },
+   {
+    "code": "S02E26",
+    "title": "The Jem'Hadar",
+    "disc": null,
+    "opening_dvd_frame": 64,
+    "seconds": 12.012,
+    "runner_up_ncc": 0.162
+   },
+   {
+    "code": "S03E01",
+    "title": "The Search, Part I",
+    "disc": null,
+    "opening_dvd_frame": 36,
+    "seconds": 12.012,
+    "runner_up_ncc": 0.177
+   },
+   {
+    "code": "S03E02",
+    "title": "The Search, Part II",
+    "disc": null,
+    "opening_dvd_frame": 34,
+    "seconds": 12.012,
+    "runner_up_ncc": 0.166
+   },
+   {
+    "code": "S03E03",
+    "title": "The House of Quark",
+    "disc": null,
+    "opening_dvd_frame": 33,
+    "seconds": 12.012,
+    "runner_up_ncc": 0.117
+   },
+   {
+    "code": "S03E05",
+    "title": "Second Skin",
+    "disc": null,
+    "opening_dvd_frame": 61,
+    "seconds": 12.012,
+    "runner_up_ncc": 0.285
+   },
+   {
+    "code": "S03E06",
+    "title": "The Abandoned",
+    "disc": null,
+    "opening_dvd_frame": 61,
+    "seconds": 12.012,
+    "runner_up_ncc": 0.17
+   },
+   {
+    "code": "S03E08",
+    "title": "Meridian",
+    "disc": null,
+    "opening_dvd_frame": 66,
+    "seconds": 12.012,
+    "runner_up_ncc": 0.094
+   }
+  ],
+  "VOY": [
+   {
+    "code": "S01E01",
+    "title": "Caretaker, Part I",
+    "disc": null,
+    "opening_dvd_frame": 73,
+    "seconds": 12.012,
+    "runner_up_ncc": 0.381
+   },
+   {
+    "code": "S01E03",
+    "title": "Parallax",
+    "disc": null,
+    "opening_dvd_frame": 32,
+    "seconds": 12.012,
+    "runner_up_ncc": 0.155
    }
   ]
  }

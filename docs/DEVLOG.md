@@ -3924,3 +3924,23 @@ are information, not defects.
 
 Next: optionally re-run S01E20 (capture on `X:\DS9-S01E20-LaserDisc-Copies`, DVD on V:) through the current pipeline.
 That would confirm on a season 1 disc that the older −10° hue came from the old workflow.
+
+## CP197 — Opening packs saved from the app are listed in the index; 16 packs added (2026-12-11)
+
+The owner's runs had saved opening packs for DS9 S02E16–S03E08 and VOY S01E01–S01E03 into
+`src/fstk/data/dvd_openings/`, but none were in `index.json`. The 2026-12-02 fix (S02E06, S02E11, S02E14) updated
+the index only when `export()` was called without `out`, which is what the command line does. The app's Save icon
+passes the packaged path as `out`, so its packs were never listed.
+
+- `media/opening_pack.export`: updates the index whenever the pack is written to its packaged path, whether or not
+  `out` names it. A pack saved anywhere else is still not listed.
+- Added 16 packs: DS9 S02E16, S02E17, S02E20, S02E22–S02E26, S03E01–S03E03, S03E05, S03E06, S03E08; VOY S01E01 and
+  S01E03. All are distinct in their own DVD's first minutes (runner-up NCC 0.09–0.38).
+- DS9 S03E01: the pack's title read "The Search, Part I-L1B" (a capture label); corrected to "The Search, Part I".
+  The descriptors are unchanged.
+- VOY S01E02 was not added. It was saved from the double-length Caretaker DVD, so it is the same as S01E01 (Part I's
+  opening). Part II's LD does not start there, so the pack could never be found and would only cost a search.
+
+Tests: test_opening_pack + 2 (the app's save path lists the pack, and a pack saved elsewhere does not; no packaged
+pack is a copy of another). The index check now covers every series folder, not just DS9. The first test fails
+without the fix.

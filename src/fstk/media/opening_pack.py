@@ -167,10 +167,13 @@ def export(ff, dvd: Path, *, series: str, code: str, title: str | None = None,
         return {"written": False, "pack": pack, "decoded": decoded,
                 "why": f"the DVD's opening run also scores {runner} elsewhere in its first minutes, so it would not "
                        f"pick out one place on the LD"}
-    path = save_pack(pack, out or pack_path(series, code))
-    if out is None:
+    packaged = pack_path(series, code)
+    path = save_pack(pack, out or packaged)
+    if path.resolve() == packaged.resolve():
         update_index(pack)            # the packaged packs are listed in index.json (a pack saved but not listed
-        #                               fails the package check: S02E06, S02E11 and S02E14, 2026-12-02)
+        #                               fails the package check: S02E06, S02E11 and S02E14, 2026-12-02). The app's
+        #                               Save icon names the packaged path as ``out``, so compare paths, not ``out``
+        #                               (2026-12-11: 16 packs saved from the app were missing from the index)
     return {"written": True, "path": path, "pack": pack, "decoded": decoded, "runner_up_ncc": runner}
 
 
