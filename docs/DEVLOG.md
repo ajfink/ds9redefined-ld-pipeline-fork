@@ -3884,3 +3884,21 @@ Test: test_shared_workspace + 1, end to end with the fake Archive server. PC-A h
 half its TBC, and nothing of P1. The hand-off lists and sends the three L1 files at their sizes, the Mac waits,
 brings them, and its download asks for L1's TBC from the half-way byte, does not fetch the complete ones, fetches
 P1 whole, and ends with every file identical. Without the fix the hand-off listed no captures. Full suite 1191 passed.
+
+## CP195 — The DVD-free LD track keeps the disc's 44.1 kHz through audio-quality (2026-12-11)
+
+Legion, S04E15 without a DVD: QC failed "DVD-free sync: delivered LD track has an unexpected format: flac 48000 Hz
+2 ch". The DVD-free synced track is the disc's own 44.1 kHz (exact-ratio soxr). audio-quality decoded it at a fixed
+48 kHz, so FFmpeg resampled it on the way in, and wrote the repaired file at 48 kHz. The remux then delivered that,
+and the DVD-free gate, which requires the disc's rate, failed. With a DVD the synced LD track is 48 kHz already,
+so this was only seen without one.
+
+- `stages/audioquality`: the scan, the repair and the repaired file use the LD track's own sample rate (recorded as
+  `ld.sample_rate` in the report). Event times use it too. The level windows are still read at 48 kHz: they are
+  measurements only.
+
+Test: test_audio_quality_stage + 1 (a 44.1 kHz track: the repaired file is 44.1 kHz FLAC, the same length, and only
+the click and the short gap differ). It fails without the fix ("48000" for "44100").
+
+For S04E15: restart the delivery from audio-quality (its inputs have not changed, so it would not run again by
+itself); remux and QC follow.

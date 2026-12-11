@@ -35,11 +35,11 @@ LOSSLESS = {"flac", "pcm_s16le", "pcm_s24le", "pcm_s32le", "truehd", "alac"}
 PROGRAMME = "looks like programme material"
 
 
-def left_summary(skipped: list) -> dict:
+def left_summary(skipped: list, rate: int = 48000) -> dict:
     """The events left as captured, counted by why (Mac 2026-12-10: the report said 300, the length of the example
     list, while 213,962 were left). Examples: up to 300, defects first, then programme material."""
     def row(b, e, why):
-        return {"time_s": round(b + e.start / 48000, 3), "kind": e.kind, "amount": round(e.amount, 2), "why": why}
+        return {"time_s": round(b + e.start / rate, 3), "kind": e.kind, "amount": round(e.amount, 2), "why": why}
 
     programme = [x for x in skipped if x[2].startswith(PROGRAMME)]
     other = [x for x in skipped if not x[2].startswith(PROGRAMME)]
@@ -87,9 +87,11 @@ class AudioQuality(Stage):
                               "duration": m.require("video.duration_s"), "repair": bool(params.get("repair", True))})
 
     # ------------------------------------------------------------------ LD stereo scan / repair
-    def _scan_ld(self, ctx, ff, ld: Path, total_s: float, repair: bool, raw: Path):
+    def _scan_ld(self, ctx, ff, ld: Path, total_s: float, repair: bool, raw: Path, rate: int = 48000):
+        """At the LD track's own rate: 48 kHz after a DVD sync, 44.1 kHz (the disc's) without a DVD. Decoding it at
+        another rate would resample it, and the repaired file would leave the disc's rate (Legion 2026-12-11,
+        S04E15: the DVD-free LD came out at 48 kHz and failed the DVD-free sync gate)."""
         events, repaired, skipped = [], [], []
-        rate = 48000
         t, written = 0.0, 0
         with raw.open("wb") as fh:
             while t < total_s - 1e-6:
@@ -123,17 +125,18 @@ class AudioQuality(Stage):
         info = ff.probe(ld).only("audio")
         total_s = float(ff.probe(ld).duration_s or d["duration"])
         raw = Path(d["out_report"]).with_suffix(".raw")
-        events, repaired, skipped, _written = self._scan_ld(ctx, ff, ld, total_s, d["repair"], raw)
+        rate = int(info.raw.get("sample_rate") or 48000)
+        events, repaired, skipped, _written = self._scan_ld(ctx, ff, ld, total_s, d["repair"], raw, rate)
 
         report: dict = {"schema": SCHEMA, "created_utc": utc_now_iso(), "episode": str(ctx.episode),
                         "ld": {"codec": info.raw.get("codec_name"), "events_found": len(events), "repaired": len(repaired),
-                               **left_summary(skipped)}}
+                               "sample_rate": rate, **left_summary(skipped, rate)}}
         finished = None
         if repaired:
             ctx.report(0.75, "writing repaired LD audio (24-bit FLAC)")
             finished = Path(d["out_finished"])
             tmp = finished.with_name(finished.stem + ".tmp.flac")
-            res = ff.run(["-y", "-v", "error", "-f", "f32le", "-ar", "48000", "-ac", "2", "-i", str(raw), "-c:a", "flac",
+            res = ff.run(["-y", "-v", "error", "-f", "f32le", "-ar", str(rate), "-ac", "2", "-i", str(raw), "-c:a", "flac",
                           "-compression_level", "8", "-sample_fmt", "s32", "-bits_per_raw_sample", "24", "-f", "flac",
                           str(tmp)], name="audio-finish", cancel=ctx.cancel)
             if not tmp.is_file():
