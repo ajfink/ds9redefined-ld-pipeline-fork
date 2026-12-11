@@ -3863,3 +3863,24 @@ Tests: test_episode_splits + 2 (the encode arguments per encoder; an open-GOP si
 and the real-FFmpeg split test now checks each part's decoded frame count and that the source keeps B-frames.
 With the GOP check switched off, the cut-count check alone also fails closed. Not run with FFmpeg 9.0.2 here
 (this container has 6.1.1). Full suite 1190 passed.
+
+## CP194 — A hand-off during the download takes what is downloaded (2026-12-11)
+
+Owner: check that a hand-off during a download sends the files already downloaded, so the receiving machine carries
+the download on. It did not. The hand-off lists captures from `sources.captures`, which capture-inventory writes
+after the download, so an episode handed off mid-download listed no captures: nothing was sent, and the receiver
+downloaded everything again from the Archive.
+
+- `workspace/media_transfer.capture_files`: when the episode has no inventoried captures yet, the capture files in
+  its download folder are listed (`capture:download:<name>`; TBC, JSON, EFM, analogue sound, RF, by suffix;
+  not download-manifest.csv or hidden files). Part-downloaded files go too, at the size they have. The hand-off
+  already refuses while the download runs on the sender ("stop it first"), so no file is being written while it
+  is copied.
+- The receiver already holds the episode's queued work until its media are here (`awaiting_media`). Then its
+  archive-download resumes: a shorter file with a Range request from where it ends, a complete file checked by
+  MD5 and not fetched again; every file's MD5 is checked at the end.
+
+Test: test_shared_workspace + 1, end to end with the fake Archive server. PC-A has L1's JSON and EFM complete,
+half its TBC, and nothing of P1. The hand-off lists and sends the three L1 files at their sizes, the Mac waits,
+brings them, and its download asks for L1's TBC from the half-way byte, does not fetch the complete ones, fetches
+P1 whole, and ends with every file identical. Without the fix the hand-off listed no captures. Full suite 1191 passed.

@@ -70,7 +70,24 @@ def capture_files(profile, episode: EpisodeId, sources: dict) -> list[tuple[str,
             name = str(rec.get("name") or "")
             if name:
                 out.append((f"capture:{cap.get('label')}:{kind}", name, folder / name))
+    if not out and folder.is_dir():
+        # not inventoried yet: the download is under way or stopped part-way. What is on disk goes with the
+        # hand-off, part-downloaded files included, so the receiving machine carries the download on from there
+        # instead of fetching it all again (owner 2026-12-11). The Archive download resumes a shorter file with a
+        # Range request and checks every file's MD5 at the end.
+        for path in sorted(folder.iterdir()):
+            if path.is_file() and not path.name.startswith(".") and is_capture_file(path.name):
+                out.append((f"capture:download:{path.name}", path.name, path))
     return out
+
+
+#: the files of a capture set as the Archive or ld-decode name them (TBC, its JSON, EFM, analogue sound, RF)
+CAPTURE_SUFFIXES = (".tbc", ".json", ".efm", ".7z", ".pcm", ".wav", ".flac", ".lds", ".ldf", ".s16", ".raw")
+
+
+def is_capture_file(name: str) -> bool:
+    low = name.casefold()
+    return low != "download-manifest.csv" and low.endswith(CAPTURE_SUFFIXES)
 
 
 def capture_rows(profile, episode: EpisodeId, sources: dict, pmap, *, needed: bool = True) -> list[dict]:

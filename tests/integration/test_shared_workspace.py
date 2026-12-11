@@ -767,3 +767,70 @@ def test_an_episode_that_was_never_adopted_is_left_alone(pair):
     pc_a, mac, folder = pair
     create_from_local(pc_a, folder, actor="op@pc-a")
     assert SharedTree(pc_a).localize_downloads(EP) == {}
+
+
+def test_a_hand_off_during_the_download_brings_what_is_downloaded_and_the_download_carries_on(tmp_path):
+    """Owner 2026-12-11: a hand-off while the captures were still downloading must take the files already on disk,
+    part-downloaded ones included, so the receiving machine carries the download on instead of fetching it all again.
+    Before the inventory there are no inventoried captures, so the hand-off listed none of them."""
+    from fstk.catalog.index import CatalogIndex
+    from fstk.workspace.episodes import create_from_catalog
+    from tests.integration.test_archive_http import FILES, Server
+
+    ep = EpisodeId.parse("DS9:S02E18")
+    shared = tmp_path / "share"
+    shared.mkdir()
+    profs = []
+    for name in ("PC-A", "MAC"):
+        base = tmp_path / name
+        (base / "cfg").mkdir(parents=True)
+        (base / "dl").mkdir()
+        profs.append(Profile.from_dict({"schema": SCHEMA, "machine": name, "os": "linux",
+                                        "data_root": str(base / "data"), "media_root": str(base / "media"),
+                                        "shared_root": str(shared), "sources": {"downloads_root": str(base / "dl")},
+                                        "limits": {"min_free_gb": 0.001}}, path=base / "cfg" / "machine.json"))
+    pc_a, mac = profs
+    index = CatalogIndex.load()
+    create_from_catalog(pc_a, index.find("DS9", 2, 18), actor="a", catalog_summary=index.summary())
+    # the download stopped part-way on PC-A: L1's JSON and EFM complete, its TBC half there, P1 not started
+    dl = pc_a.downloads_dir(ep)
+    dl.mkdir(parents=True)
+    names = sorted(FILES)
+    l1_tbc = next(n for n in names if n.endswith("L1.tbc"))
+    for n in names:
+        if "-L1" in n:
+            data = FILES[n]
+            (dl / n).write_bytes(data[: len(data) // 2] if n == l1_tbc else data)
+    lt, mt = SharedTree(pc_a), SharedTree(mac)
+    handoff = lt.handoff(ep, to=mt.device, actor="a", send_media=True)
+    caps = {r["name"]: r for r in handoff["media"] if r.get("capture")}
+    assert sorted(caps) == sorted(n for n in names if "-L1" in n) and all(r["present"] for r in caps.values())
+    assert caps[l1_tbc]["bytes"] == len(FILES[l1_tbc]) // 2
+    lt.stage_media(ep)
+    mt.adopt(ep, source=lt.device, actor="b")
+    from fstk.ui.services import Services
+
+    assert Services(mac).awaiting_media() == [ep.canonical]        # the download waits for what is coming over
+    brought = mt.bring_media(ep)
+    assert all(r["status"] == "present" for r in brought["media"] if r.get("capture"))
+    assert Services(mac).awaiting_media() == []
+    store = EpisodeWorkspace(mac, ep).store
+    here = mac.episode_downloads(ep, store.load().doc["sources"])
+    assert (here / l1_tbc).read_bytes() == FILES[l1_tbc][: len(FILES[l1_tbc]) // 2]
+    server = Server()
+    try:
+        plan = intake_plan(ep, download=True, job="intake-mac", include_stack_reference=False)
+        plan["steps"] = [s for s in plan["steps"] if s["stage"] == "archive-download"]
+        for s in plan["steps"]:
+            s["after"] = []
+        st = Engine(mac, plan, actor="b", tool_overrides={"archive": server.client()}).run()
+        assert all(s["status"] == "passed" for s in st["steps"].values()), st
+    finally:
+        server.close()
+    fetched = {p.rsplit("/", 1)[-1].replace("%20", " "): rng for p, rng in server.requests
+               if not p.startswith("/metadata/")}
+    assert fetched[l1_tbc] == f"bytes={len(FILES[l1_tbc]) // 2}-"        # carried on from the half brought over
+    assert not any(n in fetched for n in names if "-L1" in n and n != l1_tbc)   # complete ones not fetched again
+    assert all(fetched.get(n) is None and n in fetched for n in names if "-P1" in n)
+    for n in names:
+        assert (here / n).read_bytes() == FILES[n]
