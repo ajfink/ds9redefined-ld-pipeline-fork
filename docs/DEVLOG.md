@@ -3902,3 +3902,25 @@ the click and the short gap differ). It fails without the fix ("48000" for "4410
 
 For S04E15: restart the delivery from audio-quality (its inputs have not changed, so it would not run again by
 itself); remux and QC follow.
+
+## CP196 — ADR 0020: no colour, brightness or saturation correction (2026-12-11)
+
+Documentation only; no code changed. The owner asked whether to grade the LD picture to the DVDs (a DVD-grade
+match, a borrowed season grade for episodes without a DVD, and a "standard video ranges" option). A measurement-only
+study was run outside the code tree. Its scripts and data are in `W:\FSTK Shared\grade-study\`, and the write-ups are
+in the claude.ai project: FINDING-LD-DVD-GRADE, FINDING-LD-HUE-LITERATURE and FINDING-LD-VIRS-PHASE.
+
+What it found:
+- fstk's NTSC decode (Orc ntsc3d, burst phase compensation on) is within 1–4° of the DVD in hue (S03E06, S03E08).
+  The steady −7° of the older season 1–2 outputs came from the older workflows.
+- The discs' line 19 VIRS reference is recorded 11–16° from the burst, the same on five players. Turning the decode
+  by that amount made the match to the DVD worse.
+- fstk's midtones match the DVD. The DVD is slightly darker in the blacks, a little brighter near white, and about
+  20% more saturated.
+
+Owner decision: drop all colour, brightness and saturation correction. ADR 0020 records the decision. It also says
+to keep the NTSC decoder settings, not to use VIRS as a hue correction, and that level differences against the DVD
+are information, not defects.
+
+Next: optionally re-run S01E20 (capture on `X:\DS9-S01E20-LaserDisc-Copies`, DVD on V:) through the current pipeline.
+That would confirm on a season 1 disc that the older −10° hue came from the old workflow.
